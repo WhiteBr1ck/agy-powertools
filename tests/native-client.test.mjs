@@ -158,6 +158,28 @@ test('forked conversations automatically receive an incremented (N) title annota
   assert.deepEqual(JSON.parse(JSON.stringify(annotationCalls[0])), [['forked-2'], { schema: 'ann-schema', title: '优化 README 文件指南 (2)' }, true]);
 });
 
+test('nextBranchTitle localizes fallback title when source conversation has no title', () => {
+  const source = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  const ctxEn = vm.createContext({ document: { querySelector: () => null } });
+  vm.runInContext(source, ctxEn);
+  assert.equal(ctxEn.__agyNativeAdapter.nextBranchTitle('', []), 'Fork conversation (1)');
+
+  const ctxFr = vm.createContext({
+    document: { querySelector: () => null },
+    __agyLocalization: { language: 'fr' },
+    __agyI18n: { uiText: (_zh, en, lang) => (lang === 'fr' && en === 'Fork conversation' ? 'Créer une branche' : en) }
+  });
+  vm.runInContext(source, ctxFr);
+  assert.equal(ctxFr.__agyNativeAdapter.nextBranchTitle('', []), 'Créer une branche (1)');
+
+  const ctxZh = vm.createContext({
+    document: { querySelector: () => null },
+    __agyLocalization: { language: 'zh-CN' }
+  });
+  vm.runInContext(source, ctxZh);
+  assert.equal(ctxZh.__agyNativeAdapter.nextBranchTitle('', []), '分支会话 (1)');
+});
+
 test('unreadCount tracks idle completed background chats and unfocused active chat while excluding subagents and archived chats', () => {
   const summaries = {
     'active-chat': { lastModifiedTime: { seconds: 200 }, annotations: { lastUserViewTime: { seconds: 150 } }, notFullyIdle: false },
