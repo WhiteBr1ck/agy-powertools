@@ -1,6 +1,6 @@
 # Compatibility
 
-Tested target for version 1.1.0. This file records observed behavior, not a guarantee for future Antigravity releases.
+Tested target for version 1.1.1. This file records observed behavior, not a guarantee for future Antigravity releases.
 
 ## Test matrix
 
@@ -22,6 +22,7 @@ Tested target for version 1.1.0. This file records observed behavior, not a guar
 | Copy action | Completed replies expose the copy action; Markdown test turn rendered it | pass |
 | New conversation title | Landing-page send created a titled conversation from the first prompt | pass |
 | Native model fallback | Native Gemini request created a normal native conversation with zero supplier turns | pass |
+| Native submenu switch | Selecting native “思考深度 → High” cleared supplier mode; one selection mark only, native chip restored | pass |
 | New-chat landing send | auto-created real conversation + live supplier reply | pass |
 | Empty conversation layout | native 768 px message column, right-aligned user bubble | pass |
 | Native model mode | selecting a native model exits supplier mode; native sends unchanged | pass |

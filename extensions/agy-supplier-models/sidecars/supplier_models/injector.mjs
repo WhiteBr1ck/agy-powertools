@@ -107,7 +107,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
     await entry.cdp.send('Runtime.enable', {}).catch(() => {})
     await entry.cdp.send('Runtime.addBinding', { name: '__agySupplierBridge' }).catch(() => {})
     const marker = await evaluate(entry, 'globalThis.__agySupplier?.version ?? null').catch(() => null)
-    if (marker !== '1.1.0') {
+    if (marker !== '1.1.1') {
       await evaluate(entry, RUNTIME)
     }
     await pushCatalog(entry, true)
@@ -232,7 +232,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
           entry.title = target.title || entry.title
           entry.url = target.url || entry.url
           const marker = await evaluate(entry, 'globalThis.__agySupplier?.version ?? null').catch(() => null)
-          if (marker !== '1.1.0') {
+          if (marker !== '1.1.1') {
             entry.injected = false
             catalogSignature.delete(entry.id)
             entry.lastCatalogRevision = -1

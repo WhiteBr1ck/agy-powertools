@@ -1,7 +1,7 @@
 {
   "name": "agy-supplier-models",
   "displayName": "供应商模型直连",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "把 WorkBuddy、百度搭子等自定义供应商模型直接加入 Antigravity 聊天框的模型选择列表。选中供应商模型后，消息会直连对应供应商并显示在同一会话中。",
   "logo": "assets/logo.svg",
   "author": { "name": "YG" },

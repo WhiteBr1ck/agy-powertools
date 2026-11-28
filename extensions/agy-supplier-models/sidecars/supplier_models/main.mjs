@@ -15,7 +15,7 @@ if (isMain) {
   console.log('[agy-supplier] sidecar started')
 
   const status = () => ({
-    version: '1.1.0',
+    version: '1.1.1',
     plugin: 'agy-supplier-models',
     ...injector.status(),
     catalog: publicCatalog(loadCatalog()).map(p => ({ name: p.name, protocol: p.protocol, models: p.models.map(m => m.model) })),

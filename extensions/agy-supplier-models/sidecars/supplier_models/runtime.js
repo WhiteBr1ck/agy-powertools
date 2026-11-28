@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '1.1.0'
+  const VERSION = '1.1.1'
   const ROOT = 'data-agy-supplier'
   if (globalThis.__agySupplier?.version === VERSION) { globalThis.__agySupplier.ping?.(); return 'already-installed' }
   globalThis.__agySupplier?.dispose?.()
@@ -208,6 +208,16 @@
     applyTrigger()
     refreshMenu(true)
   }
+  function clearSupplierSelection() {
+    if (!state.selected) return
+    state.selected = null
+    state.reasoning = ''
+    try { localStorage.removeItem(selectionKey()) } catch {}
+    setTimeout(() => {
+      applyTrigger()
+      refreshMenu(true)
+    }, 0)
+  }
   function readHistory(key = historyKey()) {
     try {
       const value = JSON.parse(localStorage.getItem(key) || '[]')
@@ -242,6 +252,7 @@
       [data-agy-supplier-effort][data-active]{background:var(--card,#222);color:var(--foreground,inherit);box-shadow:0 1px 2px rgba(0,0,0,.18)}
       [data-agy-supplier-effort-note]{font-size:10px;line-height:15px;color:var(--muted-foreground,#888);opacity:.8}
       [data-agy-supplier-effort-badge]{font-size:10px;line-height:16px;padding:0 4px;border-radius:4px;background:var(--secondary,rgba(128,128,128,.15));color:var(--muted-foreground,#888);flex:none}
+      [data-agy-supplier-suppress-native-check]{display:none!important}
       [data-agy-supplier-item]{appearance:none;border:0;background:transparent;color:inherit;text-align:left;width:100%;display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;cursor:pointer;font-size:13px;line-height:18px;outline:none}
       [data-agy-supplier-item]:hover,[data-agy-supplier-item][data-active="true"]{background:var(--secondary,rgba(128,128,128,.12));color:var(--foreground,inherit)}
       [data-agy-supplier-item] .model{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -313,6 +324,17 @@
   function menuClass() {
     const item = document.querySelector('[data-testid="model-selector-panel"] [role="menuitem"]')
     return item?.className || 'agy-overlay-item'
+  }
+
+  function syncNativeModelMarks() {
+    const panel = document.querySelector('[data-testid="model-selector-panel"]')
+    if (!panel) return
+    for (const row of panel.querySelectorAll('[role="menuitem"]:not([data-agy-supplier-item])')) {
+      const check = row.querySelector('svg path[d^="M382-339.38"]')?.closest('span')
+      if (!check) continue
+      if (state.selected) check.setAttribute('data-agy-supplier-suppress-native-check', '')
+      else check.removeAttribute('data-agy-supplier-suppress-native-check')
+    }
   }
 
   function refreshMenu(force = false) {
@@ -931,12 +953,15 @@
       selectFromMenu(custom.getAttribute('data-ref'))
       return
     }
+    const nativeEffortOption = event.target.closest?.('[data-testid="model-selector-effort-option"]')
+    const nativeRadio = event.target.closest?.('[role="menuitemradio"]')
+    if (nativeEffortOption || (nativeRadio && !nativeRadio.closest('[data-agy-supplier-menu]'))) {
+      clearSupplierSelection()
+      return
+    }
     const nativeModel = event.target.closest?.('[data-testid="model-selector-panel"] [role="menuitem"]')
     if (nativeModel && !nativeModel.hasAttribute('data-agy-supplier-item') && nativeModel.querySelector('[data-testid="model-selector-effort-group"],[data-testid="model-selector-item"]')) {
-      state.selected = null
-      state.reasoning = ''
-      try { localStorage.removeItem(selectionKey()) } catch {}
-      setTimeout(applyTrigger, 0)
+      clearSupplierSelection()
     }
     if (!state.selected) return
     const button = event.target.closest?.('button')
@@ -955,6 +980,7 @@
     ensureBindings()
     applyTrigger()
     refreshMenu(false)
+    syncNativeModelMarks()
     syncTurns()
   }
 
@@ -967,7 +993,7 @@
     const panel = document.querySelector('[data-testid="model-selector-panel"]')
     if (panel && !panel.querySelector('[data-agy-supplier-menu]') && !menuScheduled) {
       menuScheduled = true
-      setTimeout(() => { menuScheduled = false; refreshMenu(true) }, 30)
+      setTimeout(() => { menuScheduled = false; refreshMenu(true); syncNativeModelMarks() }, 30)
     }
   }))
   state.observers[0].observe(document.documentElement, { childList: true, subtree: true })

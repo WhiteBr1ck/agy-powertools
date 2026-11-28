@@ -41,6 +41,8 @@ test('supplier extension sidecar is independent from the main package', () => {
   assert.ok(runtime.includes('renderMarkdown'))
   assert.ok(runtime.includes('data-agy-supplier-stop'))
   assert.ok(runtime.includes('data-agy-supplier-copy'))
+  assert.ok(runtime.includes('syncNativeModelMarks'))
+  assert.ok(runtime.includes('model-selector-effort-option'))
   assert.ok(runtime.includes('agy-supplier-thinking'))
   assert.ok(runtime.includes('relative.flex.flex-col.gap-y-3'))
 })
