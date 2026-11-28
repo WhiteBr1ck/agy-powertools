@@ -107,7 +107,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
     await entry.cdp.send('Runtime.enable', {}).catch(() => {})
     await entry.cdp.send('Runtime.addBinding', { name: '__agySupplierBridge' }).catch(() => {})
     const marker = await evaluate(entry, 'globalThis.__agySupplier?.version ?? null').catch(() => null)
-    if (marker !== '1.0.6') {
+    if (marker !== '1.0.7') {
       await evaluate(entry, RUNTIME)
     }
     await pushCatalog(entry, true)
@@ -132,13 +132,14 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(new Error('供应商调用超时（180 秒）')), 180_000)
     entry.aborts.set(id, controller)
-    lastRequest = { id, ref, startedAt: Date.now(), status: 'running' }
+    lastRequest = { id, ref, reasoning: String(payload.reasoning || ''), startedAt: Date.now(), status: 'running' }
     let answer = ''
     try {
       await streamCompletion({
         ref,
         messages,
         system: String(payload.system || '').slice(0, 4000),
+        reasoning: String(payload.reasoning || '').slice(0, 16),
         signal: controller.signal,
         providers: getCatalog(),
         onDelta: (delta, full) => {
@@ -215,7 +216,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
           entry.title = target.title || entry.title
           entry.url = target.url || entry.url
           const marker = await evaluate(entry, 'globalThis.__agySupplier?.version ?? null').catch(() => null)
-          if (marker !== '1.0.6') {
+          if (marker !== '1.0.7') {
             entry.injected = false
             catalogSignature.delete(entry.id)
             entry.lastCatalogRevision = -1

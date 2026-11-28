@@ -5,6 +5,17 @@ import { join } from 'node:path'
 const SHARED_STORE = join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-powertools', 'ai-providers.json')
 const LOCAL_STORE = join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-supplier-models', 'config.json')
 const PROTOCOLS = new Set(['openai', 'openai-responses', 'anthropic', 'gemini'])
+const REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh'])
+const REASONING_BUDGETS = { low: 2048, medium: 8192, high: 16384, xhigh: 24576 }
+
+function cleanReasoning(value) {
+  const reasoning = String(value || '').trim().toLowerCase()
+  return REASONING_EFFORTS.has(reasoning) ? reasoning : ''
+}
+
+export function reasoningBudget(value) {
+  return REASONING_BUDGETS[cleanReasoning(value)] || 0
+}
 
 function readJson(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null }
@@ -81,21 +92,50 @@ function endpointFor(provider) {
   }
 }
 
-function bodyFor(provider, messages, system) {
+function bodyFor(provider, messages, system, reasoning = '') {
+  const effort = cleanReasoning(reasoning)
+  const budget = reasoningBudget(effort)
   if (provider.protocol === 'openai') {
-    return { model: provider.model, messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages], stream: true, max_tokens: 8192 }
+    return {
+      model: provider.model,
+      messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages],
+      stream: true,
+      max_tokens: 8192,
+      ...(effort ? { reasoning_effort: effort } : {}),
+    }
   }
   if (provider.protocol === 'openai-responses') {
-    return { model: provider.model, instructions: system || undefined, input: messages.map(m => ({ role: m.role, content: m.content })), stream: true, max_output_tokens: 8192 }
+    return {
+      model: provider.model,
+      instructions: system || undefined,
+      input: messages.map(m => ({ role: m.role, content: m.content })),
+      stream: true,
+      max_output_tokens: 8192,
+      ...(effort ? { reasoning: { effort } } : {}),
+    }
   }
   if (provider.protocol === 'anthropic') {
-    return { model: provider.model, system: system || undefined, messages, stream: true, max_tokens: 8192 }
+    return {
+      model: provider.model,
+      system: system || undefined,
+      messages,
+      stream: true,
+      max_tokens: budget ? Math.max(8192, budget + 4096) : 8192,
+      ...(budget ? { temperature: 1, thinking: { type: 'enabled', budget_tokens: budget } } : {}),
+    }
   }
   return {
     contents: messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
-    generationConfig: { maxOutputTokens: 8192 },
+    generationConfig: {
+      maxOutputTokens: 8192,
+      ...(budget ? { thinkingConfig: { thinkingBudget: budget, includeThoughts: true } } : {}),
+    },
   }
+}
+
+export function buildRequestBody(provider, messages, system = '', reasoning = '') {
+  return bodyFor(provider, messages, system, reasoning)
 }
 
 function textFrom(value) {
@@ -121,13 +161,13 @@ function extractDelta(provider, payload) {
   return parts.filter(p => p && p.thought !== true).map(p => p.text || '').join('')
 }
 
-export async function streamCompletion({ ref, messages, system, onDelta, signal, providers = loadCatalog() }) {
+export async function streamCompletion({ ref, messages, system, reasoning = '', onDelta, signal, providers = loadCatalog() }) {
   const provider = findModel(ref, providers)
   const { url, headers } = endpointFor(provider)
   const res = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify(bodyFor(provider, messages, system)),
+    body: JSON.stringify(bodyFor(provider, messages, system, reasoning)),
     signal,
   })
   if (!res.ok) {

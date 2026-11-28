@@ -122,7 +122,7 @@
 
 以下扩展独立安装，不包含在主安装包中：
 
-- **供应商模型直连**：[extensions/agy-supplier-models](extensions/agy-supplier-models/README.md) 把 Powertools 中已配置的自定义供应商模型加入 Antigravity 原生模型选择器，并支持在原生会话中直接收发；适用于需要把 WorkBuddy、百度搭子等供应商作为主聊天模型使用的场景。
+- **供应商模型直连**：[extensions/agy-supplier-models](extensions/agy-supplier-models/README.md) 把 Powertools 中已配置的自定义供应商模型加入 Antigravity 原生模型选择器，支持按模型设置推理强度，并可在原生会话中直接收发；适用于需要把 WorkBuddy、百度搭子等供应商作为主聊天模型使用的场景。
 
 ---
 

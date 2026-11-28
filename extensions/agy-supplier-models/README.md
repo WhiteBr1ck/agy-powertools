@@ -25,7 +25,7 @@ Copy-Item .\extensions\agy-supplier-models (Join-Path $plugins 'agy-supplier-mod
 cp -R ./extensions/agy-supplier-models "$HOME/.gemini/config/plugins/agy-supplier-models"
 ```
 
-然后在 Antigravity 的插件列表中启用 `agy-supplier-models`，并重启客户端。Windows 使用带代理与调试端口的启动快捷方式，避免原生模型请求出现网络错误。
+然后在 Antigravity 的插件列表中启用 `agy-supplier-models`，并重启客户端。重启入口需要带上调试端口；需要代理时同时设置 `HTTP_PROXY/HTTPS_PROXY`。
 
 首次启动后 sidecar 可能延迟一至两分钟拉起；右侧「供应商模型直连」面板显示模型数量后即已就绪。
 
@@ -33,11 +33,23 @@ cp -R ./extensions/agy-supplier-models "$HOME/.gemini/config/plugins/agy-supplie
 
 1. 打开任意会话，点击输入框下方的模型选择器。
 2. 在列表底部「供应商模型」分组选择模型。
-3. 正常输入并按 Enter（或点发送），回答会显示在同一会话中。
-4. 在「新会话首页」直接发送时，插件会自动创建一个真实会话，再渲染供应商回答。
-5. 重新选择任意原生模型即可退出供应商模式。
+3. 再次打开模型列表，在「推理强度」选择 `默认 / 低 / 中 / 高 / 最高`。设置按模型记忆，并显示在输入框的模型标签上。
+4. 正常输入并按 Enter（或点发送），回答会显示在同一会话中。
+5. 在「新会话首页」直接发送时，插件会自动创建一个真实会话，再渲染供应商回答。
+6. 重新选择任意原生模型即可退出供应商模式。
 
-选择按会话保存在页面本地存储中。
+选择按会话保存在页面本地存储中；推理强度按供应商模型保存，跨会话复用。
+
+## 推理强度
+
+| 档位 | OpenAI 兼容 | OpenAI Responses | Anthropic | Gemini |
+| --- | --- | --- | --- | --- |
+| 低 | `reasoning_effort: low` | `reasoning.effort: low` | thinking budget 2048 | thinking budget 2048 |
+| 中 | `reasoning_effort: medium` | `reasoning.effort: medium` | thinking budget 8192 | thinking budget 8192 |
+| 高 | `reasoning_effort: high` | `reasoning.effort: high` | thinking budget 16384 | thinking budget 16384 |
+| 最高 | `reasoning_effort: xhigh` | `reasoning.effort: xhigh` | thinking budget 24576 | thinking budget 24576 |
+
+`默认` 不发送推理参数。不同供应商可能忽略参数、限制取值范围或直接报错；界面会明确提示该限制。
 
 ## 模型来源
 
@@ -73,6 +85,7 @@ npm run package
 - 确认 Antigravity 带有调试端口启动，`%APPDATA%\Antigravity\DevToolsActivePort` 存在。
 - 完全退出并重新启动 Antigravity。
 - 检查供应商 API Key、Base URL 和模型 ID 是否仍有效。
+- 若推理参数报错，先把推理强度切回「默认」，再确认供应商是否支持该参数。
 
 ## License
 

@@ -39,6 +39,28 @@ test('supplier extension sidecar is independent from the main package', () => {
   assert.ok(runtime.includes('relative.flex.flex-col.gap-y-3'))
 })
 
+test('reasoning effort maps to each supported provider protocol', async () => {
+  const module = await import(pathToFileURL(join(ext, 'sidecars/supplier_models/provider.mjs')).href)
+  const messages = [{ role: 'user', content: 'hello' }]
+  const openai = { protocol: 'openai', model: 'm' }
+  const responses = { protocol: 'openai-responses', model: 'm' }
+  const anthropic = { protocol: 'anthropic', model: 'm' }
+  const gemini = { protocol: 'gemini', model: 'm' }
+
+  assert.equal(module.reasoningBudget('high'), 16384)
+  assert.equal(module.reasoningBudget('bogus'), 0)
+  assert.equal(module.buildRequestBody(openai, messages, '', 'high').reasoning_effort, 'high')
+  assert.equal(module.buildRequestBody(openai, messages, '', 'default').reasoning_effort, undefined)
+  assert.deepEqual(module.buildRequestBody(responses, messages, '', 'medium').reasoning, { effort: 'medium' })
+  const anthropicBody = module.buildRequestBody(anthropic, messages, '', 'high')
+  assert.deepEqual(anthropicBody.thinking, { type: 'enabled', budget_tokens: 16384 })
+  assert.equal(anthropicBody.max_tokens, 20480)
+  assert.equal(anthropicBody.temperature, 1)
+  const geminiBody = module.buildRequestBody(gemini, messages, '', 'low')
+  assert.equal(geminiBody.generationConfig.thinkingConfig.thinkingBudget, 2048)
+  assert.equal(geminiBody.generationConfig.thinkingConfig.includeThoughts, true)
+})
+
 test('provider catalog helpers preserve provider and model identity', async () => {
   const module = await import(pathToFileURL(join(ext, 'sidecars/supplier_models/provider.mjs')).href)
   const providers = [

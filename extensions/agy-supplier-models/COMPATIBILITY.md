@@ -1,6 +1,6 @@
 # Compatibility
 
-Tested target for version 1.0.6. This file records observed behavior, not a guarantee for future Antigravity releases.
+Tested target for version 1.0.7. This file records observed behavior, not a guarantee for future Antigravity releases.
 
 ## Test matrix
 
@@ -12,6 +12,8 @@ Tested target for version 1.0.6. This file records observed behavior, not a guar
 | Node.js | 24.20.0 local; CI-compatible floor 22.13 | pass |
 | Agy Powertools | 2.17.1 upstream repository | no shared-file changes; extension is isolated |
 | Native model selector injection | 2 providers / 10 models | pass |
+| Reasoning strength control | Default / low / medium / high / xhigh per model, persisted across conversations | pass |
+| Reasoning parameter mapping | OpenAI, OpenAI Responses, Anthropic thinking budget, Gemini thinkingConfig | pass (unit) |
 | Existing conversation send | WorkBuddy OpenAI-compatible live request | pass |
 | New-chat landing send | auto-created real conversation + live supplier reply | pass |
 | Empty conversation layout | native 768 px message column, right-aligned user bubble | pass |
@@ -20,12 +22,12 @@ Tested target for version 1.0.6. This file records observed behavior, not a guar
 
 ## Protocol coverage
 
-- `openai`: live-tested with the local WorkBuddy and Baidu DuMate gateways.
-- `openai-responses`: implementation present; not live-tested in this environment.
-- `anthropic`: implementation present; no Anthropic credential was available for a live test.
-- `gemini`: implementation present; no separate Gemini credential was used in this test run.
+- `openai`: live-tested with the local WorkBuddy and Baidu DuMate gateways; `reasoning_effort` was accepted by WorkBuddy for `low`, `medium`, `high`, and `xhigh`.
+- `openai-responses`: parameter mapping implemented and unit-tested; not live-tested in this environment.
+- `anthropic`: extended-thinking budget mapping implemented and unit-tested; no Anthropic credential was available for a live test.
+- `gemini`: `thinkingConfig.thinkingBudget` mapping implemented and unit-tested; no separate Gemini credential was used in this test run.
 
-The untested protocol rows are implementation coverage, not passing live interoperability tests.
+The untested protocol rows are implementation coverage, not passing live interoperability tests. A supplier can also silently ignore reasoning fields even though the HTTP request is accepted; the UI notes this limitation.
 
 ## Compatibility constraints
 

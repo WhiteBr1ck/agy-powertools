@@ -1,6 +1,6 @@
 {
   "name": "agy-supplier-models",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "private": true,
   "description": "Direct custom supplier models in Antigravity's native model selector.",
   "license": "MIT",

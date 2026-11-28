@@ -1,13 +1,21 @@
 (() => {
-  const VERSION = '1.0.6'
+  const VERSION = '1.0.7'
   const ROOT = 'data-agy-supplier'
   if (globalThis.__agySupplier?.version === VERSION) { globalThis.__agySupplier.ping?.(); return 'already-installed' }
   globalThis.__agySupplier?.dispose?.()
+  const EFFORTS = [
+    { value: '', label: '默认', hint: '供应商默认' },
+    { value: 'low', label: '低' },
+    { value: 'medium', label: '中' },
+    { value: 'high', label: '高' },
+    { value: 'xhigh', label: '最高' },
+  ]
 
   const state = {
     version: VERSION,
     catalog: [],
     selected: null,
+    reasoning: '',
     pending: new Set(),
     observers: [],
     timer: null,
@@ -21,12 +29,14 @@
   }
   const selectionKey = () => `agySupplierSelection:${conversationId()}`
   const historyKey = () => `agySupplierHistory:${conversationId()}`
+  const reasoningKey = ref => `agySupplierReasoning:${ref}`
   const findTrigger = () => document.querySelector('[data-testid="model-selector-trigger"]')
   const findComposer = () => document.querySelector('[data-testid="agent-input-box"]')
   const findEditor = () => findComposer()?.querySelector('[contenteditable="true"][data-lexical-editor="true"]')
   const hasConversationView = () => Boolean(document.querySelector('[data-testid="conversation-view"]'))
   const allModels = () => state.catalog.flatMap(p => (p.models || []).map(m => ({ ...m, providerId: p.id, providerName: p.name })))
   const modelByRef = ref => allModels().find(m => m.ref === ref) || null
+  const effortLabel = value => EFFORTS.find(option => option.value === (value || ''))?.label || '默认'
 
   function fiberValue(anchor, predicate) {
     const fiber = anchor?.[Object.keys(anchor).find(key => key.startsWith('__reactFiber$'))]
@@ -88,11 +98,29 @@
       return modelByRef(ref) || { ref, label: ref.replace('::', ' / '), providerId: ref.split('::')[0], model: ref.split('::')[1] }
     } catch { return null }
   }
+  function loadReasoning(ref) {
+    if (!ref) return ''
+    try {
+      const value = localStorage.getItem(reasoningKey(ref)) || ''
+      return EFFORTS.some(option => option.value === value) ? value : ''
+    } catch { return '' }
+  }
   function saveSelection(selection) {
     state.selected = selection
+    state.reasoning = loadReasoning(selection?.ref)
     try {
       if (selection) localStorage.setItem(selectionKey(), selection.ref)
       else localStorage.removeItem(selectionKey())
+    } catch {}
+    applyTrigger()
+    refreshMenu(true)
+  }
+  function setReasoning(value) {
+    if (!state.selected) return
+    state.reasoning = EFFORTS.some(option => option.value === value) ? value : ''
+    try {
+      if (state.reasoning) localStorage.setItem(reasoningKey(state.selected.ref), state.reasoning)
+      else localStorage.removeItem(reasoningKey(state.selected.ref))
     } catch {}
     applyTrigger()
     refreshMenu(true)
@@ -122,6 +150,15 @@
       [data-agy-supplier-heading]{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 8px 2px;font-size:11px;line-height:16px;color:var(--muted-foreground,#888);font-weight:600}
       [data-agy-supplier-heading] small{font-weight:400;opacity:.8}
       [data-agy-supplier-group]{padding:1px 8px 1px;font-size:10px;line-height:16px;color:var(--muted-foreground,#888);opacity:.85;text-transform:uppercase;letter-spacing:.02em}
+      [data-agy-supplier-effort-row]{display:flex;flex-direction:column;gap:5px;padding:4px 8px 5px;border-bottom:1px solid var(--border,rgba(128,128,128,.16));margin-bottom:3px}
+      [data-agy-supplier-effort-head]{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;line-height:16px;color:var(--muted-foreground,#888)}
+      [data-agy-supplier-effort-head] span{font-weight:600;color:var(--foreground,inherit)}
+      [data-agy-supplier-effort-segment]{display:flex;gap:2px;padding:2px;border-radius:6px;background:var(--secondary,rgba(128,128,128,.12))}
+      [data-agy-supplier-effort]{appearance:none;border:0;background:transparent;color:var(--muted-foreground,#888);border-radius:4px;padding:2px 7px;font-size:11px;line-height:16px;cursor:pointer}
+      [data-agy-supplier-effort]:hover{color:var(--foreground,inherit)}
+      [data-agy-supplier-effort][data-active]{background:var(--card,#222);color:var(--foreground,inherit);box-shadow:0 1px 2px rgba(0,0,0,.18)}
+      [data-agy-supplier-effort-note]{font-size:10px;line-height:15px;color:var(--muted-foreground,#888);opacity:.8}
+      [data-agy-supplier-effort-badge]{font-size:10px;line-height:16px;padding:0 4px;border-radius:4px;background:var(--secondary,rgba(128,128,128,.15));color:var(--muted-foreground,#888);flex:none}
       [data-agy-supplier-item]{appearance:none;border:0;background:transparent;color:inherit;text-align:left;width:100%;display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;cursor:pointer;font-size:13px;line-height:18px;outline:none}
       [data-agy-supplier-item]:hover,[data-agy-supplier-item][data-active="true"]{background:var(--secondary,rgba(128,128,128,.12));color:var(--foreground,inherit)}
       [data-agy-supplier-item] .model{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -162,9 +199,9 @@
       label.append(document.createElement('b'), document.createElement('span'))
       trigger.appendChild(label)
     }
-    label.querySelector('span').textContent = selected.label
-    trigger.setAttribute('aria-label', `Select model, current: ${selected.label}`)
-    trigger.setAttribute('title', `供应商模型：${selected.label}`)
+    label.querySelector('span').textContent = selected.label + (state.reasoning ? ` · ${effortLabel(state.reasoning)}` : '')
+    trigger.setAttribute('aria-label', `Select model, current: ${selected.label}${state.reasoning ? `, reasoning ${effortLabel(state.reasoning)}` : ''}`)
+    trigger.setAttribute('title', `供应商模型：${selected.label} · 推理强度：${effortLabel(state.reasoning)}`)
   }
 
   function menuClass() {
@@ -194,6 +231,36 @@
     count.textContent = `${allModels().length} 个`
     heading.append(title, count)
     section.appendChild(heading)
+
+    const effortRow = document.createElement('div')
+    effortRow.setAttribute('data-agy-supplier-effort-row', '')
+    const effortHead = document.createElement('div')
+    effortHead.setAttribute('data-agy-supplier-effort-head', '')
+    const effortTitle = document.createElement('span')
+    effortTitle.textContent = '推理强度'
+    const effortCurrent = document.createElement('em')
+    effortCurrent.textContent = state.selected ? `当前：${effortLabel(state.reasoning)}` : '先选择模型'
+    effortCurrent.style.fontStyle = 'normal'
+    effortHead.append(effortTitle, effortCurrent)
+    effortRow.appendChild(effortHead)
+    if (state.selected) {
+      const segment = document.createElement('div')
+      segment.setAttribute('data-agy-supplier-effort-segment', '')
+      for (const option of EFFORTS) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.setAttribute('data-agy-supplier-effort', option.value)
+        if ((state.reasoning || '') === option.value) button.setAttribute('data-active', 'true')
+        button.textContent = option.label
+        if (option.hint) button.title = option.hint
+        segment.appendChild(button)
+      }
+      const note = document.createElement('div')
+      note.setAttribute('data-agy-supplier-effort-note', '')
+      note.textContent = '按供应商协议映射；供应商不支持时可能忽略或报错。'
+      effortRow.append(segment, note)
+    }
+    section.appendChild(effortRow)
 
     if (!state.catalog.length) {
       const empty = document.createElement('div')
@@ -227,6 +294,12 @@
         kind.className = 'kind'
         kind.textContent = provider.protocol === 'openai' ? 'OpenAI' : provider.protocol
         button.append(tick, text, kind)
+        if (state.selected?.ref === model.ref) {
+          const badge = document.createElement('span')
+          badge.setAttribute('data-agy-supplier-effort-badge', '')
+          badge.textContent = effortLabel(state.reasoning)
+          button.appendChild(badge)
+        }
         section.appendChild(button)
       }
     }
@@ -453,6 +526,7 @@
       requestId: id,
       conversationId: conversationId(),
       ref: selected.ref,
+      reasoning: state.reasoning,
       messages: collectContext(prompt, selected),
       system: 'You are a helpful assistant answering inside the Antigravity chat box through a custom supplier model. Be concise, accurate, and format code in Markdown fenced blocks.',
     }
@@ -468,8 +542,10 @@
     version: VERSION,
     setCatalog(catalog) {
       state.catalog = Array.isArray(catalog) ? catalog : []
-      if (!state.selected) state.selected = loadSelection()
-      else state.selected = modelByRef(state.selected.ref) || state.selected
+      if (!state.selected) {
+        state.selected = loadSelection()
+        state.reasoning = loadReasoning(state.selected?.ref)
+      } else state.selected = modelByRef(state.selected.ref) || state.selected
       refreshMenu(true)
       applyTrigger()
       syncTurns()
@@ -500,7 +576,7 @@
       return true
     },
     state() {
-      return { version: VERSION, conversationId: conversationId(), selected: state.selected, models: allModels().length, pending: [...state.pending], bridgeReady: state.bridgeReady, creating: state.creating }
+      return { version: VERSION, conversationId: conversationId(), selected: state.selected, reasoning: state.reasoning, models: allModels().length, pending: [...state.pending], bridgeReady: state.bridgeReady, creating: state.creating }
     },
     ping() { ensureBindings(); return true },
     dispose() {
@@ -523,6 +599,13 @@
   }
 
   function onClick(event) {
+    const effort = event.target.closest?.('[data-agy-supplier-effort]')
+    if (effort) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      setReasoning(effort.getAttribute('data-agy-supplier-effort') || '')
+      return
+    }
     const custom = event.target.closest?.('[data-agy-supplier-item]')
     if (custom) {
       event.preventDefault()
@@ -533,6 +616,7 @@
     const nativeModel = event.target.closest?.('[data-testid="model-selector-panel"] [role="menuitem"]')
     if (nativeModel && !nativeModel.hasAttribute('data-agy-supplier-item') && nativeModel.querySelector('[data-testid="model-selector-effort-group"],[data-testid="model-selector-item"]')) {
       state.selected = null
+      state.reasoning = ''
       try { localStorage.removeItem(selectionKey()) } catch {}
       setTimeout(applyTrigger, 0)
     }
@@ -577,6 +661,7 @@
     error: (id, message) => hostApi.error(id, message),
   }
   state.selected = loadSelection()
+  state.reasoning = loadReasoning(state.selected?.ref)
   tick()
   return { ok: true, version: VERSION, models: allModels().length }
 })()

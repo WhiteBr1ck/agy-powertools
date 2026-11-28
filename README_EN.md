@@ -122,7 +122,7 @@
 
 The following extensions are installed separately and are not part of the main release bundle:
 
-- **Direct supplier models**: [extensions/agy-supplier-models](extensions/agy-supplier-models/README.md) adds custom suppliers configured in Powertools to Antigravity's native model selector and lets them answer inside native conversations; useful when WorkBuddy, Baidu DuMate, or another supplier should act as the primary chat model.
+- **Direct supplier models**: [extensions/agy-supplier-models](extensions/agy-supplier-models/README.md) adds custom suppliers configured in Powertools to Antigravity's native model selector with per-model reasoning strength and native in-conversation replies; useful when WorkBuddy, Baidu DuMate, or another supplier should act as the primary chat model.
 
 ---
 
