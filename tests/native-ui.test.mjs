@@ -1336,6 +1336,14 @@ test('composerWorkingBeam cross-fades with ComposerQuotaHalo when active and sta
   const activeBeam = findById(activeTree, 'agy-composer-working-beam');
   assert.equal(activeQuota.props['data-dimmed'], 'true');
   assert.equal(activeBeam.props['data-active'], 'true');
+  assert.equal(activeBeam.props['data-speed'], '100');
+
+  // 4. Issue #127 Part A: composerWorkingBeamSpeed updates live via haloSig and SVG fallback uses --agy-beam-speed CSS var
+  const beforeSpeedRenders = renderedTrees.length;
+  await capturedPanelsEnv.change({ composerWorkingBeamSpeed: 175 });
+  assert.ok(renderedTrees.length > beforeSpeedRenders, 'haloSig must re-render when composerWorkingBeamSpeed changes');
+  assert.equal(findById(renderNode(renderedTrees.at(-1)), 'agy-composer-working-beam').props['data-speed'], '175');
+  assert.match(source, /\.agy-beam-fallback-arc\{animation:agy-beam-dash calc\(2\.8s \/ var\(--agy-beam-speed,1\)\) linear infinite\}/);
 
   p.context.__agyPowertools.dispose();
   assert.ok(unmounted >= 1);
@@ -5735,9 +5743,50 @@ test('Issues #115/#116: muted & icon-only composer indicators (main + subagent),
   assert.equal(findById(haloTree, 'agy-composer-quota-halo').props['data-window'], '5h');
   assert.equal(findById(haloTree, 'agy-composer-quota-halo').props['data-percent'], '88');
 
-  // 3. Responsive @container input-footer CSS rules cover agy-composer-quota-trigger, and NativeEntry has no useRevision() (Issue #89)
+  // Dual mode (composerQuotaWindow='both') merges 5h + weekly into ONE single concentric-ring button + ONE popover (方案 A1)
+  const rendersBeforeBoth = ringRenderCount;
+  await env.change({ composerQuotaWindow: 'both', composerIndicatorTone: 'semantic', composerIndicatorCompact: false });
+  assert.ok(ringRenderCount > rendersBeforeBoth, 'composerRingSig must re-render on composerQuotaWindow="both"');
+  mainTree = renderTree(renderedByKind.get('ring'));
+  const dualTrigger = findById(mainTree, 'agy-composer-quota-trigger');
+  assert.ok(dualTrigger, 'composerQuotaWindow="both" must render unified quota trigger');
+  assert.equal(findById(mainTree, 'agy-composer-quota-weekly-trigger'), null, 'must NOT duplicate into a second separate button');
+  assert.equal(findAll(mainTree, n => n.props?.['data-testid'] === 'agy-composer-quota-popover').length, 1, 'must open ONE unified quota popover');
+  assert.equal(dualTrigger.props['data-window'], 'both');
+  assert.equal(dualTrigger.props['data-percent'], '88/42');
+  assert.equal(dualTrigger.props['data-percent-5h'], '88');
+  assert.equal(dualTrigger.props['data-percent-weekly'], '42');
+  const dualRingSvg = findById(dualTrigger, 'agy-dual-quota-ring');
+  assert.ok(dualRingSvg, 'dual mode must render concentric DualQuotaRing SVG');
+  const outerArc = findAll(dualRingSvg, n => n.props?.['data-ring'] === '5h')[0];
+  const innerArc = findAll(dualRingSvg, n => n.props?.['data-ring'] === 'weekly')[0];
+  assert.equal(outerArc?.props?.stroke, 'var(--success)', 'outer 5h ring colored independently');
+  assert.equal(innerArc?.props?.stroke, 'var(--warning)', 'inner weekly ring colored independently');
+  const lbl5h = findById(dualTrigger, 'agy-composer-quota-5h-label');
+  const lblWeekly = findById(dualTrigger, 'agy-composer-quota-weekly-label');
+  assert.equal(collectText(lbl5h), '88%');
+  assert.equal(lbl5h.props.style.color, 'var(--success)');
+  assert.equal(collectText(lblWeekly), '42%');
+  assert.equal(lblWeekly.props.style.color, 'var(--warning)');
+  assert.match(collectText(dualTrigger), /88%\s*\/\s*42%/);
+
+  // Dual mode respects muted & compact settings (single concentric ring icon only!)
+  await env.change({ composerIndicatorTone: 'muted', composerIndicatorCompact: true });
+  mainTree = renderTree(renderedByKind.get('ring'));
+  const compactDual = findById(mainTree, 'agy-composer-quota-trigger');
+  assert.ok(compactDual);
+  assert.equal(compactDual.props.size, 'icon');
+  assert.equal(compactDual.props['data-indicator-tone'], 'muted');
+  assert.equal(compactDual.props['data-indicator-compact'], 'true');
+  assert.equal(findById(compactDual, 'agy-composer-quota-5h-label'), null, 'icon-only mode hides inline numbers');
+  const mutedDualSvg = findById(compactDual, 'agy-dual-quota-ring');
+  assert.equal(findAll(mutedDualSvg, n => n.props?.['data-ring'] === '5h')[0]?.props?.stroke, 'currentColor');
+  assert.equal(findAll(mutedDualSvg, n => n.props?.['data-ring'] === 'weekly')[0]?.props?.stroke, 'currentColor');
+
+  // 3. Responsive @container input-footer CSS rules & OBSERVER_IGNORE_SELECTOR cover unified quota trigger/popover, and NativeEntry has no useRevision() (Issue #89)
   assert.match(source, /@container input-footer \(max-width: 500px\)[\s\S]*agy-composer-quota-trigger/);
   assert.match(source, /@container input-footer \(max-width: 240px\)[\s\S]*agy-composer-quota-trigger/);
+  assert.match(source, /OBSERVER_IGNORE_SELECTOR[\s\S]*agy-composer-quota-popover/);
   const nativeEntrySrc = source.slice(source.indexOf('function NativeEntry('), source.indexOf('function ToolDetails('));
   assert.equal(nativeEntrySrc.includes('useRevision'), false, 'NativeEntry must not call useRevision() to preserve Issue #89 IME guard');
 
@@ -7299,4 +7348,217 @@ test('MultiDeviceSyncSection renders without toggle error when enabled, runs syn
   assert.doesNotMatch(collectText(findByTestId(reqTree, 'agy-requests-table')), /Gemini 4 Carbon/);
 
   panels.dispose();
+});
+
+test('Issue #136 dual composerQuotaWindow="both" renders exactly 1 trigger for a single-bucket model (no duplicate)', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-single-bucket';
+  let ringEl = null;
+  const makeBox = extra => ({
+    children: [], isConnected: true, firstChild: null, nextSibling: null, parentElement: null,
+    querySelector: () => null, querySelectorAll: () => [],
+    insertBefore(node) { node.isConnected = true; this.children.push(node); },
+    remove() { this.isConnected = false; },
+    ...extra
+  });
+  const card = makeBox({ cid: 'conv-single-bucket' });
+  const flexRow = makeBox({});
+  const model = makeBox({
+    textContent: 'Argon Preview',
+    parentElement: flexRow,
+    closest: sel => sel === '.surface-composer-card' ? card : null
+  });
+  card.querySelector = sel => sel === '[data-testid="model-selector-trigger"]' ? model : null;
+  p.document.querySelectorAll = sel => sel === '[data-testid="model-selector-trigger"]' ? [model] : [];
+  p.context.getComputedStyle = () => ({ display: 'flex' });
+  p.context.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    Fragment: 'fragment',
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: fn => { fn(); },
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+  p.context.HC = ({ children }) => children;
+  p.context.IC = ({ children }) => children;
+  p.context.JC = ({ children, ...props }) => ({ type: 'div', props, children });
+  p.context.KC = ({ children }) => children;
+  p.context.Uy = 'button';
+  p.context.dq = 'icon';
+  p.context.__agyNativeAdapter.wrap = el => el;
+  p.context.__agyNativeAdapter.composerCascadeId = el => el?.cid || '';
+  p.context.__agyNativeAdapter.service = () => ({
+    retrieveUserQuotaSummary: async () => ({
+      response: {
+        groups: [
+          {
+            displayName: 'Argon',
+            buckets: [{ bucketId: 'argon-5h', window: '5h', remainingFraction: 0.64 }]
+          }
+        ]
+      }
+    })
+  });
+  p.context.ReactDOM = {
+    createRoot(mount) {
+      return {
+        render(el) { if (mount.dataset?.agyPowertoolsRoot === 'ring') ringEl = el; },
+        unmount() {}
+      };
+    }
+  };
+  const settings = { enabled: true, composerQuota: true, composerQuotaWindow: 'both', contextRing: false, speedStats: false };
+  p.context.__agyInitialSettings = { ...settings };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') p.context.__agyPowertoolsReceive(req.id, { ...settings });
+      else p.context.__agyPowertoolsReceive(req.id, {});
+    });
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(r => setTimeout(r, 30));
+
+  const renderTree = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(renderTree);
+    if (typeof node.type === 'function') return renderTree(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map(renderTree) };
+  };
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    findAll(node.children, pred, out);
+    return out;
+  };
+  const tree = renderTree(ringEl);
+  const triggers = findAll(tree, n => String(n.props?.['data-testid'] || '').startsWith('agy-composer-quota-') && String(n.props?.['data-testid']).endsWith('-trigger'));
+  assert.equal(triggers.length, 1, 'single-bucket model must render exactly 1 trigger under both mode');
+  assert.equal(triggers[0].props['data-testid'], 'agy-composer-quota-trigger');
+  assert.equal(triggers[0].props['data-window'], '5h');
+  assert.equal(triggers[0].props['data-percent'], '64');
+  p.context.__agyPowertools.dispose();
+});
+
+test('Issue #124 floating update banner auto-recovers on VERSION_CHANGED (latest payload & force recheck) and supports pt-BR worked/updates patterns', async () => {
+  assert.match(source, /WORKED_RE[\s\S]*Trabalhou por[\s\S]*Tempo de trabalho/);
+  assert.match(source, /UPDATES_RE[\s\S]*atualiza\\u00e7\(\?:\\u00e3o\|\\u00f5es\)/);
+
+  const calls = [];
+  let autoCheckCount = 0;
+  let installMode = 'latest-payload';
+  const makeEl = tag => ({
+    tagName: String(tag || 'div').toUpperCase(),
+    dataset: {},
+    style: { setProperty() {}, removeProperty() {} },
+    className: '',
+    textContent: '',
+    children: [],
+    listeners: new Map(),
+    isConnected: true,
+    append(...items) { this.children.push(...items); },
+    appendChild(item) { this.children.push(item); return item; },
+    remove() { this.isConnected = false; },
+    setAttribute() {},
+    getAttribute: () => null,
+    removeAttribute() {},
+    addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, []); this.listeners.get(type).push(fn); },
+    querySelector: () => null,
+    querySelectorAll: () => []
+  });
+  const body = makeEl('body');
+  const settings = { enabled: true, autoCheckUpdates: true, autoInstallUpdates: false, language: 'zh-CN' };
+  let capturedEnv = null;
+  const ctx = vm.createContext({
+    document: {
+      readyState: 'complete',
+      head: makeEl('head'),
+      body,
+      documentElement: { toggleAttribute() {}, removeAttribute() {}, setAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+      createElement: tag => makeEl(tag),
+      addEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    window: { addEventListener() {}, removeEventListener() {} },
+    navigator: { userAgent: 'Antigravity/2.36.0' },
+    location: { pathname: '/c/conv-upd-124' },
+    AbortController,
+    React: { createElement: () => null, Fragment: 'fragment', useSyncExternalStore: (_, g) => g() },
+    ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+    HC: () => null,
+    __agyPanels: env => { capturedEnv = env; return { dispose() {} }; },
+    __agyInitialSettings: { ...settings },
+    __agyNativeAdapter: {
+      wrap: el => el,
+      installPage: () => true,
+      executionState: () => ({ conversationId: 'conv-upd-124', status: 1 }),
+      runningConversationIds: () => [],
+      capabilities: () => ({}),
+      setEnabled() {}, setStageUpdates() {}, setEfficientIO() {}, setContextLimit() {}, setSidebarProjectLimit() {},
+      dispose() {}
+    },
+    __agyPowertoolsHost: raw => {
+      const msg = JSON.parse(raw);
+      calls.push(msg);
+      if (msg.method === 'settings.get') ctx.__agyPowertoolsReceive(msg.id, { ...settings });
+      else if (msg.method === 'update.autoCheck') {
+        autoCheckCount++;
+        const ver = autoCheckCount === 1 ? '2.97.0' : '2.99.2';
+        ctx.__agyPowertoolsReceive(msg.id, { status: 'available', version: ver, canInstall: true, dismissedVersion: '', releaseUrl: `https://github.com/test/repo/releases/tag/v${ver}` });
+      } else if (msg.method === 'update.install') {
+        if (installMode === 'latest-payload') {
+          ctx.__agyPowertoolsReceive(msg.id, {
+            ok: false,
+            status: 'failed',
+            code: 'VERSION_CHANGED',
+            error: '版本信息已变化',
+            latest: { status: 'available', version: '2.98.5', canInstall: true, dismissedVersion: '', releaseUrl: 'https://github.com/test/repo/releases/tag/v2.98.5' }
+          });
+        } else {
+          ctx.__agyPowertoolsReceive(msg.id, { error: '版本信息已变化，请重新检查' });
+        }
+      } else {
+        ctx.__agyPowertoolsReceive(msg.id, {});
+      }
+    },
+    MutationObserver: class { observe() {} disconnect() {} },
+    setInterval: () => 1, clearInterval() {},
+    setTimeout: () => 1, clearTimeout() {}
+  });
+  vm.runInContext(source, ctx);
+  await new Promise(r => setImmediate(r));
+
+  const walk = (node, pred) => {
+    if (!node) return null;
+    if (pred(node)) return node;
+    for (const c of node.children || []) { const hit = walk(c, pred); if (hit) return hit; }
+    return null;
+  };
+  const activeBanner = () => body.children.filter(c => c.dataset?.testid === 'agy-update-prompt-banner' && c.isConnected).at(-1) || null;
+
+  // 1. Seed initial update notice (v2.97.0)
+  await capturedEnv.checkForUpdateNotice({ force: true });
+  assert.ok(walk(activeBanner(), n => n.dataset?.testid === 'agy-update-banner-version')?.textContent.includes('v2.97.0'));
+
+  // 2. Clicking install returns VERSION_CHANGED + latest (v2.98.5) -> banner immediately refreshes to v2.98.5
+  await capturedEnv.installAvailableUpdate('2.97.0');
+  assert.equal(ctx.__agyPowertools.updateNotice.version, '2.98.5');
+  assert.ok(walk(activeBanner(), n => n.dataset?.testid === 'agy-update-banner-version')?.textContent.includes('v2.98.5'));
+  assert.equal(walk(activeBanner(), n => n.dataset?.testid === 'agy-update-banner-install')?.textContent, '立即更新');
+
+  // 3. Rejecting with 版本信息已变化 triggers force autoCheck -> banner refreshes to v2.99.2
+  installMode = 'reject';
+  await capturedEnv.installAvailableUpdate('2.98.5');
+  assert.equal(autoCheckCount, 2);
+  assert.equal(calls.filter(c => c.method === 'update.autoCheck' && c.force === true).length, 2);
+  assert.equal(ctx.__agyPowertools.updateNotice.version, '2.99.2');
+  assert.ok(walk(activeBanner(), n => n.dataset?.testid === 'agy-update-banner-version')?.textContent.includes('v2.99.2'));
+
+  // 4. syncUpdateNotice directly syncs updateNotice and refreshes the floating banner
+  capturedEnv.syncUpdateNotice({ status: 'available', version: '2.99.9', canInstall: true, dismissedVersion: '' });
+  assert.equal(ctx.__agyPowertools.updateNotice.version, '2.99.9');
+  assert.ok(walk(activeBanner(), n => n.dataset?.testid === 'agy-update-banner-version')?.textContent.includes('v2.99.9'));
+
+  ctx.__agyPowertools.dispose();
 });

@@ -790,3 +790,29 @@ test('buildShellBootstrap prefers highest node:sqlite-capable Node over older PA
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('createRemoteTelemetryBridge drops session cleanly when stdout exceeds maxStdoutBufferBytes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-overflow-'));
+  const userDataDir = join(dir, 'user-data');
+  mkdirSync(userDataDir, { recursive: true });
+  const childRefs = [];
+  const bridge = createRemoteTelemetryBridge({
+    userDataDir,
+    connectTimeoutMs: 5000,
+    requestTimeoutMs: 5000,
+    maxStdoutBufferBytes: 1024,
+    spawnProcess: () => {
+      const child = spawn(process.execPath, ['-e', 'process.stdout.write("A".repeat(4096)); setInterval(() => {}, 1000);'], {
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+      childRefs.push(child);
+      return child;
+    }
+  });
+  try {
+    await assert.rejects(() => bridge.dashboard('homelab'), /输出缓冲区超限/);
+  } finally {
+    await bridge.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

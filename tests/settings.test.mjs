@@ -78,7 +78,8 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.deepEqual([...COMPOSER_HALO_TONES], ['semantic', 'monochrome']);
     assert.equal(store.get().composerWorkingBeam, false);
     assert.equal(store.get().composerWorkingBeamPalette, 'gemini');
-    store.set({ overviewQuota: true, composerQuota: true, composerQuotaWindow: 'weekly', composerIndicatorTone: 'muted', composerIndicatorCompact: true, composerQuotaHalo: true, composerQuotaHaloWindow: 'weekly', composerQuotaHaloTone: 'monochrome', composerWorkingBeam: true, composerWorkingBeamPalette: 'aurora' });
+    assert.equal(store.get().composerWorkingBeamSpeed, 100);
+    store.set({ overviewQuota: true, composerQuota: true, composerQuotaWindow: 'weekly', composerIndicatorTone: 'muted', composerIndicatorCompact: true, composerQuotaHalo: true, composerQuotaHaloWindow: 'weekly', composerQuotaHaloTone: 'monochrome', composerWorkingBeam: true, composerWorkingBeamPalette: 'aurora', composerWorkingBeamSpeed: 150 });
     assert.equal(store.get().overviewQuota, true);
     assert.equal(store.get().composerQuota, true);
     assert.equal(store.get().composerQuotaWindow, 'weekly');
@@ -89,11 +90,16 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().composerQuotaHaloTone, 'monochrome');
     assert.equal(store.get().composerWorkingBeam, true);
     assert.equal(store.get().composerWorkingBeamPalette, 'aurora');
-    store.set({ composerQuotaWindow: '5h', composerQuotaHaloWindow: '5h', composerWorkingBeamPalette: 'quota' });
+    assert.equal(store.get().composerWorkingBeamSpeed, 150);
+    store.set({ composerQuotaWindow: '5h', composerQuotaHaloWindow: '5h', composerWorkingBeamPalette: 'quota', composerWorkingBeamSpeed: 25 });
     assert.equal(store.get().composerQuotaWindow, '5h');
     assert.equal(store.get().composerQuotaHaloWindow, '5h');
     assert.equal(store.get().composerWorkingBeamPalette, 'quota');
-    store.set({ overviewQuota: false, composerQuota: false, composerQuotaWindow: 'auto', composerIndicatorTone: 'semantic', composerIndicatorCompact: false, composerQuotaHalo: false, composerQuotaHaloWindow: 'auto', composerQuotaHaloTone: 'semantic', composerWorkingBeam: false, composerWorkingBeamPalette: 'gemini' });
+    assert.equal(store.get().composerWorkingBeamSpeed, 25);
+    store.set({ composerQuotaWindow: 'both', composerWorkingBeamSpeed: 200 });
+    assert.equal(store.get().composerQuotaWindow, 'both');
+    assert.equal(store.get().composerWorkingBeamSpeed, 200);
+    store.set({ overviewQuota: false, composerQuota: false, composerQuotaWindow: 'auto', composerIndicatorTone: 'semantic', composerIndicatorCompact: false, composerQuotaHalo: false, composerQuotaHaloWindow: 'auto', composerQuotaHaloTone: 'semantic', composerWorkingBeam: false, composerWorkingBeamPalette: 'gemini', composerWorkingBeamSpeed: 100 });
     assert.equal(store.get().messageEdit, true);
     assert.equal(store.get().fileContextMenu, true);
     assert.equal(store.get().macAutoRelaunch, true);
@@ -153,17 +159,22 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().sidebarRunningBeam, false);
     assert.equal(store.get().sidebarRunningBeamPalette, 'sync');
     assert.equal(store.get().sidebarRunningBeamStyle, 'sweep');
+    assert.equal(store.get().sidebarRunningBeamSpeed, 100);
     assert.equal(store.get().sidebarHideNativeSpinner, true);
     assert.equal(store.get().sidebarRunningGroup, false);
-    store.set({ sidebarRunningBeam: true, sidebarRunningBeamPalette: 'neon', sidebarRunningBeamStyle: 'pulse-inner', sidebarHideNativeSpinner: false, sidebarRunningGroup: true });
+    store.set({ sidebarRunningBeam: true, sidebarRunningBeamPalette: 'neon', sidebarRunningBeamStyle: 'pulse-inner', sidebarRunningBeamSpeed: 150, sidebarHideNativeSpinner: false, sidebarRunningGroup: true });
     assert.equal(store.get().sidebarRunningBeam, true);
     assert.equal(store.get().sidebarRunningBeamPalette, 'neon');
     assert.equal(store.get().sidebarRunningBeamStyle, 'pulse-inner');
+    assert.equal(store.get().sidebarRunningBeamSpeed, 150);
     assert.equal(store.get().sidebarHideNativeSpinner, false);
     assert.equal(store.get().sidebarRunningGroup, true);
-    store.set({ sidebarRunningBeamStyle: 'pulse-outside' });
+    store.set({ sidebarRunningBeamStyle: 'pulse-outside', sidebarRunningBeamSpeed: 25 });
     assert.equal(store.get().sidebarRunningBeamStyle, 'pulse-outside');
-    store.set({ sidebarRunningBeam: false, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'sweep', sidebarHideNativeSpinner: true, sidebarRunningGroup: false });
+    assert.equal(store.get().sidebarRunningBeamSpeed, 25);
+    store.set({ sidebarRunningBeamSpeed: 200 });
+    assert.equal(store.get().sidebarRunningBeamSpeed, 200);
+    store.set({ sidebarRunningBeam: false, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'sweep', sidebarRunningBeamSpeed: 100, sidebarHideNativeSpinner: true, sidebarRunningGroup: false });
     assert.equal(DEFAULT_SETTINGS.overviewRange, 'weeklyQuota');
     assert.equal(store.get().overviewRange, 'weeklyQuota');
     store.set({ overviewRange: '24h' }); assert.equal(store.get().overviewRange, '24h');
@@ -193,7 +204,7 @@ test('settings persist, merge safely, and reject unknown options without changin
     store.set({contextLimit:256000});assert.equal(store.get().contextLimit,256000);
     store.set({contextLimit:0});assert.equal(store.get().contextLimit,0);
     const before = readFileSync(join(directory, 'settings.json'), 'utf8');
-    for (const value of [{ compact: 'false' }, { pinOverview: 'yes' }, { pinOverview: 1 }, { turnMeta: 'yes' }, { userBubbleTint: 'yes' }, { userBubblePreset: 'neon' }, { userBubbleColor: 'red' }, { userBubbleColor: '#123;color:red' }, { userBubbleStrength: 5 }, { userBubbleStrength: 105 }, { userBubbleStrength: 20.5 }, { sessionSearch: 'yes' }, { sidebarFolderDrop: 'yes' }, { sidebarFolderDropPin: 'yes' }, { composerQuotaWindow: '1d' }, { composerQuotaWindow: true }, { composerQuotaHaloWindow: '1d' }, { composerQuotaHaloTone: 'neon' }, { composerIndicatorTone: 'mono' }, { composerIndicatorCompact: 'yes' }, { composerQuota: 1 }, { sidebarRunningBeam: 'yes' }, { sidebarRunningBeamPalette: 'quota' }, { sidebarRunningBeamStyle: 'pulse' }, { sidebarRunningBeamStyle: 'orbit' }, { sidebarRunningBeamStyle: 123 }, { sidebarHideNativeSpinner: 1 }, { sidebarRunningGroup: 'on' }, { unknown: true }, { toString: false }, {language:'invalid'}, {overviewRange:'custom'}, {overviewRange:'invalid'}, {pricingMode:'batch'}, {pricingMode:true}, {tokenUnit:'metric'}, {tokenUnit:1}, {currency:'EUR'}, {currency:'cny'}, {cnyRate:7.2}, {accountViewMode:'grid'}, {accountQuotaWindow:'1h'}, {proxyUrl:'ftp://127.0.0.1:21'}, {proxyUrl:'http://127.0.0.1:7897;calc'}, {proxyBypass:'localhost"bad'}, {contextLimit:999999}, []]) assert.throws(() => store.set(value), /设置/);
+    for (const value of [{ compact: 'false' }, { pinOverview: 'yes' }, { pinOverview: 1 }, { turnMeta: 'yes' }, { userBubbleTint: 'yes' }, { userBubblePreset: 'neon' }, { userBubbleColor: 'red' }, { userBubbleColor: '#123;color:red' }, { userBubbleStrength: 5 }, { userBubbleStrength: 105 }, { userBubbleStrength: 20.5 }, { sessionSearch: 'yes' }, { sidebarFolderDrop: 'yes' }, { sidebarFolderDropPin: 'yes' }, { composerQuotaWindow: '1d' }, { composerQuotaWindow: true }, { composerQuotaHaloWindow: '1d' }, { composerQuotaHaloTone: 'neon' }, { composerIndicatorTone: 'mono' }, { composerIndicatorCompact: 'yes' }, { composerQuota: 1 }, { composerWorkingBeamSpeed: 20 }, { composerWorkingBeamSpeed: 205 }, { composerWorkingBeamSpeed: 100.5 }, { composerWorkingBeamSpeed: '100' }, { sidebarRunningBeam: 'yes' }, { sidebarRunningBeamPalette: 'quota' }, { sidebarRunningBeamStyle: 'pulse' }, { sidebarRunningBeamStyle: 'orbit' }, { sidebarRunningBeamStyle: 123 }, { sidebarRunningBeamSpeed: 20 }, { sidebarRunningBeamSpeed: 205 }, { sidebarRunningBeamSpeed: 100.5 }, { sidebarRunningBeamSpeed: '100' }, { sidebarHideNativeSpinner: 1 }, { sidebarRunningGroup: 'on' }, { unknown: true }, { toString: false }, {language:'invalid'}, {overviewRange:'custom'}, {overviewRange:'invalid'}, {pricingMode:'batch'}, {pricingMode:true}, {tokenUnit:'metric'}, {tokenUnit:1}, {currency:'EUR'}, {currency:'cny'}, {cnyRate:7.2}, {accountViewMode:'grid'}, {accountQuotaWindow:'1h'}, {proxyUrl:'ftp://127.0.0.1:21'}, {proxyUrl:'http://127.0.0.1:7897;calc'}, {proxyBypass:'localhost"bad'}, {contextLimit:999999}, []]) assert.throws(() => store.set(value), /设置/);
     assert.equal(readFileSync(join(directory, 'settings.json'), 'utf8'), before);
     store.set(DEFAULT_SETTINGS); assert.deepEqual(store.get(), DEFAULT_SETTINGS);
     store.set({ compact: false, language: DEFAULT_SETTINGS.language === 'en' ? 'zh-CN' : 'en' });
@@ -218,16 +229,19 @@ test('detectSystemLanguage selects zh-CN, zh-TW, or en across BCP-47 and POSIX u
   assert.equal(detectSystemLanguage({ locale: 'C.UTF-8', env: { LANG: 'zh_CN.UTF-8' } }), 'zh-CN');
 });
 
-test('all ten locale tags and POSIX locale names persist across settings stores', () => {
+test('all eleven locale tags and POSIX locale names persist across settings stores', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-locales-'));
   try {
     const store = createSettingsStore(dir);
-    for (const [tag, language] of Object.entries({'zh-CN':'zh-CN','zh-TW':'zh-TW','en-GB':'en','fr-FR':'fr','ja-JP':'ja','ko-KR':'ko','de-DE':'de','es-ES':'es','ru-RU':'ru','vi-VN':'vi'})) {
+    for (const [tag, language] of Object.entries({'zh-CN':'zh-CN','zh-TW':'zh-TW','en-GB':'en','fr-FR':'fr','ja-JP':'ja','ko-KR':'ko','de-DE':'de','es-ES':'es','ru-RU':'ru','vi-VN':'vi','pt-BR':'pt-BR'})) {
       assert.equal(detectSystemLanguage({locale:tag}), language);
       assert.equal(detectSystemLanguage({env:{LC_MESSAGES:tag.replace('-', '_')+'.UTF-8'}}), language);
       store.set({language});
       assert.equal(createSettingsStore(dir).get().language, language);
     }
+    assert.equal(detectSystemLanguage({locale:'pt'}), 'pt-BR');
+    assert.equal(detectSystemLanguage({locale:'pt-PT'}), 'pt-BR');
+    assert.equal(detectSystemLanguage({env:{LANG:'pt_BR.UTF-8'}}), 'pt-BR');
     assert.equal(detectSystemLanguage({locale:'it_IT.UTF-8'}), 'en');
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
@@ -274,29 +288,33 @@ test('stripProxyUrlCredentials and exportSettingsPayload strip proxy auth and ex
   );
 
   // Without proxy credentials, strippedProxyAuth is false
-  const cleanExport = exportSettingsPayload({ ...DEFAULT_SETTINGS, proxyUrl: 'http://127.0.0.1:7897', sidebarRunningBeamStyle: 'pulse-outside', tokenUnit: 'zh', currency: 'CNY', composerIndicatorTone: 'muted', composerIndicatorCompact: true, composerQuota: true, composerQuotaWindow: '5h', composerQuotaHaloTone: 'monochrome', pinOverview: true });
+  const cleanExport = exportSettingsPayload({ ...DEFAULT_SETTINGS, proxyUrl: 'http://127.0.0.1:7897', sidebarRunningBeamStyle: 'pulse-outside', composerWorkingBeamSpeed: 150, sidebarRunningBeamSpeed: 75, tokenUnit: 'zh', currency: 'CNY', composerIndicatorTone: 'muted', composerIndicatorCompact: true, composerQuota: true, composerQuotaWindow: 'both', composerQuotaHaloTone: 'monochrome', pinOverview: true });
   assert.equal(cleanExport.strippedProxyAuth, false);
   assert.equal(cleanExport.settings.proxyUrl, 'http://127.0.0.1:7897');
   assert.equal(cleanExport.settings.sidebarRunningBeamStyle, 'pulse-outside');
+  assert.equal(cleanExport.settings.composerWorkingBeamSpeed, 150);
+  assert.equal(cleanExport.settings.sidebarRunningBeamSpeed, 75);
   assert.equal(cleanExport.settings.tokenUnit, 'zh');
   assert.equal(cleanExport.settings.currency, 'CNY');
   assert.equal(cleanExport.settings.composerIndicatorTone, 'muted');
   assert.equal(cleanExport.settings.composerIndicatorCompact, true);
   assert.equal(cleanExport.settings.composerQuota, true);
-  assert.equal(cleanExport.settings.composerQuotaWindow, '5h');
+  assert.equal(cleanExport.settings.composerQuotaWindow, 'both');
   assert.equal(cleanExport.settings.composerQuotaHaloTone, 'monochrome');
   assert.equal(cleanExport.settings.pinOverview, true);
   assert.equal(Object.hasOwn(cleanExport.settings, 'cnyRate'), false);
 
-  // Roundtrip sidebarRunningBeamStyle + tokenUnit/currency + Issue #114/#115/#116 keys through sanitizeImportedSettings; legacy keys are cleanly skipped
+  // Roundtrip sidebarRunningBeamStyle + beam speeds + tokenUnit/currency + Issue #114/#115/#116 keys through sanitizeImportedSettings; legacy keys are cleanly skipped
   const beamRoundtrip = sanitizeImportedSettings(JSON.stringify({ ...cleanExport, settings: { ...cleanExport.settings, cnyRate: 7.2 } }));
   assert.equal(beamRoundtrip.patch.sidebarRunningBeamStyle, 'pulse-outside');
+  assert.equal(beamRoundtrip.patch.composerWorkingBeamSpeed, 150);
+  assert.equal(beamRoundtrip.patch.sidebarRunningBeamSpeed, 75);
   assert.equal(beamRoundtrip.patch.tokenUnit, 'zh');
   assert.equal(beamRoundtrip.patch.currency, 'CNY');
   assert.equal(beamRoundtrip.patch.composerIndicatorTone, 'muted');
   assert.equal(beamRoundtrip.patch.composerIndicatorCompact, true);
   assert.equal(beamRoundtrip.patch.composerQuota, true);
-  assert.equal(beamRoundtrip.patch.composerQuotaWindow, '5h');
+  assert.equal(beamRoundtrip.patch.composerQuotaWindow, 'both');
   assert.equal(beamRoundtrip.patch.composerQuotaHaloTone, 'monochrome');
   assert.equal(beamRoundtrip.patch.pinOverview, true);
   assert.equal(Object.hasOwn(beamRoundtrip.patch, 'cnyRate'), false);
@@ -310,10 +328,10 @@ test('stripProxyUrlCredentials and exportSettingsPayload strip proxy auth and ex
   const beamBadImport = sanitizeImportedSettings({
     format: SETTINGS_EXPORT_FORMAT,
     schemaVersion: 1,
-    settings: { sidebarRunningBeam: true, sidebarRunningBeamStyle: 'invalid-style', tokenUnit: 'invalid', currency: 'EUR', cnyRate: 7.2, composerIndicatorTone: 'bright', composerQuotaHaloTone: 'rainbow', composerIndicatorCompact: 'yes', composerQuota: 1, composerQuotaWindow: '1d', pinOverview: 'yes' }
+    settings: { sidebarRunningBeam: true, sidebarRunningBeamStyle: 'invalid-style', composerWorkingBeamSpeed: 10, sidebarRunningBeamSpeed: 250, tokenUnit: 'invalid', currency: 'EUR', cnyRate: 7.2, composerIndicatorTone: 'bright', composerQuotaHaloTone: 'rainbow', composerIndicatorCompact: 'yes', composerQuota: 1, composerQuotaWindow: '1d', pinOverview: 'yes' }
   });
   assert.deepEqual(beamBadImport.patch, { sidebarRunningBeam: true });
-  assert.deepEqual(beamBadImport.skippedKeys.sort(), ['cnyRate', 'composerIndicatorCompact', 'composerIndicatorTone', 'composerQuota', 'composerQuotaHaloTone', 'composerQuotaWindow', 'currency', 'pinOverview', 'sidebarRunningBeamStyle', 'tokenUnit']);
+  assert.deepEqual(beamBadImport.skippedKeys.sort(), ['cnyRate', 'composerIndicatorCompact', 'composerIndicatorTone', 'composerQuota', 'composerQuotaHaloTone', 'composerQuotaWindow', 'composerWorkingBeamSpeed', 'currency', 'pinOverview', 'sidebarRunningBeamSpeed', 'sidebarRunningBeamStyle', 'tokenUnit']);
 });
 
 test('sanitizeImportedSettings validates envelope, strips proxy credentials, skips non-portable/unknown/invalid keys, and rejects bad payloads (Issue #88)', () => {

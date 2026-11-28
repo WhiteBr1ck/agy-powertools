@@ -230,7 +230,7 @@ test('executable discovery, post-update prompt guards, and relaunch scheduling p
   }
 });
 
-test('macOS relaunch script waits for ancestor Antigravity process without pgrep -f and passes debug port', () => {
+test('macOS relaunch script uses staged graceful shutdown, monitors full Contents/ tree, scrubs env, and omits -n (Issue #128)', () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-relaunch-mac-'));
   try {
     const appBundle = join(root, 'Antigravity.app');
@@ -244,7 +244,16 @@ test('macOS relaunch script waits for ancestor Antigravity process without pgrep
       dataDir: join(root, 'data'),
       home: root,
       platform: 'darwin',
-      env: { ANTIGRAVITY_AGENTAPI_EXE: lsExe, ELECTRON_RUN_AS_NODE: '1' },
+      env: {
+        ANTIGRAVITY_AGENTAPI_EXE: lsExe,
+        ELECTRON_RUN_AS_NODE: '1',
+        NODE_USE_ENV_PROXY: '1',
+        AGY_PROXY_URL: 'http://127.0.0.1:7890',
+        AGY_RELAUNCH_STALE: '1',
+        AGY_ONBOARDING_EMAIL: 'stale@example.com',
+        AGY_POWERTOOLS_VERSION: '2.17.0',
+        USER_CUSTOM_KEEP: 'ok'
+      },
       spawnProcess(cmd, args, opts) { spawned.push({ cmd, args, opts }); return { unref() {} }; }
     });
 
@@ -255,19 +264,54 @@ test('macOS relaunch script waits for ancestor Antigravity process without pgrep
     assert.equal(spawned[0].args[0], '-c');
     assert.equal(spawned[0].opts.detached, true);
     assert.equal(spawned[0].opts.env.ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(spawned[0].opts.env.NODE_USE_ENV_PROXY, undefined);
+    assert.equal(spawned[0].opts.env.AGY_PROXY_URL, undefined);
+    assert.equal(spawned[0].opts.env.AGY_RELAUNCH_STALE, undefined);
+    assert.equal(spawned[0].opts.env.AGY_ONBOARDING_EMAIL, undefined);
+    assert.equal(spawned[0].opts.env.AGY_POWERTOOLS_VERSION, undefined);
+    assert.equal(spawned[0].opts.env.USER_CUSTOM_KEEP, 'ok');
     assert.equal(spawned[0].opts.env.AGY_RELAUNCH_TARGET, appBundle);
 
     const script = spawned[0].args[1];
     assert.ok(script.includes("trap '' HUP TERM"));
-    assert.ok(script.includes('/bin/ps -axo args='));
+    assert.ok(script.includes('/bin/ps -axo pid=,args='));
+    assert.ok(script.includes('-v self="$$"'));
+    assert.ok(script.includes('pid != self'));
+    assert.ok(script.includes('main_pids=$(bundle_pids "$AGY_RELAUNCH_TARGET/Contents/MacOS/")'));
+    assert.ok(script.includes('if [ -n "$main_pids" ]; then kill -TERM $main_pids >/dev/null 2>&1 || true; fi'));
+    assert.ok(script.includes('$AGY_RELAUNCH_TARGET/Contents/'));
+    assert.ok(script.includes('while [ $i -lt 40 ] && bundle_alive; do sleep 0.25;'));
+    assert.ok(script.includes('sleep 1.0'));
     assert.ok(!script.includes('pgrep -f'));
     assert.ok(!script.includes('osascript'));
-    assert.ok(script.includes('/usr/bin/open -n -a "$target" --args --remote-debugging-port=0 >/dev/null 2>&1'));
+    assert.ok(!script.includes('/usr/bin/open -n'));
+    assert.ok(script.includes('/usr/bin/open -a "$target" --args --remote-debugging-port=0 >/dev/null 2>&1'));
     assert.ok(!script.includes('--remote-debugging-port=0 >/dev/null 2>&1 &'));
+
+    // Also verify proxy-enabled macOS launch omits -n on both primary and fallback open commands
+    const proxySpawned = [];
+    scheduleRelaunchWithDebugPort({
+      dataDir: join(root, 'data'),
+      home: root,
+      platform: 'darwin',
+      proxy: { enabled: true, url: 'http://127.0.0.1:7897', bypass: '', forceHttp1: false },
+      env: { ANTIGRAVITY_AGENTAPI_EXE: lsExe },
+      spawnProcess(cmd, args, opts) { proxySpawned.push({ cmd, args, opts }); return { unref() {} }; }
+    });
+    const proxyScript = proxySpawned[0].args[1];
+    assert.ok(!proxyScript.includes('/usr/bin/open -n'));
+    assert.ok(proxyScript.includes('/usr/bin/open -a "$target" "$@" --args --remote-debugging-port=0'));
+    assert.ok(proxyScript.includes('|| /usr/bin/open -a "$target" --args --remote-debugging-port=0'));
+
+    // Verify sidecars/inspector/main.mjs waits until missingPortPolls >= 2 before cold-start macAutoRelaunch
+    const mainSrc = readFileSync(join(process.cwd(), 'sidecars', 'inspector', 'main.mjs'), 'utf8');
+    assert.match(mainSrc, /if\s*\(current\.enabled\s*!==\s*false\s*&&\s*missingPortPolls\s*>=\s*2\)\s*\{[\s\S]*?relaunchCoordinator\.attemptMac/);
 
     if (process.platform !== 'win32') {
       const check = spawnSync('sh', ['-n', '-c', script], { encoding: 'utf8' });
       assert.equal(check.status, 0, check.stderr);
+      const proxyCheck = spawnSync('sh', ['-n', '-c', proxyScript], { encoding: 'utf8' });
+      assert.equal(proxyCheck.status, 0, proxyCheck.stderr);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -1079,7 +1123,7 @@ test('relaunch scripts escalate lingering POSIX processes to SIGKILL, resolve Li
       assert.equal(spawnSync('sh', ['-n', '-c', linScript], { encoding: 'utf8' }).status, 0);
     }
 
-    // 2. macOS: escalates lingering processes to SIGKILL and guards proxy unset behind AGY_POWERTOOLS_PROXY_SPEC
+    // 2. macOS: signals main Electron process first, drains full Contents/ tree, escalates lingering processes to SIGKILL, and guards proxy unset behind AGY_POWERTOOLS_PROXY_SPEC
     const macApp = join(root, 'Antigravity.app');
     mkdirSync(join(macApp, 'Contents', 'Resources', 'bin'), { recursive: true });
     const macLs = join(macApp, 'Contents', 'Resources', 'bin', 'language_server');
@@ -1093,8 +1137,11 @@ test('relaunch scripts escalate lingering POSIX processes to SIGKILL, resolve Li
       spawnProcess(cmd, args, opts) { macSpawned.push({ cmd, args, opts }); return { unref() {} }; }
     });
     const macScript = macSpawned[0].args[1];
+    assert.ok(macScript.includes('kill -TERM $main_pids'));
+    assert.ok(macScript.includes('kill -TERM $pids'));
     assert.ok(macScript.includes('kill -KILL $pids'));
-    assert.ok(macScript.includes('Contents/Resources/bin/language_server'));
+    assert.ok(macScript.includes('$AGY_RELAUNCH_TARGET/Contents/'));
+    assert.ok(!macScript.includes('/usr/bin/open -n'));
     assert.ok(macScript.includes('if [ -n "$AGY_POWERTOOLS_PROXY_SPEC" ]; then unset HTTP_PROXY'));
     if (process.platform !== 'win32') {
       assert.equal(spawnSync('sh', ['-n', '-c', macScript], { encoding: 'utf8' }).status, 0);
@@ -1677,6 +1724,33 @@ test('scripts/launch-macos.mjs builds live-config plans, scrubs env, uses open -
     assert.match(cliHelp.stdout, /Usage: node launch-macos\.mjs/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('macOS direct launcher skips the Electron Helper and repairs an existing wrapper (Issue #126)', async () => {
+  const { createMacDirectLauncher } = await import('../lib/launcher.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'agy-mac-launcher-helper-'));
+  try {
+    const dataDir = join(home, 'data');
+    const sourceApp = join(home, 'Applications', "Antigravity's Build.app");
+    const helper = join(sourceApp, 'Contents', 'Frameworks', 'Antigravity Helper.app', 'Contents', 'MacOS', 'Antigravity Helper');
+    mkdirSync(sourceApp, { recursive: true });
+    const options = { home, dataDir, platform: 'darwin', sandbox: true, env: {}, execPath: helper, macSourceApp: sourceApp };
+    const created = createMacDirectLauncher({ ...options, nodePath: helper });
+    const launcher = join(created.appPath, 'Contents', 'MacOS', 'launcher');
+    const fixed = readFileSync(launcher, 'utf8');
+    assert.match(fixed, /^RECORDED_NODE=''$/m);
+
+    const escapedHelper = helper.replaceAll("'", "'\\''");
+    const legacy = fixed.replace("RECORDED_NODE=''", `RECORDED_NODE='${escapedHelper}'`);
+    writeFileSync(launcher, legacy);
+    const repaired = configureLaunchers(options);
+    assert.deepEqual(repaired.updated, [created.appPath]);
+    assert.equal(repaired.preservedMacDirectLauncher, true);
+    assert.equal(readFileSync(launcher, 'utf8'), fixed);
+    assert.deepEqual(configureLaunchers(options).updated, []);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

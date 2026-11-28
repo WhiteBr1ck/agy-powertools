@@ -122,7 +122,7 @@ if (isDirectRun) {
       missingPortPolls++;
       scheduleHealLaunchers();
       const current = settings.get();
-      if (current.enabled !== false) {
+      if (current.enabled !== false && missingPortPolls >= 2) {
         if (process.platform === 'darwin' && current.macAutoRelaunch !== false) {
           const autoRes = relaunchCoordinator.attemptMac({
             enabled: current.enabled !== false,
@@ -130,14 +130,12 @@ if (isDirectRun) {
           });
           if (autoRes.relaunched || autoRes.reason === 'already-attempted-session' || autoRes.reason === 'cooldown' || autoRes.reason === 'deferred-for-proxy-probe') return;
         }
-        if (missingPortPolls >= 2) {
-          maybePromptPostUpdateRelaunch({
-            dataDir: paths.data,
-            installDir: paths.installed,
-            language: current.language || DEFAULT_SETTINGS.language,
-            home: paths.home
-          });
-        }
+        maybePromptPostUpdateRelaunch({
+          dataDir: paths.data,
+          installDir: paths.installed,
+          language: current.language || DEFAULT_SETTINGS.language,
+          home: paths.home
+        });
       }
     }
   });

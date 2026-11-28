@@ -13,7 +13,7 @@
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <strong>日本語</strong> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a></p>
+  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <strong>日本語</strong> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a></p>
   <p>
     <a href="#スクリーンショット">スクリーンショット</a> |
     <a href="#主な機能">主な機能</a> |
@@ -226,6 +226,17 @@ sh ./install.sh
 ---
 
 ## 変更履歴
+
+### v2.17.1
+- **入力欄クォータインジケーターで 5 時間上限と週間上限を同時表示する同心二重リングに対応（closes #136、PR #137 の構想を統合、`@CryingCamel` 氏に感謝）**: **設定 -> 統計とチャット -> クォータ期間** に `5時間 + 週間` を追加し、両上限を 1 つの統合ボタンと `17x17` の Apple 風同心二重リング SVG にまとめました（外周リング = 5 時間上限、内周リング = 週間上限。リングと `94% / 77%` の数値は個別にセマンティック着色され、クリックで単一の **アカウントクォータ** ポップオーバーを展開。単一プールモデルでは自動的に単一リングへフォールバックし、**落ち着いたグレー**、**アイコンのみ**、狭幅レスポンシブ表示にも対応）。
+- **サブエージェント統計有効時にネストされたサブエージェントの展開ボタンが消える不具合を修正し、ホバー時の完全タイトル表示ツールチップを追加（closes #132、PR #134 を参考、`@PIGzyj233` 氏に感謝）**: 概要パネルのサブエージェント行のコンパクトな 1 行レイアウト（`32px`）を維持しつつ、ネスト親ノードに React 安全なインライン展開プロキシボタン（`expand_more` フォールバックとリアルタイム子件数監視付き）を配置し、すべてのサブエージェント名に Powertools テーマ連動ホバーツールチップを追加して、ホバー時に左側へ省略なしの完全タイトルを表示するようにしました。
+- **作業中の入力欄ボーダービームとサイドバー実行中ボーダービームに無段階速度スライダーを追加（closes #127）**: **モーションとサイドバー** に両ビーム用の `0.25x - 2.0x` 連続速度スライダーを追加しました（既定 `1.0x`、刻み `0.05x`、設定のエクスポートとインポートに対応し、WebGL 位相をリセットせず滑らかにリアルタイム調速でき、設定プレビューにも同期）。
+- **12 時間キャッシュより新しいリリースが公開された際にアプリ内アップデーターが無限再試行に陥る不具合を修正（closes #124）**: バックエンドの `update.install` が構造化 `VERSION_CHANGED` メタデータを返しつつ `update-check.json` を即座に更新するようにし、**情報** ページ、右下の通知バナー、補助ペインが自動的に最新バージョンへ同期するとともに、インストール失敗時に **再確認** ボタンを表示するようにしました。
+- **macOS 直接起動が無応答になる不具合とコールドスタート時の自動再起動でログイン状態が外れる不具合を修正（closes #126、closes #128、PR #129 を統合、`@statertly-pixel` 氏に感謝）**:
+  - `RECORDED_NODE` / `nodePath` から Electron Helper バイナリ（`Antigravity Helper`）を除外し、アップグレード時に生成済みの破損 `.app` ラッパーを自動修復するようにしました（#126 / PR #129）。
+  - macOS コールドスタート時の自動再起動に起動安定猶予（`missingPortPolls >= 2`）を追加し、先にメインプロセスを正常終了して `.app/Contents/` プロセスツリー全体（`Contents/Frameworks/` の Helper と `language_server` を含む）の完全終了を待ってから単一インスタンスで起動するように変更し、`/usr/bin/open` から `-n` を除去するとともに `cleanGuiEnv` で残留環境変数を消去します。
+- **ディスク永続化型の増分 DB イベントキャッシュと大規模履歴でのダッシュボードおよびクォータ RPC 高速化（PR #122 を統合および強化、`@lnb-git` 氏に感謝）**: `.db/-wal` フィンガープリントで索引化した増分イベントを `plugin_data/agy-powertools/db-events-cache.json` に永続化し、`dashboard` や `quota.observe` で不要な SQLite 全件強制再スキャンを回避します。キャッシュファイル名の正規表現検証、復元イベントのスキーマ検証と正規化、および明示的 `force: true` 時の即時ディスク書き込みで堅牢化しました。
+- **ブラジルポルトガル語（`pt-BR`）ローカライズを追加し、対応言語を 11 言語へ拡大（PR #123 を統合および補完、`@weesrnp` 氏に感謝）**: `v2.17.1` の全 724 件の `uiEntries` で `pt-BR` の 100% パリティを達成し、[lib/translator.mjs](../lib/translator.mjs) にポルトガル語翻訳とスキップ判定を統合、`ptBR` 対応の [lib/calendar-vendor.js](../lib/calendar-vendor.js) を再ビルドし、[docs/README_PT_BR.md](README_PT_BR.md) の追加と全 11 件の README 上部言語バーへの `Português (BR)` 追加を完了しました。
 
 ### v2.17.0
 - **設定ページに第 6 カテゴリ「詳細」を追加（実験的な AI 機能はすべて初期オフ、オンデマンド遅延読み込みでゼロバイト）**:

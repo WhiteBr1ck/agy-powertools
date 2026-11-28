@@ -226,7 +226,7 @@ function createSidecarDomSandbox(html, { fetchImpl, clock = Date }) {
   return { elements, timeouts, intervals };
 }
 
-test('renderAuxPaneHtml includes relaunchBlocked copy across all 9 languages and preserves blocked/timeout feedback across healthy polls', async () => {
+test('renderAuxPaneHtml includes relaunchBlocked copy across the tested languages and preserves blocked/timeout feedback across healthy polls', async () => {
   for (const lang of SUPPORTED_LANGUAGES) {
     const html = renderAuxPaneHtml({ version: '2.18.0', language: lang });
     assert.ok(html.includes('relaunchBlocked'), `${lang} HTML missing relaunchBlocked`);
@@ -1001,4 +1001,111 @@ test('PR #106: Aux Pane guards submitting phase, out-of-order status/progress po
   uiVersionGuard.replies['/api/status'] = { healthy: true, version: '2.19.0', update: idle };
   await uiVersionGuard.poll();
   assert.equal(uiVersionGuard.install.hidden, false, 'Install button stays available if version did not advance');
+});
+
+test('Issue #124: Aux Pane adopts latest release or re-checks on VERSION_CHANGED and sidecar HTTP route returns structured 409 payload', async () => {
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+
+  // 1. Direct VERSION_CHANGED payload with latest release updates Aux Pane immediately without triggering 900ms poll
+  let checkCalls = 0;
+  const latestRelease = {
+    status: 'available',
+    version: '2.21.0',
+    canInstall: true,
+    releaseUrl: 'https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.21.0',
+    notes: 'Fresh release notes'
+  };
+  const sbDirect = createSidecarDomSandbox(renderAuxPaneHtml({ version: '2.19.0', language: 'zh-CN' }), {
+    fetchImpl: async url => {
+      const path = String(url).split('?')[0];
+      if (path === '/api/status') return { ok: true, json: async () => ({ version: '2.19.0', healthy: true, enabled: true, language: 'zh-CN', update: { status: 'idle' } }) };
+      if (path === '/api/update/check') {
+        checkCalls++;
+        return { ok: true, json: async () => ({ status: 'available', version: '2.20.0', canInstall: true }) };
+      }
+      if (path === '/api/update/install') {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({ ok: false, status: 'failed', code: 'VERSION_CHANGED', latest: latestRelease, error: '版本信息已变化，请重新检查' })
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    }
+  });
+  await tick();
+  await sbDirect.elements.get('check-update-btn').trigger('click');
+  await tick();
+  assert.equal(sbDirect.elements.get('install-update-btn').textContent, '立即更新到 v2.20.0');
+  await sbDirect.elements.get('install-update-btn').trigger('click');
+  await tick();
+  assert.equal(checkCalls, 1, 'Should adopt embedded latest release directly without extra check call');
+  assert.equal(sbDirect.elements.get('install-update-btn').hidden, false);
+  assert.equal(sbDirect.elements.get('install-update-btn').disabled, false);
+  assert.equal(sbDirect.elements.get('install-update-btn').textContent, '立即更新到 v2.21.0');
+  assert.ok(sbDirect.elements.get('update-feedback').textContent.includes('2.21.0'));
+  assert.equal(sbDirect.elements.get('update-notes').textContent, 'Fresh release notes');
+  assert.equal(sbDirect.intervals.find(i => i.ms === 900 && !i.cleared), undefined);
+
+  // 2. Legacy VERSION_CHANGED error message without latest triggers checkUpdates() automatically
+  let fallbackChecks = 0;
+  const sbFallback = createSidecarDomSandbox(renderAuxPaneHtml({ version: '2.19.0', language: 'zh-CN' }), {
+    fetchImpl: async url => {
+      const path = String(url).split('?')[0];
+      if (path === '/api/status') return { ok: true, json: async () => ({ version: '2.19.0', healthy: true, enabled: true, language: 'zh-CN', update: { status: 'idle' } }) };
+      if (path === '/api/update/check') {
+        fallbackChecks++;
+        return {
+          ok: true,
+          json: async () => ({ status: 'available', version: fallbackChecks === 1 ? '2.20.0' : '2.22.0', canInstall: true })
+        };
+      }
+      if (path === '/api/update/install') {
+        return { ok: false, status: 500, json: async () => ({ error: '版本信息已变化，请重新检查' }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    }
+  });
+  await tick();
+  await sbFallback.elements.get('check-update-btn').trigger('click');
+  await tick();
+  await sbFallback.elements.get('install-update-btn').trigger('click');
+  await tick();
+  await tick();
+  assert.equal(fallbackChecks, 2, 'Should trigger automatic re-check when latest payload is absent');
+  assert.equal(sbFallback.elements.get('install-update-btn').textContent, '立即更新到 v2.22.0');
+  assert.equal(sbFallback.elements.get('install-update-btn').disabled, false);
+
+  // 3. startSidecarWebUi POST /api/update/install maps thrown VERSION_CHANGED error to HTTP 409 JSON with latest
+  const freePort = await new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
+  const close = await startSidecarWebUi({
+    port: freePort,
+    token: 'tok-124',
+    version: '2.19.0',
+    getStatus: async () => ({ healthy: true, enabled: true, language: 'zh-CN' }),
+    onInstallUpdate: async () => {
+      const err = new Error('版本信息已变化，请重新检查');
+      err.code = 'VERSION_CHANGED';
+      err.latestRelease = latestRelease;
+      throw err;
+    }
+  });
+  try {
+    const res = await fetch(`http://127.0.0.1:${freePort}/api/update/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-sidecar-token': 'tok-124' },
+      body: JSON.stringify({ version: '2.20.0' })
+    });
+    assert.equal(res.status, 409);
+    const body = await res.json();
+    assert.equal(body.ok, false);
+    assert.equal(body.code, 'VERSION_CHANGED');
+    assert.equal(body.latest?.version, '2.21.0');
+  } finally {
+    await close();
+  }
 });

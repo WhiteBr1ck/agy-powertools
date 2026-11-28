@@ -5,11 +5,13 @@ import {join,resolve,parse as parsePath} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawn,spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+import vm from 'node:vm';
 import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName} from '../lib/package.mjs';
 import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath} from '../lib/lifecycle.mjs';
 import {runUpdateJob,updateStatus,updateState,startUpdate} from '../lib/update-manager.mjs';
 import {serveRuntime,stopRuntimes,waitForRuntime,runtimeRecords} from '../lib/runtime-control.mjs';
 import {createPricingStore} from '../lib/pricing.mjs';
+import {startNativeIntegration} from '../lib/native-host.mjs';
 
 const original=collectPackage(resolve('.')),stop=async()=>{};
 test('发布包排除本地字体验证记录和效果图目录', () => {
@@ -225,7 +227,7 @@ test('package excludes docs/images screenshots, bootstrap copies all worker impo
 
 test('release includes locale modules, Beta AI runtime files, static Windows relaunch scripts, and omits localized repository guides', () => {
   const names = new Set(original.files.map(file=>file.path));
-  for (const lang of ['index','fr','ja','ko','de','es','ru','vi']) assert.ok(names.has(`lib/locales/${lang}.mjs`));
+  for (const lang of ['index','fr','ja','ko','de','es','ru','vi','pt-BR']) assert.ok(names.has(`lib/locales/${lang}.mjs`));
   for (const betaFile of ['lib/ai-provider.mjs','lib/translator.mjs','lib/intent-predictor.mjs','lib/native-beta-ai.js']) {
     assert.ok(names.has(betaFile), `missing required Beta file ${betaFile}`);
     const stripped = structuredClone(original);
@@ -478,5 +480,133 @@ test('Issue #93 & PR #105: sidecar.json and update-manager explicitly disable NO
     assert.equal(neon.output, 16);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #124: startUpdate attaches VERSION_CHANGED + latestRelease on mismatch and native-host refreshes update-check.json', async () => {
+  const s = sandbox();
+  const fetchBefore = globalThis.fetch;
+  let hostStop;
+  try {
+    const latestVer = '9.99.2';
+    const latestAssetName = releaseName(latestVer);
+    const digest = 'a'.repeat(64);
+    const newerFetcher = async () => new Response(JSON.stringify({
+      tag_name: 'v' + latestVer,
+      body: 'Release notes for ' + latestVer,
+      assets: [{ name: latestAssetName, state: 'uploaded', digest: 'sha256:' + digest }]
+    }));
+
+    // 1. Newer release available than expectedVersion -> throws VERSION_CHANGED with latestRelease
+    await assert.rejects(
+      () => startUpdate({
+        home: s.home,
+        currentVersion: '2.16.0',
+        expectedVersion: '9.99.1',
+        project: { githubUrl: 'https://github.com/test/project' },
+        fetcher: newerFetcher
+      }),
+      err => {
+        assert.equal(err.code, 'VERSION_CHANGED');
+        assert.match(err.message, /版本信息已变化/);
+        assert.equal(err.latestRelease?.status, 'available');
+        assert.equal(err.latestRelease?.version, latestVer);
+        assert.equal(err.latestRelease?.canInstall, true);
+        return true;
+      }
+    );
+
+    // 2. Release is already current while caller expected an older/stale version -> throws VERSION_CHANGED with latestRelease
+    const currentFetcher = async () => new Response(JSON.stringify({
+      tag_name: 'v2.16.0',
+      body: 'Already current',
+      assets: []
+    }));
+    await assert.rejects(
+      () => startUpdate({
+        home: s.home,
+        currentVersion: '2.16.0',
+        expectedVersion: '2.17.0',
+        project: { githubUrl: 'https://github.com/test/project' },
+        fetcher: currentFetcher
+      }),
+      err => {
+        assert.equal(err.code, 'VERSION_CHANGED');
+        assert.equal(err.message, '当前已是最新版本');
+        assert.equal(err.latestRelease?.status, 'current');
+        assert.equal(err.latestRelease?.version, '2.16.0');
+        return true;
+      }
+    );
+
+    // 3. native-host update.install catches VERSION_CHANGED, persists fresh release in update-check.json, and returns structured payload
+    const portFile = join(s.root, 'port');
+    const origin = 'https://127.0.0.1:5129';
+    mkdirSync(s.paths.data, { recursive: true });
+    writeFileSync(portFile, '12349\n');
+    writeFileSync(join(s.paths.data, 'settings.json'), JSON.stringify({ enabled: true }));
+    writeFileSync(join(s.paths.data, 'update-check.json'), JSON.stringify({
+      checkedAtMs: Date.now() - 1000,
+      lastClientVersion: '1.0.0',
+      dismissedVersion: '',
+      latest: { status: 'available', version: '9.99.1', releaseUrl: '', notes: 'stale', canInstall: true }
+    }));
+    globalThis.fetch = async () => ({
+      json: async () => [{ id: 'w1', type: 'page', title: 'Antigravity', url: origin + '/c/a', webSocketDebuggerUrl: 'ws://127.0.0.1:12349/devtools/page/a' }]
+    });
+
+    let receiveEvent, lastReply;
+    hostStop = startNativeIntegration({
+      portFile,
+      dataDir: s.paths.data,
+      home: s.home,
+      parseSessionData: () => ({}),
+      onStatus: () => {},
+      discover: async () => [],
+      installUpdate: opts => startUpdate({
+        ...opts,
+        project: { githubUrl: 'https://github.com/test/project' },
+        fetcher: newerFetcher
+      }),
+      connect: async () => ({
+        socket: { addEventListener() {}, close() {} },
+        onEvent(cb) { receiveEvent = cb; },
+        async send(method, params) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (params?.expression?.startsWith('globalThis.__agyPowertoolsReceive?.(')) {
+            vm.runInNewContext(params.expression, { __agyPowertoolsReceive: (_id, data) => { lastReply = JSON.parse(JSON.stringify(data)); } });
+          }
+          return { result: { value: false } };
+        }
+      })
+    });
+
+    await hostStop.ready;
+    await receiveEvent({ method: 'Runtime.executionContextCreated', params: { context: { id: 1, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+    await receiveEvent({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agyPowertoolsHost',
+        executionContextId: 1,
+        payload: JSON.stringify({ id: 7, method: 'update.install', version: '9.99.1', clientVersion: '2.35.0' })
+      }
+    });
+
+    assert.equal(lastReply?.ok, false);
+    assert.equal(lastReply?.status, 'failed');
+    assert.equal(lastReply?.code, 'VERSION_CHANGED');
+    assert.equal(lastReply?.latest?.version, latestVer);
+    assert.equal(lastReply?.latest?.status, 'available');
+    assert.match(lastReply?.error || '', /版本信息已变化/);
+
+    const persistedCheck = JSON.parse(readFileSync(join(s.paths.data, 'update-check.json'), 'utf8'));
+    assert.equal(persistedCheck.latest?.version, latestVer);
+    assert.equal(persistedCheck.latest?.status, 'available');
+    assert.equal(persistedCheck.lastClientVersion, '2.35.0');
+  } finally {
+    await hostStop?.();
+    globalThis.fetch = fetchBefore;
+    s.clean();
   }
 });

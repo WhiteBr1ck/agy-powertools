@@ -13,7 +13,7 @@
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><strong>简体中文</strong> | <a href="docs/README_ZH_TW.md">繁體中文</a> | <a href="README_EN.md">English</a> | <a href="docs/README_FR.md">Français</a> | <a href="docs/README_JA.md">日本語</a> | <a href="docs/README_KO.md">한국어</a> | <a href="docs/README_DE.md">Deutsch</a> | <a href="docs/README_ES.md">Español</a> | <a href="docs/README_RU.md">Русский</a> | <a href="docs/README_VI.md">Tiếng Việt</a></p>
+  <p><strong>简体中文</strong> | <a href="docs/README_ZH_TW.md">繁體中文</a> | <a href="README_EN.md">English</a> | <a href="docs/README_FR.md">Français</a> | <a href="docs/README_JA.md">日本語</a> | <a href="docs/README_KO.md">한국어</a> | <a href="docs/README_DE.md">Deutsch</a> | <a href="docs/README_ES.md">Español</a> | <a href="docs/README_RU.md">Русский</a> | <a href="docs/README_VI.md">Tiếng Việt</a> | <a href="docs/README_PT_BR.md">Português (BR)</a></p>
   <p>
     <a href="#界面预览">界面预览</a> |
     <a href="#主要功能">主要功能</a> |
@@ -226,6 +226,17 @@ sh ./install.sh
 ---
 
 ## 更新日志
+
+### v2.17.1
+- **输入框额度指示器支持同心双环同时显示 5 小时与周限额（closes #136，吸收 PR #137 思路，感谢 `@CryingCamel`）**：在「统计与增强 -> 额度周期」新增 `5 小时 + 周限额` 选项；采用单个统一按钮与 `17x17` Apple 风格同心双环 SVG（外环为 5 小时限额、内环为周限额，双环与 `94% / 77%` 双数各自独立语义着色，点击打开唯一「账号额度」浮窗，单池模型自动退化为单环，兼容静谧灰、仅图标与窄栏响应式）。
+- **修复开启子智能体统计后嵌套子智能体展开按钮消失的问题并新增悬停完整标题浮窗（closes #132，参考 PR #134，感谢 `@PIGzyj233`）**：保持右侧概览子智能体 32px 单行紧凑布局，为嵌套父节点同行挂载 React 安全展开代理按钮（含 `expand_more` 兜底与实时子数量监听），并为所有子智能体标题挂载复用主题浮窗，鼠标悬停标题向左展示完整标题。
+- **工作时输入框流光与侧栏运行中流光新增无级调速滑条（closes #127）**：在「动效与侧栏」分别为两处流光新增 `0.25x - 2.0x` 连续调速滑条（默认 `1.0x`，步进 `0.05x`，支持配置导入导出与实时平滑调速不重置 WebGL 相位）。
+- **修复应用内更新遇到版本变化陷入重试死循环的问题（closes #124）**：当 12 小时缓存滞后于最新 Release 时，后端在 `update.install` 返回 `VERSION_CHANGED` 并立即刷新 `update-check.json`；「关于」页、右下角提醒浮卡与伴生页自动同步为最新版本，同时在失败态补充「重新检查」按钮。
+- **修复 macOS 一次直启无响应与冷启动自动重启踢掉登录态的问题（closes #126，closes #128，吸收 PR #129，感谢 `@statertly-pixel`）**：
+  - 过滤指向 `Antigravity Helper` 的 `nodePath` 并在升级时自动修复已生成的损坏 `.app` 启动器（#126 / PR #129）；
+  - macOS 冷启动自动重启增加启动宽限期（`missingPortPolls >= 2`），改为先优雅退出主进程并等待整个 `.app/Contents/` 进程树（含 `Contents/Frameworks/` Helper 与 `language_server`）完全退出后再单实例拉起（移除 `-n` 并清理 `cleanGuiEnv` 残留变量）。
+- **磁盘持久化增量 DB 事件缓存与大档案看板性能大幅优化（吸收并加固 PR #122，感谢 `@lnb-git`）**：在 `plugin_data/agy-powertools/db-events-cache.json` 持久化按 `.db/-wal` 指纹索引的增量事件缓存，避免 `dashboard` 与 `quota.observe` 每次强制全量重扫；加固缓存文件名校验、反序列化事件字段校验与标准化以及 `force: true` 立即落盘。
+- **新增巴西葡萄牙语（`pt-BR`）支持，扩展至 11 种界面语言（吸收并补齐 PR #123，感谢 `@weesrnp`）**：补齐全部 `v2.17.1` 724 条 `uiEntries` 100% 键位对齐、接入 `lib/translator.mjs` 葡语翻译与跳翻检测、重建含 `ptBR` 的日历组件、新增 [docs/README_PT_BR.md](docs/README_PT_BR.md) 并更新全部 11 份 README 顶部语言切换栏。
 
 ### v2.17.0
 - **新增设置页第 6 分组「高级功能」（实验性 AI 能力默认全部关闭，零字节按需懒加载）**：

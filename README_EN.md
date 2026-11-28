@@ -13,7 +13,7 @@
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><a href="README.md">简体中文</a> | <a href="docs/README_ZH_TW.md">繁體中文</a> | <strong>English</strong> | <a href="docs/README_FR.md">Français</a> | <a href="docs/README_JA.md">日本語</a> | <a href="docs/README_KO.md">한국어</a> | <a href="docs/README_DE.md">Deutsch</a> | <a href="docs/README_ES.md">Español</a> | <a href="docs/README_RU.md">Русский</a> | <a href="docs/README_VI.md">Tiếng Việt</a></p>
+  <p><a href="README.md">简体中文</a> | <a href="docs/README_ZH_TW.md">繁體中文</a> | <strong>English</strong> | <a href="docs/README_FR.md">Français</a> | <a href="docs/README_JA.md">日本語</a> | <a href="docs/README_KO.md">한국어</a> | <a href="docs/README_DE.md">Deutsch</a> | <a href="docs/README_ES.md">Español</a> | <a href="docs/README_RU.md">Русский</a> | <a href="docs/README_VI.md">Tiếng Việt</a> | <a href="docs/README_PT_BR.md">Português (BR)</a></p>
   <p>
     <a href="#screenshots">Screenshots</a> |
     <a href="#features">Features</a> |
@@ -226,6 +226,17 @@ Every setting applies live in **Powertools -> Settings** and saves automatically
 ---
 
 ## Changelog
+
+### v2.17.1
+- **Unified concentric dual-ring composer quota indicator for simultaneous 5-hour and weekly limits (closes #136, incorporating PR #137 concept, thanks `@CryingCamel`)**: Adds `5h + Weekly` under **Settings -> Stats & Chat -> Quota window**, merging both limits into one unified button with a `17x17` Apple-style concentric dual-ring SVG (outer ring = 5h, inner ring = weekly, independently colored rings and `94% / 77%` labels opening one unified Account Quota popover; degrades cleanly to a single ring for single-bucket models and honors muted, icon-only, and narrow responsive modes).
+- **Preserve nested subagent expand toggles on single-line Overview rows with hover full-title tooltips (closes #132, referencing PR #134, thanks `@PIGzyj233`)**: Keeps Overview subagent rows compact and single-line (`32px`), mounts a React-safe inline expand proxy button for nested parent rows (with `expand_more` fallback and live child-count observation), and attaches Powertools theme-adaptive hover tooltips to subagent titles to reveal full untruncated names.
+- **Continuous speed sliders for Working Composer Beam and Sidebar Running Beam (closes #127)**: Adds `0.25x - 2.0x` continuous speed sliders (default `1.0x`, step `0.05x`, portable across settings export/import) under **Motion & Sidebar** with live smooth WebGL phase adjustment and synchronized Settings preview.
+- **Fix in-app updater infinite retry deadlock when a newer release supersedes the 12h cache (closes #124)**: Returns structured `VERSION_CHANGED` metadata while immediately refreshing `update-check.json` on the backend; About, the floating reminder banner, and the Aux Pane automatically sync to the newest version and offer a **Check again** button on install failure.
+- **Fix macOS direct launcher no-op and cold-start auto-relaunch logout (closes #126, closes #128, incorporating PR #129, thanks `@statertly-pixel`)**:
+  - Filters Electron Helper binaries out of `RECORDED_NODE` and self-heals previously generated `.app` wrappers on upgrade (#126 / PR #129);
+  - Adds a cold-start settle grace (`missingPortPolls >= 2`) before macOS auto-relaunch, gracefully terminates the main process first and drains the entire `.app/Contents/` tree (including `Contents/Frameworks/` Helpers and `language_server`), drops `-n` from `/usr/bin/open`, and scrubs residual env vars in `cleanGuiEnv`.
+- **Persistent incremental DB event cache and faster dashboard/quota RPCs (incorporating and hardening PR #122, thanks `@lnb-git`)**: Persists `.db/-wal` stamped event entries in `db-events-cache.json` and avoids unnecessary forced full SQLite rescans in `dashboard` and `quota.observe`, hardened with filename regex validation, hydrated event schema validation + normalization, and immediate disk flush on explicit `force: true`.
+- **Add Brazilian Portuguese (`pt-BR`) localization for 11 supported languages (incorporating and completing PR #123, thanks `@weesrnp`)**: Brings `pt-BR` to 100% `v2.17.1` parity across all 724 `uiEntries`, wires `pt-BR` into `lib/translator.mjs`, rebuilds `lib/calendar-vendor.js` with `ptBR`, adds [docs/README_PT_BR.md](docs/README_PT_BR.md), and adds `Português (BR)` across all 11 README switcher bars.
 
 ### v2.17.0
 - **New "Advanced" Settings tab (6th category; all experimental AI features opt-in and off by default with zero-byte lazy loading)**:

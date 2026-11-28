@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -15,7 +15,11 @@ import {
   formatSyncWriteError,
   preparePeerRequests,
   readPeerSnapshots,
+  resolveSyncDir,
+  sanitizePeerRequest,
   SYNC_FORMAT,
+  SYNC_MAX_PEER_FILES,
+  SYNC_MAX_REQUESTS,
   SYNC_SCHEMA_VERSION,
   writePeerSnapshot
 } from '../lib/usage-sync.mjs';
@@ -233,7 +237,8 @@ test('multi-machine sync merges 3 machines sharing one accountEmail, deduplicate
     assert.equal(exportedPayload.requests.length, 2);
 
     const localMtime = statSync(localSnapshotPath).mtimeMs;
-    coordinator.mergedDashboard({ force: false, activeEmail: 'user@example.com' });
+    coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: 'user@example.com' });
+    await coordinator.flushPendingSync();
     assert.equal(statSync(localSnapshotPath).mtimeMs, localMtime);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -440,7 +445,7 @@ test('summarizeDevices and distributionDevices aggregate usage by device and gro
   assert.equal(stats[0].cacheHitPercent, 66.7);
 });
 
-test('formatSyncWriteError, mergedDashboard single-account fallbackEmail, and in-memory export cache work', () => {
+test('formatSyncWriteError, mergedDashboard single-account fallbackEmail, and in-memory export cache work', async () => {
   assert.match(formatSyncWriteError({ code: 'EPERM', message: 'raw eperm' }, 'Y:\\antigravity-sync'), /read-only/i);
   assert.match(formatSyncWriteError({ code: 'ENOENT', message: 'missing' }, 'Y:\\antigravity-sync'), /unavailable/i);
 
@@ -470,17 +475,26 @@ test('formatSyncWriteError, mergedDashboard single-account fallbackEmail, and in
       appDataDirGetter: () => appDataDir,
       settingsGetter: () => settings.get(),
       quotaTracker: quota,
+      folderSyncCooldownMs: 0,
       env: {},
       home: root
     });
 
-    const merged = coordinator.mergedDashboard({
-      force: true,
+    const first = coordinator.mergedDashboard({
+      maxAgeMs: 0,
       activeEmail: 'solo@example.com',
       multiAccount: false,
       knownAccountCount: 1
     });
-    assert.equal(merged.syncStatus.lastError, '');
+    assert.equal(first.totalRequests, 1);
+    await coordinator.flushPendingSync();
+    const afterFlush = coordinator.mergedDashboard({
+      maxAgeMs: 5000,
+      activeEmail: 'solo@example.com',
+      multiAccount: false,
+      knownAccountCount: 1
+    });
+    assert.equal(afterFlush.syncStatus.lastError, '');
 
     const identity = coordinator.identity();
     const snapPath = join(syncDir, `device-${identity.deviceId}.json`);
@@ -491,12 +505,173 @@ test('formatSyncWriteError, mergedDashboard single-account fallbackEmail, and in
     // Remove exported file on disk and verify passive mergedDashboard hits in-memory contentSig cache without rewriting
     rmSync(snapPath);
     coordinator.mergedDashboard({
-      force: false,
+      maxAgeMs: 5000,
       activeEmail: 'solo@example.com',
       multiAccount: false,
       knownAccountCount: 1
     });
+    await coordinator.flushPendingSync();
     assert.equal(statSafeExists(snapPath), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('disabled sync strict zero-I/O, maxAgeMs caching, on-demand SSH discovery, and multi-account isolation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-zeroio-'));
+  try {
+    const syncDir = join(root, 'shared');
+    const dataDir = join(root, 'plugin-data');
+    const appDataDir = join(root, 'app-data');
+    mkdirSync(syncDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(appDataDir, { recursive: true });
+
+    seedConversationDb(appDataDir, 'conv-zero', {
+      requestId: 'req-zero-1',
+      model: 'Gemini 4 Flash',
+      inTok: 100,
+      cacheTok: 200,
+      outTok: 50,
+      sec: Math.floor(Date.now() / 1000) - 60
+    });
+
+    const settings = createSettingsStore(dataDir);
+    const quota = createQuotaTracker(dataDir);
+    quota.recordAccount('acct-a@example.com', Date.now() - 120000, { knownAccountCount: 2 });
+    quota.recordAccount('acct-b@example.com', Date.now() - 60000, { knownAccountCount: 2 });
+
+    let sshDiscoverCalls = 0;
+    const coordinator = createUsageSyncCoordinator({
+      dataDir,
+      appDataDirGetter: () => appDataDir,
+      settingsGetter: () => settings.get(),
+      quotaTracker: quota,
+      discoverSshHosts: () => { sshDiscoverCalls++; return ['nas']; },
+      folderSyncCooldownMs: 0,
+      env: {},
+      home: root
+    });
+
+    // 1. Disabled: mergedDashboard produces zero device.json, zero SSH discovery, returns syncStatus null
+    const disabledDash = coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: 'acct-b@example.com' });
+    assert.equal(disabledDash.syncStatus, null);
+    assert.equal(statSafeExists(join(dataDir, 'device.json')), false);
+    assert.equal(sshDiscoverCalls, 0);
+
+    // status() runs SSH discovery only on demand without writing device.json while disabled
+    const stDisabled = coordinator.status();
+    assert.equal(stDisabled.enabled, false);
+    assert.deepEqual(stDisabled.discoveredSshHosts, ['nas']);
+    assert.equal(sshDiscoverCalls, 1);
+    assert.equal(statSafeExists(join(dataDir, 'device.json')), false);
+
+    // 2. Enabled + multiAccount: remote peer with empty accountEmail must NOT inherit local quota.emailAt()
+    settings.set({ syncEnabled: true, syncDir, syncDeviceName: 'Local-PC' });
+    const now = Date.now();
+    const remoteSnap = buildPeerSnapshot({
+      deviceId: 'remote-dev-9',
+      deviceName: 'Remote-Work',
+      requests: [
+        {
+          id: 'req-remote-unowned',
+          conversationId: 'conv-rem-1',
+          timestampMs: now - 30000,
+          model: 'Gemini 4 Carbon (High)',
+          inputTokens: 100,
+          cacheReadTokens: 0,
+          outputTokens: 10,
+          status: 'success',
+          accountEmail: ''
+        }
+      ],
+      now
+    });
+    writePeerSnapshot(syncDir, 'device-remote-dev-9.json', remoteSnap);
+
+    await coordinator.syncNow({ activeEmail: 'acct-b@example.com', forceDashboard: false, multiAccount: true, knownAccountCount: 2 });
+    const merged = coordinator.mergedDashboard({
+      maxAgeMs: 5000,
+      activeEmail: 'acct-b@example.com',
+      multiAccount: true,
+      knownAccountCount: 2
+    });
+    assert.equal(sshDiscoverCalls, 1, 'mergedDashboard must not re-run discoverSshHosts');
+    const remoteRow = merged.requests.find(r => r.id === 'req-remote-unowned');
+    assert.ok(remoteRow);
+    assert.equal(remoteRow.accountEmail, '');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveSyncDir, peer sanitization/caps, fileCache mtimeMs:size, and symlink ancestor validation harden sync', () => {
+  // Path validation
+  assert.equal(resolveSyncDir('\\\\.\\C:\\sync', { home: '/tmp/home', env: {} }), '');
+  assert.equal(resolveSyncDir('\\\\?\\C:\\sync', { home: '/tmp/home', env: {} }), '');
+  assert.equal(resolveSyncDir('~/../escape', { home: '/tmp/home', env: {} }), '');
+  assert.equal(resolveSyncDir('C:\\sync\\..\\escape', { home: 'C:\\Users\\test', env: {} }), '');
+  assert.equal(resolveSyncDir('bad\x00dir', { home: '/tmp/home', env: {} }), '');
+  assert.ok(resolveSyncDir('~/shared-agy', { home: join(tmpdir(), 'custom-home'), env: {} }).endsWith('shared-agy'));
+
+  // Field allowlist + clamping
+  const sanitized = sanitizePeerRequest({
+    id: 'req-sec-1',
+    timestampMs: Date.now() - 1000,
+    model: 'Gemini 4 Neon',
+    inputTokens: 50,
+    cacheReadTokens: 100,
+    outputTokens: 25,
+    status: 'bogus_status',
+    tpsMode: 'hacked',
+    evilExtraProp: 'should-be-stripped',
+    __proto__: { polluted: true }
+  }, { deviceId: 'peer-1', deviceName: 'Peer-1', cutoff: 0 });
+  assert.equal(sanitized.status, 'recorded');
+  assert.equal(sanitized.tpsMode, null);
+  assert.equal(Object.hasOwn(sanitized, 'evilExtraProp'), false);
+  assert.equal(Object.hasOwn(sanitized, 'polluted'), false);
+  assert.equal(sanitized.isRemotePeer, true);
+
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-hard-'));
+  try {
+    // Peer file count cap + mtimeMs:size cache
+    const peerDir = join(root, 'peers');
+    mkdirSync(peerDir, { recursive: true });
+    const now = Date.now();
+    for (let i = 0; i < 4; i++) {
+      writePeerSnapshot(peerDir, `device-peer-${i}.json`, buildPeerSnapshot({
+        deviceId: `peer-id-${i}`,
+        deviceName: `Peer-${i}`,
+        requests: [{ id: `r-${i}`, timestampMs: now - i * 1000, model: 'Gemini 4 Flash', inputTokens: 10, outputTokens: 5, status: 'success' }],
+        now: now - i * 1000
+      }));
+    }
+    const cache = new Map();
+    const res1 = readPeerSnapshots([peerDir], { fileCache: cache, maxFilesPerDir: 2, now });
+    assert.equal(res1.peers.length, 2);
+    assert.equal(cache.size, 2);
+    const res2 = readPeerSnapshots([peerDir], { fileCache: cache, maxFilesPerDir: 2, now });
+    assert.equal(res2.peers.length, 2);
+    assert.ok(SYNC_MAX_PEER_FILES >= 64 && SYNC_MAX_REQUESTS >= 20000);
+
+    // Ancestor symlink check before mkdirSync/write
+    const realTarget = join(root, 'real-dir');
+    const symParent = join(root, 'link-dir');
+    mkdirSync(realTarget, { recursive: true });
+    let linkCreated = false;
+    try {
+      symlinkSync(realTarget, symParent, process.platform === 'win32' ? 'junction' : 'dir');
+      linkCreated = true;
+    } catch { /* Symlink/junction creation might require privilege on some hosts. */ }
+    if (linkCreated) {
+      assert.throws(() => writePeerSnapshot(join(symParent, 'nested-child'), 'device-test-1234.json', buildPeerSnapshot({
+        deviceId: 'test-1234',
+        deviceName: 'Test',
+        requests: [],
+        now
+      })), /symbolic link/i);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

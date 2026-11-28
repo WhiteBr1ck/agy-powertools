@@ -241,3 +241,340 @@ test('subagent stats sync prioritizes open composer, visible DOM nodes, and runn
   }
   ctx.__agyPowertools.dispose();
 });
+
+test('Overview subagent rows stay single-line with expand proxy, live count observer, expand_more fallback, and full-title hover tooltip (Issue #132)', async () => {
+  const uiCode = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+
+  class FakeElement {
+    constructor(tag = 'div', attrs = {}) {
+      this.tagName = String(tag).toUpperCase();
+      this.dataset = {};
+      this.attrs = new Map();
+      this.style = { setProperty() {}, removeProperty() {} };
+      this.className = '';
+      this.children = [];
+      this.parentElement = null;
+      this.isConnected = true;
+      this.textContent = '';
+      this.clickCount = 0;
+      for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v);
+    }
+    get nextSibling() {
+      if (!this.parentElement) return null;
+      const i = this.parentElement.children.indexOf(this);
+      return i >= 0 ? (this.parentElement.children[i + 1] || null) : null;
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k === 'data-cascade-id') this.dataset.cascadeId = String(v);
+      if (k === 'data-testid') this.dataset.testid = String(v);
+    }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    toggleAttribute(k, force) {
+      const on = force === undefined ? !this.attrs.has(k) : Boolean(force);
+      if (on) this.attrs.set(k, ''); else this.attrs.delete(k);
+    }
+    append(...nodes) {
+      for (const n of nodes) this.insertBefore(n, null);
+    }
+    insertBefore(node, before) {
+      if (node.parentElement) {
+        const prevIdx = node.parentElement.children.indexOf(node);
+        if (prevIdx >= 0) node.parentElement.children.splice(prevIdx, 1);
+      }
+      node.parentElement = this;
+      node.isConnected = true;
+      if (before) {
+        const idx = this.children.indexOf(before);
+        if (idx >= 0) { this.children.splice(idx, 0, node); return node; }
+      }
+      this.children.push(node);
+      return node;
+    }
+    remove() {
+      if (this.parentElement) {
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      }
+      this.parentElement = null;
+      this.isConnected = false;
+    }
+    click() { this.clickCount++; }
+    closest() { return null; }
+    querySelector(sel) {
+      const findByTestId = (root, id) => {
+        for (const c of root.children) {
+          if (c.getAttribute?.('data-testid') === id) return c;
+          const hit = findByTestId(c, id);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const findByClass = (root, cls) => {
+        for (const c of root.children) {
+          if (String(c.className || '').split(/\s+/).includes(cls)) return c;
+          const hit = findByClass(c, cls);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      if (sel === '[data-testid="subagent-node-detail"] [data-testid="subagent-expand"]') {
+        const detail = findByTestId(this, 'subagent-node-detail');
+        return detail ? findByTestId(detail, 'subagent-expand') : null;
+      }
+      if (sel === '.agy-hover-label') return findByClass(this, 'agy-hover-label');
+      const m = sel.match(/^\[data-testid="([^"]+)"\]$/);
+      if (m) return findByTestId(this, m[1]);
+      return null;
+    }
+    querySelectorAll() { return []; }
+  }
+
+  // Row A: Nested Overview parent subagent with label + detail + native expand
+  const rowA = new FakeElement('div', { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-parent', 'aria-expanded': 'false' });
+  const iconA = new FakeElement('span');
+  const labelA = new FakeElement('span');
+  labelA.className = 'agy-hover-label min-w-0 truncate';
+  labelA.textContent = 'Project Orchestrator (gen3) Long Task Title';
+  const detailA = new FakeElement('span', { 'data-testid': 'subagent-node-detail' });
+  detailA.className = 'empty:hidden min-w-0 flex-1 basis-0 truncate text-muted-foreground';
+  detailA.textContent = '(4 subagents) chevron_right';
+  const nativeExpandA = new FakeElement('span', { 'data-testid': 'subagent-expand', 'data-cascade-id': 'sub-parent' });
+  nativeExpandA.textContent = 'chevron_right';
+  detailA.append(nativeExpandA);
+  const hoverActionsA = new FakeElement('div');
+  hoverActionsA.className = 'agy-hover-actions absolute top-0 bottom-0 right-0';
+  rowA.append(iconA, labelA, detailA, hoverActionsA);
+
+  // Row B: Leaf Overview subagent (no detail / no expand)
+  const rowB = new FakeElement('button', { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-leaf' });
+  const labelB = new FakeElement('span');
+  labelB.textContent = 'Task Interviewer With Detailed Name';
+  rowB.append(labelB);
+
+  // Row C: Legacy sidebar node (subagent-expand outside subagent-node-detail)
+  const rowC = new FakeElement('div', { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-legacy' });
+  const legacyExpand = new FakeElement('button', { 'data-testid': 'subagent-expand', 'data-cascade-id': 'sub-legacy' });
+  rowC.append(legacyExpand);
+
+  // Row D: Nested row without aria-expanded (tests expand_more fallback + subagentList child-count fallback)
+  const rowD = new FakeElement('div', { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-icon-only' });
+  const detailD = new FakeElement('span', { 'data-testid': 'subagent-node-detail' });
+  detailD.textContent = 'Deep Researcher expand_more';
+  const nativeExpandD = new FakeElement('span', { 'data-testid': 'subagent-expand', 'data-cascade-id': 'sub-icon-only' });
+  nativeExpandD.textContent = 'expand_more';
+  detailD.append(nativeExpandD);
+  rowD.append(detailD);
+
+  const headEl = new FakeElement('head');
+  const bodyEl = new FakeElement('body');
+  const docEl = new FakeElement('html');
+  const mountedRoots = new Map();
+  const observedTargets = [];
+  let bodyObserverCb = null;
+  const scheduled = [];
+  let currentSettings = { enabled: true, subagentTelemetry: true, language: 'zh-CN' };
+
+  const renderElement = (el, hookEnv) => {
+    if (!el || typeof el !== 'object') return el;
+    if (Array.isArray(el)) return el.map(c => renderElement(c, hookEnv));
+    if (typeof el.type === 'function') {
+      const states = [];
+      let idx = 0;
+      const prevState = hookEnv.React.useState;
+      const prevEffect = hookEnv.React.useEffect;
+      hookEnv.React.useState = init => {
+        const i = idx++;
+        if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+        return [states[i], v => { states[i] = typeof v === 'function' ? v(states[i]) : v; }];
+      };
+      hookEnv.React.useEffect = fn => { fn(); };
+      try {
+        return renderElement(el.type({ ...(el.props || {}), children: el.children }), hookEnv);
+      } finally {
+        hookEnv.React.useState = prevState;
+        hookEnv.React.useEffect = prevEffect;
+      }
+    }
+    return { ...el, children: Array.isArray(el.children) ? el.children.map(c => renderElement(c, hookEnv)) : el.children };
+  };
+
+  let capturedPanelsEnv = null;
+  const ctx = vm.createContext({
+    console,
+    setTimeout: fn => { scheduled.push(fn); return scheduled.length; },
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    AbortController,
+    location: { pathname: '/c/conv-root' },
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      Fragment: 'fragment',
+      useSyncExternalStore: (_, g) => g(),
+      Component: null
+    },
+    ReactDOM: {
+      createRoot: mount => {
+        const rec = { mount, lastElement: null, unmounted: false };
+        mountedRoots.set(mount, rec);
+        return {
+          render(el) { rec.lastElement = el; },
+          unmount() { rec.unmounted = true; }
+        };
+      }
+    },
+    HC: () => null,
+    IC: () => null,
+    JC: () => null,
+    Uy: () => null,
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb; }
+      observe(target, opts) {
+        if (target === bodyEl) bodyObserverCb = this.cb;
+        observedTargets.push({ target, opts, cb: this.cb, disconnected: false, obs: this });
+      }
+      disconnect() {
+        for (const o of observedTargets) if (o.obs === this) o.disconnected = true;
+      }
+    },
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: {
+      head: headEl,
+      body: bodyEl,
+      documentElement: docEl,
+      title: '',
+      querySelector: () => null,
+      querySelectorAll: sel => sel.includes('subagent-node') ? [rowA, rowB, rowC, rowD] : [],
+      createElement: tag => new FakeElement(tag),
+      addEventListener() {}
+    },
+    __agyInitialSettings: { ...currentSettings },
+    __agyPanels: env => { capturedPanelsEnv = env; return { Page: () => null, Sidebar: () => null, dispose() {} }; },
+    __agyNativeAdapter: {
+      subagents: () => [
+        { id: 'sub-icon-only', parentId: 'conv-root', title: 'Deep Researcher', status: 'running', stepCount: 3 },
+        { id: 'sub-child-1', parentId: 'sub-icon-only', title: 'Child 1', status: 'done', stepCount: 2 },
+        { id: 'sub-child-2', parentId: 'sub-icon-only', title: 'Child 2', status: 'running', stepCount: 1 }
+      ],
+      composerCascadeId: () => '',
+      wrap: el => el,
+      installPage: () => true,
+      executionState: () => null,
+      capabilities: () => ({}),
+      setEnabled() {}, setStageUpdates() {}, setEfficientIO() {}, setContextLimit() {}, setSidebarProjectLimit() {},
+      dispose() {}
+    },
+    __agyPowertoolsHost: raw => {
+      const msg = JSON.parse(raw);
+      if (msg.method === 'settings.get') ctx.__agyPowertoolsReceive(msg.id, { ...currentSettings });
+      else if (msg.method === 'settings.set') { currentSettings = { ...currentSettings, ...msg.settings }; ctx.__agyPowertoolsReceive(msg.id, { ...currentSettings }); }
+      else if (msg.method === 'subagents.stats') ctx.__agyPowertoolsReceive(msg.id, { items: {} });
+      else ctx.__agyPowertoolsReceive(msg.id, {});
+    }
+  });
+
+  vm.runInContext(uiCode, ctx);
+  await new Promise(r => setImmediate(r));
+
+  // 1. Verify strictly SINGLE-LINE CSS (NO 2-line grid!) and targeted hide of native expand only
+  const styleText = headEl.children.map(c => c.textContent).join('\n');
+  assert.doesNotMatch(styleText, /subagent-node[^\n]*display:\s*grid/);
+  assert.doesNotMatch(styleText, /grid-template-columns[^\n]*subagent/);
+  assert.match(styleText, /\[data-agy-subagent-expand-proxied="true"\] \[data-testid="subagent-node-detail"\] \[data-testid="subagent-expand"\]\{display:none!important\}/);
+
+  // 2. Row A & Row D get data-agy-subagent-expand-proxied="true" and single-line expand proxy before badge; Row B & Row C do NOT
+  assert.equal(rowA.getAttribute('data-agy-subagent-expand-proxied'), 'true');
+  assert.equal(rowD.getAttribute('data-agy-subagent-expand-proxied'), 'true');
+  assert.equal(rowB.getAttribute('data-agy-subagent-expand-proxied'), null);
+  assert.equal(rowC.getAttribute('data-agy-subagent-expand-proxied'), null);
+  assert.equal(nativeExpandA.parentElement, detailA);
+
+  const expandMountA = rowA.children.find(c => c.dataset.agyPowertoolsRoot === 'subagent-expand');
+  const badgeMountA = rowA.children.find(c => c.dataset.agyPowertoolsRoot === 'subagent-badge');
+  assert.ok(expandMountA && badgeMountA);
+  assert.equal(expandMountA.className.includes('shrink-0'), true);
+  assert.equal(expandMountA.className.includes('ml-auto'), false);
+  assert.equal(badgeMountA.className.includes('ml-auto'), true);
+  assert.deepEqual(rowA.children, [iconA, labelA, detailA, expandMountA, hoverActionsA, badgeMountA]);
+  assert.equal(rowB.children.some(c => c.dataset.agyPowertoolsRoot === 'subagent-expand'), false);
+  assert.equal(rowC.children.some(c => c.dataset.agyPowertoolsRoot === 'subagent-expand'), false);
+
+  // 3. Full-title hover tooltip (data-pt-tip) is attached on detailEl / labelEl (and leaf title span), NEVER on row/badge
+  assert.equal(detailA.getAttribute('data-pt-tip'), 'Project Orchestrator (gen3) Long Task Title (4 subagents)');
+  assert.equal(labelA.getAttribute('data-pt-tip'), 'Project Orchestrator (gen3) Long Task Title (4 subagents)');
+  assert.equal(labelB.getAttribute('data-pt-tip'), 'Task Interviewer With Detailed Name');
+  assert.equal(detailD.getAttribute('data-pt-tip'), 'Deep Researcher');
+  assert.equal(rowA.getAttribute('data-pt-tip'), null);
+  assert.equal(badgeMountA.getAttribute('data-pt-tip'), null);
+
+  // 4. Proxy renders count + chevron, delegates click/Enter/Space to nativeExpandA with stopPropagation, and observes BOTH node & detailA
+  const recA = mountedRoots.get(expandMountA);
+  const collapsedTree = renderElement(recA.lastElement, ctx);
+  assert.equal(collapsedTree.props['data-testid'], 'agy-subagent-expand-proxy');
+  assert.equal(collapsedTree.props['aria-expanded'], 'false');
+  assert.equal(collapsedTree.props['data-pt-tip'], '展开子智能体 (4)');
+  assert.equal(collapsedTree.children[0].children[0], '4');
+  assert.equal(collapsedTree.children[1].props.style.transform, 'rotate(0deg)');
+  assert.equal(observedTargets.some(o => o.target === rowA && o.opts?.attributes), true, 'must observe node aria-expanded');
+  const detailObsEntry = observedTargets.find(o => o.target === detailA && o.opts?.characterData && o.opts?.childList && o.opts?.subtree);
+  assert.ok(detailObsEntry, 'must observe detailEl for live child-count mutations');
+
+  let stopped = 0, prevented = 0;
+  const fakeEvent = (extra = {}) => ({ stopPropagation() { stopped++; }, preventDefault() { prevented++; }, ...extra });
+  collapsedTree.props.onMouseDown(fakeEvent());
+  collapsedTree.props.onAuxClick(fakeEvent());
+  collapsedTree.props.onClick(fakeEvent());
+  assert.equal(stopped, 3);
+  assert.equal(prevented, 1);
+  assert.equal(nativeExpandA.clickCount, 1);
+  assert.equal(rowA.clickCount, 0);
+  collapsedTree.props.onKeyDown(fakeEvent({ key: 'Enter' }));
+  collapsedTree.props.onKeyDown(fakeEvent({ key: ' ' }));
+  collapsedTree.props.onKeyDown(fakeEvent({ key: 'Escape' }));
+  assert.equal(nativeExpandA.clickCount, 3);
+
+  // Live child-count mutation in detailA updates both count & full-title tooltip across locales
+  detailA.textContent = '(7 个子智能体) chevron_right';
+  detailObsEntry.cb();
+  const mutatedTree = renderElement(recA.lastElement, ctx);
+  assert.equal(mutatedTree.children[0].children[0], '7');
+  assert.equal(mutatedTree.props['data-pt-tip'], '展开子智能体 (7)');
+  assert.equal(detailA.getAttribute('data-pt-tip'), 'Project Orchestrator (gen3) Long Task Title (7 个子智能体)');
+
+  // 5. Row D verifies expand_more fallback (expanded=true), expand_less (expanded=false), and subagentList child-count fallback (2 children)
+  const expandMountD = rowD.children.find(c => c.dataset.agyPowertoolsRoot === 'subagent-expand');
+  const recD = mountedRoots.get(expandMountD);
+  let treeD = renderElement(recD.lastElement, ctx);
+  assert.equal(treeD.props['aria-expanded'], 'true', 'expand_more must resolve as expanded');
+  assert.equal(treeD.children[0].children[0], '2', 'fallback count must count direct children in subagentList');
+  assert.equal(treeD.props['data-pt-tip'], '折叠子智能体 (2)');
+  nativeExpandD.textContent = 'expand_less';
+  treeD = renderElement(recD.lastElement, ctx);
+  assert.equal(treeD.props['aria-expanded'], 'false', 'expand_less must NOT resolve as expanded');
+
+  // 6. Disabling subagentTelemetry cleans up proxy attribute, mounts, and data-pt-tip; re-enabling restores them
+  await capturedPanelsEnv.change({ subagentTelemetry: false });
+  assert.equal(rowA.getAttribute('data-agy-subagent-expand-proxied'), null);
+  assert.equal(detailA.getAttribute('data-pt-tip'), null);
+  assert.equal(labelA.getAttribute('data-pt-tip'), null);
+  assert.equal(labelB.getAttribute('data-pt-tip'), null);
+  assert.equal(rowA.children.some(c => c.dataset.agyPowertoolsRoot), false);
+
+  await capturedPanelsEnv.change({ subagentTelemetry: true });
+  assert.equal(rowA.getAttribute('data-agy-subagent-expand-proxied'), 'true');
+  assert.ok(detailA.getAttribute('data-pt-tip'));
+
+  // 7. Dispose removes all mounts, proxied attributes, and title tooltips cleanly
+  ctx.__agyPowertools.dispose();
+  assert.equal(rowA.getAttribute('data-agy-subagent-expand-proxied'), null);
+  assert.equal(rowD.getAttribute('data-agy-subagent-expand-proxied'), null);
+  assert.equal(detailA.getAttribute('data-pt-tip'), null);
+  assert.equal(labelA.getAttribute('data-pt-tip'), null);
+  assert.equal(labelB.getAttribute('data-pt-tip'), null);
+  assert.equal(detailD.getAttribute('data-pt-tip'), null);
+  assert.equal(rowA.children.some(c => c.dataset.agyPowertoolsRoot), false);
+  assert.equal(nativeExpandA.parentElement, detailA);
+});

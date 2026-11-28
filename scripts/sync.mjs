@@ -88,7 +88,7 @@ function formatTextReport(result) {
   }
   const st = result.status || result;
   const lines = [
-    `Device: ${st.deviceName} (${st.deviceId})`,
+    `Device: ${st.deviceName} (${st.deviceId || 'uninitialized'})`,
     `Sync enabled: ${st.enabled ? 'yes' : 'no'}`,
     `Sync folder: ${st.resolvedSyncDir || st.syncDir || '(not set)'}`,
     `SSH hosts: ${st.sshHosts?.length ? st.sshHosts.join(', ') : '(none)'}`,
@@ -132,120 +132,131 @@ export async function runSyncCli(argv = process.argv.slice(2), { env = process.e
     home: paths.home
   });
 
-  let payload;
-  if (command === 'status') {
-    const merged = coordinator.mergedDashboard({ force: false });
-    payload = {
-      ok: true,
-      command,
-      localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
-      totalMergedRequests: merged.totalRequests,
-      status: merged.syncStatus
-    };
-  } else if (command === 'init') {
-    const patch = {};
-    if (flags.name) patch.syncDeviceName = flags.name;
-    if (flags.dir) {
-      const resolved = resolveSyncDir(flags.dir, { home: paths.home, env });
-      if (!resolved) throw new Error('Sync folder must be an absolute path');
-      patch.syncDir = resolved;
-    }
-    if (flags.ssh) patch.syncSshHosts = flags.ssh;
-    if (flags.privacy !== null) patch.syncPrivacyMode = flags.privacy;
-    if (flags.disable) patch.syncEnabled = false;
-    else if (flags.enable || flags.dir || flags.ssh) patch.syncEnabled = true;
+  try {
+    let payload;
+    if (command === 'status') {
+      await coordinator.refreshPeers();
+      const merged = coordinator.mergedDashboard({ maxAgeMs: 0 });
+      await coordinator.flushPendingSync();
+      const finalMerged = settings.get().syncEnabled ? coordinator.mergedDashboard({ maxAgeMs: 5000 }) : merged;
+      payload = {
+        ok: true,
+        command,
+        localRequestCount: finalMerged.requests.filter(r => !r.isRemotePeer).length,
+        totalMergedRequests: finalMerged.totalRequests,
+        status: coordinator.status()
+      };
+    } else if (command === 'init') {
+      const patch = {};
+      if (flags.name) patch.syncDeviceName = flags.name;
+      if (flags.dir) {
+        const resolved = resolveSyncDir(flags.dir, { home: paths.home, env });
+        if (!resolved) throw new Error('Sync folder must be an absolute path');
+        patch.syncDir = resolved;
+      }
+      if (flags.ssh) patch.syncSshHosts = flags.ssh;
+      if (flags.privacy !== null) patch.syncPrivacyMode = flags.privacy;
+      if (flags.disable) patch.syncEnabled = false;
+      else if (flags.enable || flags.dir || flags.ssh) patch.syncEnabled = true;
 
-    const nextSettings = Object.keys(patch).length ? settings.set(patch) : settings.get();
-    if (nextSettings.syncEnabled) {
+      const nextSettings = Object.keys(patch).length ? settings.set(patch) : settings.get();
+      if (nextSettings.syncEnabled) {
+        const syncResult = await coordinator.syncNow({
+          activeEmail: flags.email,
+          fallbackEmail: flags.email,
+          forceSsh: true,
+          forceDashboard: true
+        });
+        const merged = coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: flags.email });
+        payload = {
+          ...syncResult,
+          command,
+          status: coordinator.status(),
+          localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
+          totalMergedRequests: merged.totalRequests
+        };
+      } else {
+        payload = { ok: true, command, status: coordinator.status() };
+      }
+    } else if (command === 'set-dir') {
+      const rawDir = args[0] || flags.dir;
+      if (!rawDir) throw new Error('Usage: sync.mjs set-dir <path>');
+      const resolved = resolveSyncDir(rawDir, { home: paths.home, env });
+      if (!resolved) throw new Error('Sync folder must be an absolute path');
+      settings.set({ syncDir: resolved, syncEnabled: !flags.disable });
       const syncResult = await coordinator.syncNow({
         activeEmail: flags.email,
         fallbackEmail: flags.email,
         forceSsh: true,
         forceDashboard: true
       });
-      const merged = coordinator.mergedDashboard({ force: false, activeEmail: flags.email });
+      const merged = coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: flags.email });
       payload = {
         ...syncResult,
         command,
+        status: coordinator.status(),
         localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
         totalMergedRequests: merged.totalRequests
       };
-    } else {
+    } else if (command === 'add-ssh') {
+      const rawHost = args[0];
+      if (!rawHost) throw new Error('Usage: sync.mjs add-ssh <host>');
+      const host = validateSshDestination(rawHost);
+      const currentHosts = parseSyncSshHosts(settings.get().syncSshHosts);
+      if (!currentHosts.includes(host)) currentHosts.push(host);
+      settings.set({ syncSshHosts: currentHosts.join(', '), syncEnabled: !flags.disable });
+      const syncResult = await coordinator.syncNow({
+        activeEmail: flags.email,
+        fallbackEmail: flags.email,
+        forceSsh: true,
+        forceDashboard: true
+      });
+      const merged = coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: flags.email });
+      payload = {
+        ...syncResult,
+        command,
+        status: coordinator.status(),
+        localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
+        totalMergedRequests: merged.totalRequests
+      };
+    } else if (command === 'remove-ssh') {
+      const rawHost = args[0];
+      if (!rawHost) throw new Error('Usage: sync.mjs remove-ssh <host>');
+      const host = validateSshDestination(rawHost);
+      const remaining = parseSyncSshHosts(settings.get().syncSshHosts).filter(item => item !== host);
+      settings.set({ syncSshHosts: remaining.join(', ') });
       payload = { ok: true, command, status: coordinator.status() };
+    } else if (command === 'sync' || command === 'export') {
+      const syncResult = await coordinator.syncNow({
+        activeEmail: flags.email,
+        fallbackEmail: flags.email,
+        forceSsh: true,
+        forceDashboard: true
+      });
+      const merged = coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: flags.email });
+      payload = {
+        ...syncResult,
+        command,
+        status: coordinator.status(),
+        localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
+        totalMergedRequests: merged.totalRequests
+      };
+    } else if (command === 'prompt') {
+      const st = coordinator.status();
+      const prompt = buildAgentSyncPrompt({
+        syncDir: flags.dir || st.syncDir || '',
+        sshHosts: flags.ssh || st.sshHosts || [],
+        privacyMode: flags.privacy !== null ? flags.privacy : st.privacyMode
+      });
+      payload = { ok: true, command, prompt, status: st };
+    } else {
+      throw new Error(`Unknown sync command: ${command}`);
     }
-  } else if (command === 'set-dir') {
-    const rawDir = args[0] || flags.dir;
-    if (!rawDir) throw new Error('Usage: sync.mjs set-dir <path>');
-    const resolved = resolveSyncDir(rawDir, { home: paths.home, env });
-    if (!resolved) throw new Error('Sync folder must be an absolute path');
-    settings.set({ syncDir: resolved, syncEnabled: !flags.disable });
-    const syncResult = await coordinator.syncNow({
-      activeEmail: flags.email,
-      fallbackEmail: flags.email,
-      forceSsh: true,
-      forceDashboard: true
-    });
-    const merged = coordinator.mergedDashboard({ force: false, activeEmail: flags.email });
-    payload = {
-      ...syncResult,
-      command,
-      localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
-      totalMergedRequests: merged.totalRequests
-    };
-  } else if (command === 'add-ssh') {
-    const rawHost = args[0];
-    if (!rawHost) throw new Error('Usage: sync.mjs add-ssh <host>');
-    const host = validateSshDestination(rawHost);
-    const currentHosts = parseSyncSshHosts(settings.get().syncSshHosts);
-    if (!currentHosts.includes(host)) currentHosts.push(host);
-    settings.set({ syncSshHosts: currentHosts.join(', '), syncEnabled: !flags.disable });
-    const syncResult = await coordinator.syncNow({
-      activeEmail: flags.email,
-      fallbackEmail: flags.email,
-      forceSsh: true,
-      forceDashboard: true
-    });
-    const merged = coordinator.mergedDashboard({ force: false, activeEmail: flags.email });
-    payload = {
-      ...syncResult,
-      command,
-      localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
-      totalMergedRequests: merged.totalRequests
-    };
-  } else if (command === 'remove-ssh') {
-    const rawHost = args[0];
-    if (!rawHost) throw new Error('Usage: sync.mjs remove-ssh <host>');
-    const host = validateSshDestination(rawHost);
-    const remaining = parseSyncSshHosts(settings.get().syncSshHosts).filter(item => item !== host);
-    settings.set({ syncSshHosts: remaining.join(', ') });
-    payload = { ok: true, command, status: coordinator.status() };
-  } else if (command === 'sync' || command === 'export') {
-    const syncResult = await coordinator.syncNow({
-      activeEmail: flags.email,
-      fallbackEmail: flags.email,
-      forceSsh: true,
-      forceDashboard: true
-    });
-    const merged = coordinator.mergedDashboard({ force: false, activeEmail: flags.email });
-    payload = {
-      ...syncResult,
-      command,
-      localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
-      totalMergedRequests: merged.totalRequests
-    };
-  } else if (command === 'prompt') {
-    const st = coordinator.status();
-    const prompt = buildAgentSyncPrompt({
-      syncDir: flags.dir || st.syncDir || '',
-      sshHosts: flags.ssh || st.sshHosts || [],
-      privacyMode: flags.privacy !== null ? flags.privacy : st.privacyMode
-    });
-    payload = { ok: true, command, prompt, status: st };
-  } else {
-    throw new Error(`Unknown sync command: ${command}`);
-  }
 
-  return { payload, json: flags.json };
+    return { payload, json: flags.json };
+  } finally {
+    await remoteBridge.close().catch(() => {});
+  }
 }
 
 const isEntrypoint = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));

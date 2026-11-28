@@ -1,0 +1,342 @@
+<div align="center">
+  <img src="../assets/logo.svg" width="72" height="72" alt="Agy Powertools Logo" />
+  <h1>Agy Powertools</h1>
+  <p><strong>Plugin nativo de aprimoramento para o Antigravity 2.0</strong></p>
+  <p>Interface multilíngue, estatísticas de contexto e uso, layout compacto, ramificação e edição de sessões, troca entre múltiplas contas, proxy sem TUN e suporte a SSH e WSL2</p>
+  <!-- plugin-badges:start -->
+  <p>
+    <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
+    <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
+    <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
+    <img src="https://img.shields.io/badge/Antigravity-2.35.0-0f172a" height="20" alt="Antigravity 2.35.0" />
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
+  </p>
+  <!-- plugin-badges:end -->
+  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <strong>Português (BR)</strong></p>
+  <p>
+    <a href="#capturas-de-tela">Capturas</a> |
+    <a href="#recursos">Recursos</a> |
+    <a href="#instalação">Instalação</a> |
+    <a href="#configuração">Configuração</a> |
+    <a href="#registro-de-alterações">Alterações</a>
+  </p>
+</div>
+
+<p align="center">
+  <img src="./images/hero-workspace.png" alt="Espaço de trabalho do Agy Powertools" width="100%" />
+</p>
+
+> Conecta-se ao Antigravity 2.0 pela interface local de depuração e lê os arquivos locais de sessão SQLite e JSONL em modo somente leitura. Não modifica os arquivos de instalação do cliente nem abre páginas web externas.
+
+---
+
+## Capturas de tela
+
+<table>
+  <tr>
+    <th width="50%">Janela de contexto e velocidade</th>
+    <th width="50%">Progresso de tarefas e cota na Visão geral</th>
+  </tr>
+  <tr>
+    <td>
+      <img src="./images/card-composer.png" alt="Janela de contexto e estatísticas de velocidade" width="100%" />
+      <p>Consulte o uso de contexto, o reaproveitamento de cache e a velocidade de geração ao lado do seletor de modelos, com um halo de cota opcional ao redor do editor.</p>
+    </td>
+    <td>
+      <img src="./images/card-overview-panel.png" alt="Progresso de tarefas e cota na Visão geral" width="100%" />
+      <p>Acompanhe etapas de execução em tempo real, a duração de cada etapa e a cota restante por modelo no painel direito Visão geral; clique nos cabeçalhos para recolher cada seção.</p>
+    </td>
+  </tr>
+  <tr>
+    <th>Visão geral de uso (claro)</th>
+    <th>Visão geral de uso (escuro)</th>
+  </tr>
+  <tr>
+    <td>
+      <img src="./images/card-dashboard-light.png" alt="Visão geral de uso no tema claro" width="100%" />
+      <p>Usa por padrão o ciclo de cota semanal atual e exibe solicitações, tokens, taxa de acertos de cache, custo estimado, mapa de calor de 53 semanas e status dos modelos.</p>
+    </td>
+    <td>
+      <img src="./images/card-dashboard-dark.png" alt="Visão geral de uso no tema escuro" width="100%" />
+      <p>Acompanha os temas claro e escuro do cliente e compara a distribuição de tokens, custos, acertos de cache e velocidade entre modelos.</p>
+    </td>
+  </tr>
+  <tr>
+    <th>Solicitações e anomalias de cache</th>
+    <th>Múltiplas contas e cotas (desativado por padrão)</th>
+  </tr>
+  <tr>
+    <td>
+      <img src="./images/card-requests.png" alt="Registro de solicitações e anomalias de cache" width="100%" />
+      <p>Filtre solicitações por conta, modelo, conversa e status, identificando quedas de cache em intervalos curtos sem falsos positivos em partidas a frio ou compactações.</p>
+    </td>
+    <td>
+      <img src="./images/card-accounts.png" alt="Troca entre múltiplas contas e gerenciamento de cotas" width="100%" />
+      <p>Armazena e alterna várias contas do Google localmente usando o chaveiro nativo do sistema operacional, reunindo cotas de 5 horas e semanais em um só lugar.</p>
+    </td>
+  </tr>
+  <tr>
+    <th>Idioma e exibição</th>
+    <th>Proxy sem TUN (desativado por padrão)</th>
+  </tr>
+  <tr>
+    <td>
+      <img src="./images/card-settings.png" alt="Configurações de idioma e exibição" width="100%" />
+      <p>Escolha entre onze idiomas de interface e configure layout compacto, destaque de balões do usuário e janela do halo de cota.</p>
+    </td>
+    <td>
+      <img src="./images/card-proxy.png" alt="Configuração de proxy de aplicativo sem TUN" width="100%" />
+      <p>Direciona apenas o Antigravity via HTTP ou SOCKS5 com testes integrados de conectividade, Forçar HTTP/1.1 e verificação de atualizações no próprio app.</p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Recursos
+
+- **Interface multilíngue**: Traduz painéis do Powertools, menus nativos comuns do Antigravity, caixas de permissão, configurações e iframes de Swarm sem alterar mensagens do chat ou blocos de código.
+- **Telemetria de contexto e velocidade**: Adiciona junto ao editor um anel de uso de contexto (com reaproveitamento de cache, contador de compactações e barras de planejador/executor do Orchestrator) e um indicador de velocidade (`tok/s`, TTFT, tempo de modelo vs. ferramentas e custo estimado da sessão), incluindo estatísticas de subagentes.
+- **Painel local de uso e solicitações**: Adiciona a página `Powertools` na barra lateral combinando o uso do cliente desktop e da CLI `agy`, com visão geral de uso (mapa de calor de 53 semanas, gráficos de tokens e custos, tabela de modelos), registro por solicitação, detecção de anomalias de cache em intervalos curtos, cópia de erros em um clique, estimativa de cotas e atualização de preços oficiais de API.
+- **Layout compacto e atualizações por etapa**: Mantém o tamanho de fonte do cliente enquanto ajusta espaçamento de linha e blocos; exibe resumos curtos de progresso durante execuções com várias ferramentas e os recolhe no cabeçalho de duração ao finalizar.
+- **Ramificação de sessões e edição no local**: Crie uma nova conversa ramificada a partir de qualquer resposta ou do menu da conversa preservando todo o histórico (mesmo em conversas com subagentes), ou edite uma mensagem enviada diretamente usando o editor nativo do Antigravity.
+- **Troca entre múltiplas contas (desativado por padrão)**: Usa o Gerenciador de Credenciais do Windows, o Acesso às Chaves do macOS ou o Secret Service do Linux para isolar várias contas Google sem tokens em texto simples; acompanhe cotas de 5 horas e semanais, troque pela barra lateral e habilite opcionalmente a troca automática ao esgotar a cota.
+- **Proxy de aplicativo sem TUN (desativado por padrão)**: Injeta parâmetros e variáveis de ambiente de proxy apenas no Antigravity ao reiniciar, com testes HTTP CONNECT / SOCKS5, aviso em partida a frio e opção `GODEBUG=http2client=0` para reduzir desconexões `EOF`.
+- **Suporte a SSH remoto e WSL2**: Lê métricas de sessões remotas, subagentes e painel em janelas `SSH` usando o OpenSSH local sem instalar nada no servidor; suporta Antigravity no Windows com backend WSL2 em redes NAT e Mirrored, armazenamento híbrido de credenciais e delegação de reinicialização.
+- **Menu contextual de arquivos e utilitários**: Clique com o botão direito em links de arquivos ou itens da árvore Arquivos para anexar ao chat, abrir, mostrar na pasta, copiar arquivo ou copiar caminho (incluindo caminhos NAS LAN / SMB no Windows); inclui seções recolhíveis de Progresso de tarefas e Cota na Visão geral, contador de não lidas na barra de título, halo de cota opcional no editor e destaque opcional para balões do usuário.
+
+---
+
+## Recursos inúteis (mas legais)
+
+<p align="center">
+  <img src="./images/card-border-beam.webp" alt="Prévia do feixe de luz na borda do editor" width="100%" />
+</p>
+
+- **Feixe de luz na borda do editor ao trabalhar (desativado por padrão)**: Inspirado em [border-beam-ios](https://github.com/ismnoiet/border-beam-ios), usa um shader WebGL SDF leve de retângulo arredondado. Percorre o contorno do editor com um feixe fluido e brilho interno suave em velocidade constante enquanto o agente trabalha, desaparecendo até consumo zero de CPU/GPU ao encerrar o turno. Faz transição limpa com o halo de cota quando ambos estão ativos e traz 6 paletas (`Gemini`, `Aurora`, `Multicolorido`, `Neon`, `Destaque`, `Cota`) além do botão **Testar prévia** em Configurações.
+
+---
+
+## Instalação
+
+> Requisitos: ter o Antigravity instalado e aberto ao menos uma vez. Usa o Node.js local `>= 22.13` ou recorre automaticamente ao `agy-node` embutido no Antigravity. Não exige `npm install` nem privilégios de administrador.
+
+### Opção 1: Deixar um agente instalar (recomendado)
+
+Envie este prompt ao Antigravity ou a outro agente local de programação:
+
+> Instale o Agy Powertools a partir de https://github.com/WhiteBr1ck/agy-powertools . Leia primeiro README_EN.md e docs/INSTALL_AGENT.md e execute o instalador unificado do projeto usando o Node.js local ou o runtime embutido do Antigravity. Preserve todos os outros plugins, configurações de conta e histórico de conversas intactos, e não encerre à força o cliente em execução. Verifique a versão instalada ao concluir e avise se for necessário reiniciar o cliente.
+
+Consulte o [Guia de instalação para agentes](./INSTALL_AGENT.md) para detalhes completos.
+
+### Opção 2: Linha de comando
+
+Baixe e extraia o arquivo ZIP mais recente em [Releases](https://github.com/WhiteBr1ck/agy-powertools/releases) (ou clone este repositório) e execute:
+
+```powershell
+# Windows (PowerShell)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+```sh
+# macOS / Linux / WSL2
+sh ./install.sh
+```
+
+A reinstalação preserva suas configurações salvas e não fecha o Antigravity à força. Reinicie o Antigravity quando terminar sua tarefa atual e **Powertools** aparecerá na barra lateral esquerda. No macOS não é criado um inicializador `.app` duplicado: abrir o `Antigravity.app` original reinicia automaticamente uma vez com a flag de depuração quando necessário (com proteção contra ciclos de reinicialização e uma opção em Configurações ou em Plugins -> Powertools para alternar para reinício manual quando quiser).
+
+### Atualizações e desinstalação
+
+- **Atualizações no aplicativo**: Acesse **Powertools -> Configurações -> Sobre -> Verificar atualizações** e clique em **Instalar atualização**. Os pacotes são verificados com SHA-256 e revertidos automaticamente se a inicialização falhar.
+- **Desinstalação**: Execute `powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1` (Windows) ou `sh ./uninstall.sh` (macOS / Linux / WSL2). Adicione `--keep-settings` para manter suas preferências. O histórico nativo de conversas, as contas e os demais plugins permanecem intocados.
+
+---
+
+## Configuração
+
+Cada opção entra em vigor imediatamente em **Powertools -> Configurações** e é salva automaticamente (**Restaurar padrões** fica na parte inferior).
+
+<details>
+<summary><strong>Ver todas as configurações, variáveis de ambiente e caminhos</strong></summary>
+
+### Interface e exibição
+
+| Opção | Padrão | Descrição |
+| --- | --- | --- |
+| Ativar Powertools | Ativado | Interruptor principal; pausa todas as melhorias de interface mantendo as configurações salvas |
+| Idioma | `简体中文` | Escolha um dos onze idiomas de interface |
+| Fonte local e peso | Padrão do cliente | Pesquise pelo nome localizado ou da família e clique para aplicar. O peso pode ser ajustado separadamente. Redefinir volta ambos ao padrão. O terminal integrado mantém sua fonte nativa |
+| Layout compacto | Ativado | Reduz entrelinha (`1.4`), espaçamento entre blocos e linhas de ferramentas preservando o tamanho de fonte do cliente |
+| Destacar balões de mensagens do usuário | Desativado | Adiciona cor de fundo e borda aos balões do usuário (Destaque, 5 predefinições, cor personalizada e controle de intensidade de 10% a 100%) |
+| Sempre mostrar estrutura da conversa | Ativado | Mantém a trilha de navegação por turnos visível em conversas com vários turnos |
+| Manter Visão geral aberta ao alternar conversas | Ativado | Preserva o estado aberto do painel direito Visão geral entre conversas |
+| Conversas por projeto | `Padrão (6)` | Controla quantas conversas visíveis cada projeto exibe na barra lateral (`Padrão (6)`, `1-10` ou `Mostrar tudo`) |
+| Arrastar pastas para a barra lateral | Ativado | Cria ou abre projetos ao soltar pastas locais na barra lateral em uma janela local |
+| Fixar projetos soltos | Desativado | Fixa automaticamente projetos criados ou abertos ao soltar pastas |
+| Feixe de luz nas conversas ativas da barra lateral | Desativado | Desenha um feixe de luz animado nas conversas em execução na barra lateral (acompanha a paleta do editor ou usa paleta própria, permite ocultar o indicador nativo de quatro pontos e testar prévia; muda para âmbar ao aguardar aprovação) |
+| Grupo Em execução na barra lateral | Desativado | Fixa uma seção recolhível Em execução no topo da barra lateral com conversas ativas, projetos, subagentes ativos e avisos de aprovação; oculta-se quando inativo |
+| Contador de não lidas na barra de tarefas | Ativado | Mostra `(N)` não lidas no título da janela e na barra de tarefas quando conversas em segundo plano terminam |
+
+### Telemetria e progresso
+
+| Opção | Padrão | Descrição |
+| --- | --- | --- |
+| Período padrão da Visão geral | `Cota semanal atual` | Escolha ciclo de cota semanal, Hoje, 24h, Ontem, Esta semana, Este mês, 30 dias ou Todo o histórico |
+| Anel de contexto | Ativado | Exibe o anel de uso de contexto, o detalhamento de cache e as barras por modelo do Orchestrator |
+| Velocidade e estatísticas | Ativado | Mostra o indicador de velocidade e abre a telemetria da sessão e o custo estimado |
+| Progresso de tarefas | Ativado | Seção recolhível na Visão geral com lista de tarefas, fase em tempo real e duração por etapa |
+| Mostrar cota na Visão geral | Desativado | Seção recolhível na Visão geral com as cotas restantes de 5 horas e semanal |
+| Resumo rápido na barra de título | Desativado | Adiciona um botão do Powertools no canto superior direito da barra de título para abrir o painel completo de 6 abas sobre o chat atual |
+| Halo de cota no editor | Desativado | Desenha a cota restante em sentido horário ao redor do cartão do editor (verde-esmeralda, âmbar ou vermelho) |
+| Janela do halo de cota | `Automático (menor)` | Escolha `Automático (menor)`, `Limite semanal` ou `Limite de 5 horas` quando o halo estiver ativado |
+| Feixe de luz na borda do editor ao trabalhar | Desativado | Anima um feixe de luz ao redor do editor enquanto trabalha (consumo zero em repouso), com transição limpa junto ao halo de cota, 6 paletas e prévia ao vivo |
+| Contexto e telemetria de subagentes | Ativado | Mostra modelo, uso de contexto, tokens, taxa de acertos de cache, velocidade e custo por subagente |
+| Duração do turno / Expandir ferramentas | Ativado | Mostra a duração total em turnos concluídos e expande os detalhes das ferramentas ao clicar |
+| Telemetria no rodapé do turno | Desativado | Exibe modelo, taxa de acertos de cache, tokens de entrada/saída e custo estimado no rodapé de cada resposta concluída, com detalhamento ao passar o ponteiro |
+
+### Melhorias, contas, proxy e contexto experimental
+
+| Opção | Padrão | Descrição |
+| --- | --- | --- |
+| Atualizações por etapa | Ativado | Mostra atualizações breves de progresso durante execuções de ferramentas e as recolhe ao concluir |
+| Pesquisa e leitura em paralelo | Desativado | Orienta o agente a agrupar pesquisas e leituras de arquivos em um único turno |
+| Pesquisa de texto completo no seletor nativo | Ativado | Estende a busca nativa de conversas para pesquisar em mensagens, blocos de código e comandos, indo direto ao turno correspondente |
+| Ramificação / Edição de mensagens / Menu de arquivos | Ativado | Ramificação nativa de sessões, edição de mensagens no local e menu contextual local/NAS/árvore Arquivos (com Abrir com dinâmico e salto `#L:C`) |
+| Reconhecer comandos SSH colados | Ativado | Extrai `user@host:port` ao colar `ssh -p PORT user@host` em Criar novo projeto -> Host SSH (ignora senhas anexadas) |
+| Ativar troca entre múltiplas contas | Desativado | Ativação opcional com aviso de riscos; seletor na barra lateral, visualização em lista/cartões, alternador 5H/semanal e troca automática |
+| Proxy de aplicativo (sem TUN) | Desativado | Campos de protocolo/host/porta, testes de conectividade, aviso de partida a frio e Forçar HTTP/1.1 |
+| Sincronização de uso entre dispositivos | Desativado | Mescla estatísticas de uso entre dispositivos via pasta compartilhada (`syncDir`) ou SSH (`syncSshHosts`, com seleção em 1 clique dos hosts detectados) sem sincronizar o texto das conversas; inclui filtro e gráfico Uso por dispositivo, cópia de prompt para Agente, `scripts/sync.mjs` e [SYNC_AGENT.md](./SYNC_AGENT.md) |
+| Meta de contexto (Experimental) | `Padrão` | Escolha `Padrão`, `256K`, `500K` ou `1M` (`Padrão` mantém a configuração nativa inalterada) |
+
+### Variáveis de ambiente e caminhos
+
+| Nome / Caminho | Descrição |
+| --- | --- |
+| `ANTIGRAVITY_USER_DATA_DIR` | Diretório personalizado de dados de usuário do Antigravity para perfis isolados |
+| `ANTIGRAVITY_CLI_DATA_DIR` | Diretório personalizado de dados da CLI `agy` (padrão `~/.gemini/antigravity-cli`) |
+| `AGY_POWERTOOLS_SYNC_DIR` | Pasta compartilhada padrão para sincronização de uso entre dispositivos |
+| `AGY_POWERTOOLS_DEVICE_NAME` | Nome de dispositivo padrão exibido nos filtros de múltiplos dispositivos |
+| `ANTIGRAVITY_CDP_PORT_FILE` | Caminho explícito para `DevToolsActivePort` (também respeita `AGY_BROWSER_ACTIVE_PORT_FILE`) |
+| `~/.gemini/config/plugins/agy-powertools/` | Arquivos instalados do plugin e scripts de execução |
+| `~/.gemini/antigravity/plugin_data/agy-powertools/` | Configurações salvas, metadados de contas, amostras de cota e cache de preços |
+
+</details>
+
+---
+
+## Registro de alterações
+
+### v2.17.1
+- **Indicador de cota no editor com anel duplo concêntrico unificado para exibir simultaneamente os limites de 5 horas e semanal (closes #136, incorpora conceito da PR #137, obrigado a `@CryingCamel`)**: Adiciona `5h + Semanal` em **Configurações -> Estatísticas e chat -> Janela de cota**, reunindo ambos os limites em um único botão com um SVG concêntrico de anel duplo `17x17` no estilo Apple (anel externo = limite de 5 h, anel interno = limite semanal; anéis e valores `94% / 77%` com coloração semântica independente abrindo uma única janela **Cota da conta**; adapta-se automaticamente a um único anel em modelos de pool único e respeita **Cinza discreto**, **Somente ícones** e modo responsivo estreito).
+- **Preservação do botão de expansão de subagentes aninhados nas linhas compactas da Visão geral com tooltips de título completo ao passar o cursor (closes #132, baseado na PR #134, obrigado a `@PIGzyj233`)**: Mantém o layout compacto em linha única (`32px`) para subagentes na Visão geral, monta um botão proxy de expansão seguro para React nas linhas pai aninhadas (com fallback `expand_more` e observação em tempo real da contagem de filhos) e anexa tooltips adaptativos ao tema do Powertools a todos os títulos de subagentes para exibir o nome completo sem cortes para a esquerda ao passar o cursor.
+- **Controles deslizantes contínuos de velocidade para a Faixa de luz na borda do campo de mensagem durante a geração e o Feixe de luz na borda das conversas em execução na barra lateral (closes #127)**: Adiciona em **Movimento e barra lateral** controles deslizantes contínuos de `0.25x - 2.0x` para ambos os efeitos (padrão `1.0x`, passo de `0.05x`, portáveis na exportação e importação de configurações), com ajuste suave em tempo real sem reiniciar a fase WebGL e prévia sincronizada em Configurações.
+- **Correção do loop infinito de novas tentativas no atualizador integrado quando uma nova versão substitui o cache de 12 h (closes #124)**: Retorna metadados estruturados `VERSION_CHANGED` em `update.install` no backend e atualiza `update-check.json` imediatamente; **Sobre**, o aviso flutuante de atualização e o painel auxiliar sincronizam automaticamente para a versão mais recente e exibem o botão **Verificar novamente** em caso de falha na instalação.
+- **Correção do inicializador direto do macOS sem resposta e da desconexão de conta no reinício automático em partida a frio (closes #126, closes #128, integra PR #129, obrigado a `@statertly-pixel`)**:
+  - Filtra binários Electron Helper (`Antigravity Helper`) de `RECORDED_NODE` / `nodePath` e repara automaticamente na atualização os wrappers `.app` corrompidos gerados anteriormente (#126 / PR #129);
+  - Adiciona um prazo de estabilização na partida a frio (`missingPortPolls >= 2`) antes do reinício automático no macOS, encerra primeiro o processo principal de forma limpa e aguarda toda a árvore de processos `.app/Contents/` (incluindo Helpers em `Contents/Frameworks/` e `language_server`) finalizar por completo antes de relançar em instância única, remove `-n` de `/usr/bin/open` e limpa variáveis residuais em `cleanGuiEnv`.
+- **Cache incremental persistente em disco para eventos de BD e grande ganho de desempenho nas RPCs de painel e cota (integra e reforça PR #122, obrigado a `@lnb-git`)**: Persiste entradas incrementais indexadas por impressão `.db/-wal` em `plugin_data/agy-powertools/db-events-cache.json`, evitando revarreduras completas desnecessárias no SQLite em `dashboard` e `quota.observe`; reforçado com validação por regex do nome do arquivo de cache, validação e normalização de esquema dos eventos desserializados e gravação imediata em disco quando `force: true`.
+- **Inclusão da localização em português do Brasil (`pt-BR`), chegando a 11 idiomas de interface suportados (integra e completa PR #123, obrigado a `@weesrnp`)**: Alcança 100% de paridade na `v2.17.1` em todas as 724 entradas `uiEntries` para `pt-BR`, conecta a tradução e detecção de omissão em português em [lib/translator.mjs](../lib/translator.mjs), recompila [lib/calendar-vendor.js](../lib/calendar-vendor.js) com `ptBR`, adiciona [docs/README_PT_BR.md](README_PT_BR.md) e inclui `Português (BR)` nas barras de idioma de todos os 11 arquivos README.
+
+### v2.17.0
+- **Nova 6.ª categoria de Configurações «Avançado» (todos os recursos experimentais de IA vêm desativados por padrão com carregamento sob demanda de zero bytes)**:
+  - **Tradução do raciocínio (Beta)**: Inclui de fábrica **Google Tradutor** sem login (fallback em três níveis `translateHtml` + `gtx` + Microsoft Edge passando pelo canal proxy do plugin, pronto para uso sem configuração) e tradução em streaming opcional por meio de modelo de IA personalizado. Atua estritamente dentro dos blocos recolhíveis de raciocínio, preservando blocos de código, código em linha, URLs e identificadores via marcadores; suporta «Somente tradução» ou «Bilíngue», carregamento automático ao entrar na área visível ou «Clique manual», alternância imediata «Original / Traduzido» alinhada à esquerda por bloco, gravação automática no cache de bloco completo ao fim do streaming para reabrir sem recarregar e limpeza automática do cache local `0600` de 7 dias ao desativar.
+  - **Previsão de intenção no editor (Beta)**: Gera sugestões de continuação sob demanda quando uma resposta termina e o editor principal está vazio, e em conversas antigas do histórico só dispara ao clicar ou focar o editor vazio com `Tab` (zero chamadas de API ao navegar pela barra lateral). Após `160ms`, exibe em linha avisos dinâmicos traduzidos antes de substituir o placeholder nativo por texto fantasma cinza suave com um selo discreto `Tab` (pressionar `Tab` insere sem enviar; limpar tudo restaura na hora a sugestão em memória do turno atual; digitar, colar, usar IME ou pressionar `Esc` cancela e aborta a requisição em andamento, sem persistência em disco).
+  - **«Provedores personalizados» multiprotocolo e «Seleção de modelo» unificada**: Atualiza [proxy.mjs](../lib/proxy.mjs) para suportar POST, JSON e streaming SSE; gerencia múltiplos provedores independentes no arquivo local `0600` `ai-providers.json` (isolado da exportação/importação de configurações). O diálogo «Adicionar provedor» / «Editar provedor» reutiliza o controle segmentado de Preços para os protocolos **Compatível com OpenAI**, **OpenAI Responses**, **Compatível com Anthropic** e **Compatível com Gemini**, com alternância de visibilidade da chave API, obtenção de modelos em um clique com multisseleção pesquisável e teste de conexão; abaixo atribui de forma unificada o **Modelo padrão**, o **Modelo de tradução do raciocínio** e o **Modelo de previsão de intenção**.
+- **Indicadores discretos no editor e janela pop-up de cota com barras onduladas MD3 Expressive (closes #115, closes #116)**:
+  - Em **Estatísticas e chat**, adiciona **Estilo dos indicadores do editor** (`Semântico` / `Cinza discreto`) e **Somente ícones** (oculta números em linha para um rodapé minimalista estilo Codex no editor principal e nos subagentes), além do tom **Monocromático** para **Halo de cota no editor**.
+  - Adiciona o **Indicador de cota no editor** opcional (desativado por padrão) com seletor independente de **Janela de cota** (`Automático (menor)` / `Limite de 5 horas` / `Limite semanal`) vinculado ao grupo de cota do modelo ativo; ao clicar abre a nova janela compacta **Cota da conta** de `268px`, com barras de progresso onduladas **Material 3 Expressive** (traço ativo sinusoidal, folga de 4px, trilha inativa reta e ponto final) e hierarquia tipográfica clara por grupo.
+- **Fixar o painel Visão geral em janelas estreitas (closes #114)**: Adiciona **Fixar Visão geral em janelas estreitas** (desativado por padrão) na categoria renomeada **Movimento e barra lateral**, junto com um botão monocromático de alfinete no cabeçalho da Visão geral (contorno quando livre, preenchimento sólido quando fixado) que mantém o painel direito acoplado em janelas estreitas respeitando o recolhimento manual.
+- **Aprimoramentos de usabilidade em Configurações e Resumo rápido**:
+  - **Resumo rápido na barra de título** e a página de gerenciamento lembram de forma persistente a última aba e categoria de Configurações visitadas ao fechar, reabrir ou trocar de conversa;
+  - A segunda aba de Configurações passa a se chamar **Movimento e barra lateral**, e os grupos irregulares de pílulas (mecanismo, exibição e acionamento da tradução, estilo de indicadores, tom do halo e estilo do feixe lateral) são unificados em seletores suspensos organizados;
+  - Localização completa nos idiomas de interface suportados para todos os controles novos e frases de carregamento, respaldada por suíte abrangente de testes automatizados.
+
+### v2.16.14
+- **Correção da regressão na troca de contas no Windows que reportava `process-list-unavailable` e pulava a restauração de credenciais (closes #120)**: Reescreve `listWindowsCredentialWriters()` em [relaunch-worker.mjs](../scripts/relaunch-worker.mjs) para evitar timeouts da consulta ampla `tasklist /FI USERNAME`, executando primeiro uma varredura rápida sem filtro `tasklist /FO CSV /NH`, ignorando `PID 0` (`System Idle Process`) e consultando de forma restrita por cada `IMAGENAME + USERNAME` correspondente com suporte a mensagens localizadas sem resultados apenas quando existem processos gravadores ativos.
+- **Correção de falhas no reinício do proxy em modo WSL2 e loops de divergência `not-applied` (closes #113)**: Sempre copia `relaunch-worker.mjs` para `%TEMP%` no Windows com `cwd` correspondente (evitando travamentos de caminhos 9P UNC acima do limite ACK de 6 s), repassa e valida `--wsl-distro=<distro>` e propaga ou limpa automaticamente em [relaunch-worker.mjs](../scripts/relaunch-worker.mjs) as variáveis de proxy, `AGY_POWERTOOLS_PROXY_SPEC` e `GODEBUG` via entradas unidirecionais `WSLENV` `/u` em tarefas WSL2.
+- **Prioridade a runtimes Node 22.5+ com suporte a `node:sqlite` em hosts SSH remotos (integra PR #117, obrigado a `@dubhe`)**: Atualiza [ssh-remote.mjs](../lib/ssh-remote.mjs) para inspecionar `nvm`, `fnm`, `mise`, `asdf`, `volta` e `~/.antigravity-hub-server/bin/agy-node` em busca da versão mais alta do Node compatível com `node:sqlite`, com filtragem ancorada por segmento de versão e segurança sob `set -e`.
+
+### v2.16.13
+- **Conversão para CNY migrada para taxas de câmbio ao vivo silenciosas e automáticas (fallback fixo `6.7`, sem campo manual)**: Adiciona `createExchangeRateStore` em [pricing.mjs](../lib/pricing.mjs) para buscar em segundo plano taxas públicas gratuitas de USD para CNY via `createProxyFetcher()` (`open.er-api.com` com fallback em `api.frankfurter.app`, cache local de 24 h e fallback silencioso `6.7` offline), removendo o campo de taxa manual e o aviso de referência em Configurações e Preços.
+- **Correção da ausência da telemetria no rodapé do turno e do botão de ramificação `...` no Antigravity 2.35.2 (closes #111)**: Introduz `findResponseActionRow()` percorrendo contêineres ancestrais além de `[data-turn-content]` / `worked-for-collapsible`, desembrulhando wrappers de tooltip de botão único e aplicando detecção escalonada por atributos, ligaduras de ícones, tooltips vinculados e metadados de React fiber, restaurando também o cache `responseDoneCache`.
+- **Preservação da largura do pop-up Resumo rápido usando o espaço livre à esquerda em janelas estreitas (closes #110, integra PR #109, obrigado a `@qimengdunjia`)**: Substitui a redução fixa `64vw` de `.pt-qp-pop` pela variável dinâmica `--pt-qp-max-w` para manter o layout amplo de duas colunas em janelas `960px-1468px`, limpando o atributo ao fechar, desativar ou desmontar.
+- **Inclusão da localização em vietnamita (`vi`) e `docs/README_VI.md` (integra PR #112, obrigado a `@nhattuan612`)**: Expande o Powertools com paridade completa de `uiEntries`, alinhamento de expressões regulares entre `Worked for` / `Đã xử lý` e links para `Tiếng Việt` nos arquivos README.
+
+### v2.16.12
+- **Interface de Configurações reorganizada por categorias com pesquisa global ao vivo**: Reorganiza Configurações em 5 categorias segmentadas no topo junto com um campo de pesquisa global ao vivo; aninha 4 opções secundárias (ocultar indicador de quatro pontos, janela do halo de cota, clicar na duração para expandir ferramentas, fixar projetos arrastados) nos seus cartões principais, remove 3 linhas duplicadas mantendo a persistência, unifica Exportar / Importar / Redefinir em uma linha limpa, enxuga descrições e mantém Sobre visível na base.
+- **Novos estilos «Pulsação interna» e «Pulsação externa» para o feixe luminoso ativo da barra lateral**: Adiciona uma borda animada ultrafina de 1 px com 3 pontos de luz que respiram e se deslocam assincronamente em períodos coprimos, fluxo contínuo de matiz para paletas multicoloridas, brilho externo compacto sem cortes, tamanho estável na prévia sem saltos e ajuste de contraste em tema claro/escuro, mantendo «Varredura na borda inferior» como padrão.
+- **Inicialização direta híbrida em um passo no macOS (closes #87, closes #101, integra PR #105, obrigado a `@puyialeng233-spec`)**: Traz o motor compartilhado de inicialização com configuração ao vivo [launch-macos.mjs](../scripts/launch-macos.mjs) e controles exclusivos do macOS em Configurações (Criar app de inicialização / Mostrar no Finder / Remover app de inicialização e Copiar comando de inicialização) para gerenciar sob demanda um bundle leve `LSUIElement` em `~/Applications/Antigravity (Powertools).app` com sincronização automática do ícone `.icns` e limpeza via `lsregister -f/-u`.
+- **Unidade de tokens, exibição leve em CNY e formatação de duração em horas**:
+  - Adiciona **Unidade de tokens** (`K / M / B` internacional com virada para `B` a partir de um bilhão, ou chinês simplificado `万 / 亿` e chinês tradicional `萬 / 億`) na Visão geral, Solicitações, Janela de contexto, Estatísticas da sessão, Subagentes e Rodapé do turno;
+  - Adiciona **Moeda de exibição** (`USD $` / `CNY ¥`) sem dependências externas de rede em todas as visões de custo e Preços;
+  - Formata durações `>= 1 h` em horas / minutos / segundos (`21h 53m 18s`) nas Estatísticas da sessão e telemetria de subagentes, e em `h:mm:ss` nos relógios de Progresso de tarefas.
+- **Polimento visual e correções de interação**: Corrige a abertura indesejada do tooltip do primeiro subagente ao abrir o anel de contexto (exigindo agora foco por teclado `:focus-visible`) e limita os tooltips de subagentes ao nome do subagente; remove tooltips redundantes no orbe e cabeçalho de Progresso de tarefas; retira a linha sem uso «Janela de cache» das Estatísticas da sessão; substitui a ligadura quebrada `stop` nos botões «Parar prévia» por um ícone SVG inline nítido.
+- **Confiabilidade do backend e reforço de limites de segurança (absorve seletivamente PR #102, PR #103, PR #105, PR #106; obrigado a `@puyialeng233-spec`)**:
+  - Define explicitamente `NODE_USE_ENV_PROXY: "0"` em `sidecar.json` e nos workers de atualização para neutralizar variáveis de proxy herdadas do host;
+  - Reconhece `language_server_windows_*.exe` e `agy.exe` no reiniciador do Windows com validação fail-closed do `tasklist`, preserva `ANTIGRAVITY_USER_DATA_DIR` personalizado, aplica checagens fail-closed de e-mail em credenciais, atualiza o parsing JSON no Win32 para `.NET JavaScriptSerializer` e adiciona proteções rígidas de atribuição de cota multiconta e trava contra trocas concorrentes;
+  - Adiciona a fase `submitting`, um `requestId` monotônico e `lastUpdateActionAt` em `sidecar-ui.mjs` para eliminar condições de corrida no polling de atualizações;
+  - Fixa caminhos raiz com `realpathSync.native` durante todo o ciclo de atualização (defesa `TOCTOU`) e valida todos os caminhos de limpeza e desbloqueio com `assertOwnedPath` em [lifecycle.mjs](../lib/lifecycle.mjs) e [update-manager.mjs](../lib/update-manager.mjs).
+
+<details>
+<summary>Ver versões anteriores (v2.16.4 - v2.16.11)</summary>
+
+### v2.16.11
+- **Correção de travamento do sidecar com proxies SOCKS5 e maior confiabilidade no reinício do proxy (#93, #64)**: Remove `NODE_USE_ENV_PROXY` (que quebrava o `fetch` do Node com SOCKS5/SOCKS5H), migra [pricing.mjs](../lib/pricing.mjs) para `createProxyFetcher()`, amplia o timeout ACK de reinício no Windows para 6 s limpando `lastRelaunchAt` em falhas, dispara reinício automático quando a configuração externa de proxy muda, torna `configureLaunchers()` não bloqueante e preserva o cooldown de 24 h de bloqueio durante as sondagens da porta de depuração a cada 4 s.
+- **Correção de mistura de credenciais na troca entre contas e decodificação do prefixo do chaveiro do macOS (#97, #95)**: Adiciona extração de `refreshHash` com proteção contra colisão, encerra apenas os processos `language_server.exe` do usuário atual antes da restauração dinâmica pós-encerramento e limpeza de `credential-user-scope` (sem deixar o IDE fechado diante de processos elevados ou erros transitórios), adiciona verificação `fromLsAddress` com aviso de autorreparo `switchMismatch` e desembrulha uniformemente o prefixo `go-keyring-base64:` do macOS tanto em JS quanto em C# no Win32.
+- **Compatibilidade com pontos de junção NTFS em `.gemini` no Windows e correção do aviso de instalação travado no painel auxiliar (#96, #100)**: Permite links simbólicos ou junções na raiz `.gemini` em `assertOwnedPath` no [lifecycle.mjs](../lib/lifecycle.mjs) mantendo rejeição estrita em subcaminhos, adiciona cópia alternativa entre volumes para `EXDEV`, exibe detalhes de erro de `update.install` em Sobre e redefine o aviso do painel auxiliar quando o status volta de `installing` para `idle`.
+- **Correção de pesos de fonte personalizados desiguais e deriva de `font-variation-settings` no `body`**: Introduz uma escala monotônica `--agy-fw-*` em [native-ui.js](../lib/native-ui.js) sobrescrevendo as variáveis Tailwind `--font-weight-*` do host e redefinindo `font-variation-settings: normal` no `body`, direcionando os estilos do painel e do monitor lateral via `--agy-fw-*` (sem impacto quando o peso personalizado está desativado).
+- **Correção de falha por corrupção de memória no Node 24 no Windows ao analisar atalhos binários `.lnk`**: Substitui `utf16le.toLowerCase()` em [launcher.mjs](../lib/launcher.mjs) por um scanner de bytes sem alocações (`containsFoldedBytes`) compatível com ASCII e deslocamentos UTF-16LE pares e ímpares.
+- **Ampliação do limite de entradas em `custom-i18n.json` e integração de três PRs da comunidade (#94, PR #98, PR #86, PR #83; obrigado a `@mutezebra`, `@Nazumeki`, `@Hi-Jiajun`)**:
+  - Eleva o limite por entrada de `custom-i18n.json` de 400 para 2000 caracteres (#94).
+  - Suporta navegação `:line[:col]` no final de URLs `file://` em janelas locais e SSH remotas, lidando com caminhos contendo `#`, nomes POSIX literais `:dígito` e índices `:0` inválidos (PR #98).
+  - Adota o layout de Configurações ajustado a 12 px sem divisórias duplicadas e atualiza o feixe lateral e sua prévia para um feixe simétrico de 6 cores com desfoque aprimorado no modo claro e sincronização em tempo real do tom `quota` (PR #86).
+  - Absorve seletivamente 400 strings estáticas de interface com proteção de títulos `controlOnlyLabels`, correções para o mapeamento de chinês tradicional e tooltips temáticos sensíveis ao contexto na Visão geral (PR #83).
+
+### v2.16.10
+- **Correção do desvio do túnel proxy HTTPS ao verificar atualizações (PR #92, #90, obrigado a `@qimengdunjia`)**: Usa um `https.Agent` dedicado para o socket TLS em túnel em vez de `agent: false`, mantém `AbortSignal` durante a leitura do corpo e alinha o timeout RPC de atualização para 18 s.
+- **Correção do piscar do IME no Windows durante longas sequências de ferramentas (#89)**: Restringe `composerRingSig` aos campos visíveis dos botões enquanto painéis abertos leem o estado ao vivo.
+- **Exportação e importação de configurações pessoais (#88)**: Permite exportar e importar preferências em JSON omitindo credenciais de proxy, contas e segredos, com fallback seguro para fontes ausentes em outro sistema operacional.
+
+### v2.16.9
+- **Substituição do reiniciador PowerShell/`.lnk` no Windows por um worker estático de Node.js para eliminar falsos positivos de antivírus/EDR corporativos**: Usa os arquivos estáticos verificados `scripts/relaunch-worker.mjs` e `scripts/relaunch-antigravity.cmd` sem PowerShell, sem geração dinâmica de `.ps1`/`.lnk`, sem `WScript.Shell`, sem execução oculta nem autoexclusão, com pré-filtragem de `.lnk` em Node puro, verificação real de ACK e aviso limpo de reinício manual se bloqueado.
+- **Correção de picos irreais de velocidade (`peakTps`) em respostas em buffer**: Reclassifica caudas curtas extremas em buffer (`< 1500 ms`, `< 6 %` de duração, `>= 500` tokens) para velocidade de solicitação completa (inclusive no histórico) e calcula `robustPeakTps` sobre fluxos sustentados com filtro de outliers de Tukey preservando modelos Flash genuinamente rápidos.
+
+### v2.16.8
+- **Conversão automática para referência nativa ao soltar arquivos acima de 20 MB no editor (#46)**: Mantém o limite nativo de 20 MB para arquivos comuns e insere arquivos locais maiores que 20 MB como referências nativas sem ler seus bytes, preservando anexos normais em arrastes mistos e isolando a barra lateral e janelas SSH remotas.
+- **Proteção de contexto para traduções do menu da barra lateral (integra PR #82, obrigado a `@statertly-pixel`)**: Restringe `Project`, `Sort Conversations`, `Sort Projects`, `Auto Pin`, `Archived Only`, `Subtitles` e `Decorations` a contextos de menu para não alterar títulos de conversas ou projetos com o mesmo nome.
+
+### v2.16.7
+- **Localização nativa multilíngue (integra PR #80 em francês, obrigado a `@oxibys`)**: Adiciona francês, japonês, coreano, alemão, espanhol e russo por meio de pacotes modulares sob demanda (`lib/locales/` e RPC `i18n.pack`), junto com guias README traduzidos.
+- **Tradução completa do menu Opções de exibição na barra lateral (#79)**: Adiciona `Sort Conversations`, `Sort Projects`, `Auto Pin`, `Archived Only`, `Subtitles`, `Decorations` e `Project` em menus sem afetar nomes de projetos ou blocos de código.
+- **Correção definitiva da janela residual do Windows Terminal ao reiniciar no Windows 11 (#61, obrigado a `@poneisme`)**: Inicia `Antigravity.exe` por meio de um salto CUI sem janela (`-LaunchOnly`) com `Start-Process` para eliminar completamente a herança de ConPTY sem disparar falsos positivos de antivírus.
+
+### v2.16.6
+- **Correção de linhas de conversa não clicáveis na barra lateral com o feixe luminoso ativo**: Removeu a regra `position: relative` no elemento filho que colapsava o link `position: absolute; inset: 0` do Antigravity, restaurando cliques em toda a linha e botões ao passar o ponteiro.
+- **Ajuste de camadas e desvanecimento lateral do feixe luminoso**: Elevou a camada `pointer-events: none` acima da barra de ações ao passar o ponteiro (`z-index: 20`) para evitar cortes retangulares bruscos e adicionou máscaras de desvanecimento esquerda/direita (`.agy-sb-fade`).
+
+### v2.16.5
+- **Precisão em cota semanal e estatísticas de uso (#63)**:
+  - `lib/quota.mjs`: Evita que leituras zeradas ou regressivas sobrescrevam checkpoints válidos e preserva o progresso medido frente a regressões no histórico local.
+  - `lib/dashboard.mjs`: Avalia cada solicitação dentro dos limites semanais do seu próprio grupo de cota (Gemini / Claude / Argon) em vez de compartilhar um único marco inicial.
+  - `lib/analytics.mjs`: Salva um arquivo atômico de uso por perfil (retenção de 90 dias, até 20.000 solicitações) para que os totais semanais não caiam quando arquivos `.db` antigos são removidos.
+- **Limpeza de interface e traduções de Configurações**: Removeu tooltips redundantes nos anéis de contexto e velocidade (mantendo `aria-label`), simplificou o cartão e cabeçalho de Custo e adicionou 5 textos ausentes de Configurações do Antigravity 2.35.2.
+- **PRs da comunidade e melhorias**: Seletor local de fonte e peso (PR #78, obrigado a `@awei84`), feixe luminoso inferior e grupo Em execução na barra lateral (PR #76, obrigado a `@whitzard0421`), arrastar pastas para a barra lateral para criar projetos (PR #73, obrigado a `@niuanhua-ydy`) e telemetria no rodapé de cada turno (PR #65, obrigado a `@wwwsideexiecom-boop`).
+
+### v2.16.4
+- **Correção de herança de console ao reiniciar no Windows (#61)** e **gravações de credenciais OAuth grandes no macOS sem expor segredos em `argv` (#75)**.
+- **Menor sobrecarga em conversas longas (#62)** com cache de snapshots no sidecar (`{ unchanged: true, stateRev }`) e avanço local de temporizadores.
+- **Correção de cooldown e condições de corrida na partida a frio no macOS (#64)**, **atalhos e recuperação de rascunhos na edição no local (#70)**, **prevenção de piscar do esquema alternativo ao trocar de conversa (#74)** e **personalização de traduções (`custom-i18n.json`), comandos slash do 2.35 e detecção de idioma do SO (#68, #69)**.
+- **PRs da comunidade**: Recuperação na inicialização antecipada via SSH remoto (PR #67, `@qimengdunjia`), fusão de telemetria da CLI Antigravity e grupo de cota Argon (PR #71, `@zhangyu-ch`) e barra fixa de cabeçalho e filtros na página de gerenciamento (PR #72, `@niuanhua-ydy`).
+
+</details>
+
+Para ver o histórico completo de versões anteriores, consulte o [registro completo de alterações](../README_EN.md#changelog).
+
+---
+
+## Licença e links
+
+- **Licença**: [MIT License](../LICENSE) (calendário de intervalo de datas adaptado de HextaUI com `react-day-picker` e `date-fns`; consulte [lib/vendor/NOTICE.txt](../lib/vendor/NOTICE.txt))
+- **Problemas**: [GitHub Issues](https://github.com/WhiteBr1ck/agy-powertools/issues) (informe sistema operacional, versão do Antigravity e versão do plugin)
+- **Comunidade**: [LINUX DO](https://linux.do/)

@@ -11,12 +11,18 @@ const uiSrc = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf
 function createMiniDom() {
   const makeEl = (tagName = 'DIV', props = {}) => {
     const attrs = new Map();
+    const styles = new Map();
     const children = [];
     const el = {
       tagName: tagName.toUpperCase(),
       className: props.className || '',
       textContent: props.textContent || '',
       dataset: {},
+      style: {
+        setProperty(k, v) { styles.set(k, String(v)); },
+        removeProperty(k) { styles.delete(k); },
+        getPropertyValue(k) { return styles.get(k) || ''; }
+      },
       children,
       parentElement: null,
       isConnected: true,
@@ -314,7 +320,7 @@ test('sidebar monitor decorates running rows with flowing beam, hides only 4-dot
   assert.match(css, /@media \(prefers-reduced-motion: no-preference\)/);
   assert.match(css, /@keyframes agy-sb-sweep/);
   assert.match(css, /translate3d\(104%,0,0\)/);
-  assert.match(css, /animation:agy-sb-sweep 2\.8s linear infinite/);
+  assert.match(css, /animation:agy-sb-sweep calc\(2\.8s \/ var\(--agy-sb-beam-speed,1\)\) linear infinite/);
   assert.match(css, /\.agy-sb-fade\{/);
   assert.match(css, /mask-image:linear-gradient\(90deg,transparent 0%/);
   assert.match(css, /\.agy-sb-beam-border\{[^}]*background:transparent;/);
@@ -340,10 +346,10 @@ test('sidebar monitor decorates running rows with flowing beam, hides only 4-dot
   assert.match(css, /@keyframes agy-sb-p2\{/);
   assert.match(css, /@keyframes agy-sb-p3\{/);
   assert.match(css, /html\[data-agy-sb-style="pulse-inner"\][^{]*\.agy-sb-beam-border[^{]*\{[^}]*padding:1px;/);
-  assert.match(css, /animation:agy-sb-hue 10s linear infinite;/);
-  assert.match(css, /animation:agy-sb-p1 4\.1s ease-in-out infinite;/);
-  assert.match(css, /animation:agy-sb-p2 5\.7s ease-in-out -1\.9s infinite;/);
-  assert.match(css, /animation:agy-sb-p3 7\.3s ease-in-out -3\.8s infinite;/);
+  assert.match(css, /animation:agy-sb-hue calc\(10s \/ var\(--agy-sb-beam-speed,1\)\) linear infinite;/);
+  assert.match(css, /animation:agy-sb-p1 calc\(4\.1s \/ var\(--agy-sb-beam-speed,1\)\) ease-in-out infinite;/);
+  assert.match(css, /animation:agy-sb-p2 calc\(5\.7s \/ var\(--agy-sb-beam-speed,1\)\) ease-in-out calc\(-1\.9s \/ var\(--agy-sb-beam-speed,1\)\) infinite;/);
+  assert.match(css, /animation:agy-sb-p3 calc\(7\.3s \/ var\(--agy-sb-beam-speed,1\)\) ease-in-out calc\(-3\.8s \/ var\(--agy-sb-beam-speed,1\)\) infinite;/);
   assert.match(css, /\[data-agy-sb-palette="accent"\][^{]*\.agy-sb-slide[^{]*\{[^}]*animation:none;[^}]*filter:none;/);
   assert.match(css, /\[data-agy-sb-palette="quota"\][^{]*\.agy-sb-slide[^{]*\{[^}]*animation:none;[^}]*filter:none;/);
   assert.match(css, /\[data-agy-sb-state="waiting"\] \.agy-sb-slide[^{]*\{[^}]*animation:none;[^}]*filter:none;/);
@@ -402,17 +408,26 @@ test('sidebar monitor decorates running rows with flowing beam, hides only 4-dot
   opts = { ...opts, sidebarRunningBeamStyle: 'pulse-inner' };
   monitor.sync();
   assert.equal(documentElement.getAttribute('data-agy-sb-style'), 'pulse-inner');
-  opts = { ...opts, sidebarRunningBeamStyle: 'pulse-outside' };
+  opts = { ...opts, sidebarRunningBeamStyle: 'pulse-outside', sidebarRunningBeamSpeed: 160 };
   monitor.sync();
   assert.equal(documentElement.getAttribute('data-agy-sb-style'), 'pulse-outside');
+  assert.equal(documentElement.style.getPropertyValue('--agy-sb-beam-speed'), '1.6');
+  opts = { ...opts, sidebarRunningBeamSpeed: 10 };
+  monitor.sync();
+  assert.equal(documentElement.style.getPropertyValue('--agy-sb-beam-speed'), '0.25');
+  opts = { ...opts, sidebarRunningBeamSpeed: 300 };
+  monitor.sync();
+  assert.equal(documentElement.style.getPropertyValue('--agy-sb-beam-speed'), '2');
   opts = { ...opts, sidebarRunningBeam: false };
   monitor.sync();
   assert.equal(documentElement.getAttribute('data-agy-sb-palette'), null);
   assert.equal(documentElement.getAttribute('data-agy-sb-style'), null);
-  opts = { ...opts, sidebarRunningBeam: true, sidebarRunningBeamStyle: 'pulse-inner' };
+  assert.equal(documentElement.style.getPropertyValue('--agy-sb-beam-speed'), '');
+  opts = { ...opts, sidebarRunningBeam: true, sidebarRunningBeamStyle: 'pulse-inner', sidebarRunningBeamSpeed: 100 };
   monitor.sync();
   assert.equal(documentElement.getAttribute('data-agy-sb-palette'), 'aurora');
   assert.equal(documentElement.getAttribute('data-agy-sb-style'), 'pulse-inner');
+  assert.equal(documentElement.style.getPropertyValue('--agy-sb-beam-speed'), '1');
   assert.equal(rowRun.row.dataset.agySbRunning, 'true');
   assert.equal(rowRun.row.dataset.agySbState, 'running');
   assert.equal(rowRun.row.querySelectorAll('[data-agy-powertools-root="sidebar-beam"]').length, 1);
@@ -478,6 +493,7 @@ test('sidebar monitor decorates running rows with flowing beam, hides only 4-dot
   monitor.dispose();
   assert.equal(documentElement.getAttribute('data-agy-sb-palette'), null);
   assert.equal(documentElement.getAttribute('data-agy-sb-style'), null);
+  assert.equal(documentElement.style.getPropertyValue('--agy-sb-beam-speed'), '');
   assert.equal(documentElement.getAttribute('data-agy-sb-quota-tone'), null);
   assert.equal(documentElement.getAttribute('data-agy-sb-hide-spinner'), null);
   assert.equal(documentElement.getAttribute('data-agy-sb-paused'), null);
@@ -635,7 +651,7 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
     return expand(panels.Settings());
   };
 
-  const onTree = renderWith({ enabled: true, language: 'zh-CN', composerWorkingBeam: true, composerWorkingBeamPalette: 'quota', sidebarRunningBeam: true, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'pulse-outside', sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarProjectLimit: 0 });
+  const onTree = renderWith({ enabled: true, language: 'zh-CN', composerWorkingBeam: true, composerWorkingBeamPalette: 'quota', composerWorkingBeamSpeed: 125, sidebarRunningBeam: true, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'pulse-outside', sidebarRunningBeamSpeed: 150, sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarProjectLimit: 0 });
   const panelStyleEl = document.head.children.find(el => el.dataset?.agyPanelStyle !== undefined);
   assert.ok(panelStyleEl);
   assert.match(panelStyleEl.textContent, /\.pt-bubble-panel\{padding:12px 12px 14px;/);
@@ -656,13 +672,24 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   assert.match(panelStyleEl.textContent, /\.pt-beam-sample\[data-style="pulse-outside"\] \.pt-beam-sample-plume \.pt-beam-p1::before[^{]*\{inset:-1px;filter:blur\(4px\) saturate\(1\.32\) brightness\(\.94\);opacity:\.86\}/);
   assert.match(panelStyleEl.textContent, /\.pt-beam-sample\[data-style="pulse-outside"\] \.pt-beam-sample-plume \.pt-beam-p1::after[^{]*\{inset:-2px;filter:blur\(7px\) saturate\(1\.32\) brightness\(\.94\);opacity:\.56\}/);
   assert.match(panelStyleEl.textContent, /@keyframes pt-beam-hue\{0%\{filter:hue-rotate\(0deg\)\}100%\{filter:hue-rotate\(360deg\)\}\}/);
-  assert.match(panelStyleEl.textContent, /animation:pt-beam-p1 4\.1s ease-in-out infinite/);
-  assert.match(panelStyleEl.textContent, /animation:pt-beam-p2 5\.7s ease-in-out -1\.9s infinite/);
-  assert.match(panelStyleEl.textContent, /animation:pt-beam-p3 7\.3s ease-in-out -3\.8s infinite/);
+  assert.match(panelStyleEl.textContent, /animation:pt-beam-stage-sweep calc\(2\.8s \/ var\(--agy-sb-beam-speed,1\)\) linear infinite/);
+  assert.match(panelStyleEl.textContent, /animation:pt-beam-hue calc\(10s \/ var\(--agy-sb-beam-speed,1\)\) linear infinite/);
+  assert.match(panelStyleEl.textContent, /animation:pt-beam-p1 calc\(4\.1s \/ var\(--agy-sb-beam-speed,1\)\) ease-in-out infinite/);
+  assert.match(panelStyleEl.textContent, /animation:pt-beam-p2 calc\(5\.7s \/ var\(--agy-sb-beam-speed,1\)\) ease-in-out calc\(-1\.9s \/ var\(--agy-sb-beam-speed,1\)\) infinite/);
+  assert.match(panelStyleEl.textContent, /animation:pt-beam-p3 calc\(7\.3s \/ var\(--agy-sb-beam-speed,1\)\) ease-in-out calc\(-3\.8s \/ var\(--agy-sb-beam-speed,1\)\) infinite/);
   assert.match(panelStyleEl.textContent, /\[data-palette="quota"\] \.pt-beam-sample-slide\{animation:none;filter:none\}/);
   const onNodes = collectNodes(onTree);
   assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarRunningBeam'));
   assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-sidebarRunningBeamStyle'));
+  // Issue #127 Part A: continuous speed sliders for composer & sidebar beams + live stage speed var
+  assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-composerWorkingBeamSpeed'));
+  const composerSpeedSlider = onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-speed-slider');
+  assert.equal(composerSpeedSlider?.props?.value, 125);
+  assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-speed-value')), '1.25x');
+  assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-sidebarRunningBeamSpeed'));
+  const sbSpeedSlider = onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-speed-slider');
+  assert.equal(sbSpeedSlider?.props?.value, 150);
+  assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-speed-value')), '1.5x');
   const sbPalettePanel = onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-sidebarRunningBeamPalette');
   assert.ok(sbPalettePanel);
   const sbPaletteChildren = collectNodes(sbPalettePanel);
@@ -673,6 +700,7 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   assert.equal(sbStage?.props?.['data-palette'], 'quota');
   assert.equal(sbStage?.props?.['data-style'], 'pulse-outside');
   assert.equal(sbStage?.props?.style?.['--pt-bs-1'], '#EF4444');
+  assert.equal(sbStage?.props?.style?.['--agy-sb-beam-speed'], '1.5');
   // Beam style Select dropdown reflects active selection, localized labels, and calls env.change({ sidebarRunningBeamStyle })
   assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select'));
   assert.equal(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-sweep')?.props?.selected, false);
@@ -687,10 +715,14 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-preview-toggle'));
   assert.equal(onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-sync')?.props?.['aria-pressed'], true);
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-neon').props.onClick();
+  composerSpeedSlider.props.onChange({ target: { value: '175' } });
+  sbSpeedSlider.props.onChange({ target: { value: '75' } });
   assert.deepEqual(JSON.parse(JSON.stringify(changes)), [
     { sidebarRunningBeamStyle: 'pulse-inner' },
     { sidebarRunningBeamStyle: 'sweep' },
-    { sidebarRunningBeamPalette: 'neon' }
+    { sidebarRunningBeamPalette: 'neon' },
+    { composerWorkingBeamSpeed: 175 },
+    { sidebarRunningBeamSpeed: 75 }
   ]);
   const prevBtn = onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-preview-toggle');
   assert.ok(prevBtn);

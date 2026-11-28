@@ -13,7 +13,7 @@
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <strong>한국어</strong> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a></p>
+  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <strong>한국어</strong> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a></p>
   <p>
     <a href="#스크린샷">스크린샷</a> |
     <a href="#주요-기능">주요 기능</a> |
@@ -226,6 +226,17 @@ sh ./install.sh
 ---
 
 ## 변경 이력
+
+### v2.17.1
+- **입력창 할당량 표시기에 5시간 한도와 주간 한도를 동시에 보여주는 동심 이중 링 지원 (closes #136, PR #137 아이디어 반영, `@CryingCamel` 감사)**: **설정 -> 통계 및 채팅 -> 할당량 기간**에 `5시간 + 주간` 옵션을 추가해 두 한도를 단일 통합 버튼과 `17x17` Apple 스타일 동심 이중 링 SVG로 통합했습니다 (바깥 링 = 5시간 한도, 안쪽 링 = 주간 한도. 각 링과 `94% / 77%` 수치가 독립적인 시맨틱 색상으로 표시되며 클릭 시 단일 **계정 할당량** 팝오버를 엽니다. 단일 풀 모델에서는 자동으로 단일 링으로 전환되며 **차분한 회색**, **아이콘만 표시** 및 좁은 창 반응형 모드를 모두 지원합니다).
+- **서브에이전트 통계 활성화 시 중첩 서브에이전트 펼치기 버튼이 사라지는 문제 수정 및 호버 전체 제목 툴팁 추가 (closes #132, PR #134 참고, `@PIGzyj233` 감사)**: 개요 패널 서브에이전트 행의 `32px` 단일 줄 콤팩트 레이아웃을 유지하면서 중첩 부모 행에 React 안전 인라인 펼치기 프록시 버튼(`expand_more` 폴백 및 실시간 하위 개수 감지 포함)을 마운트하고, 모든 서브에이전트 제목에 Powertools 테마 연동 호버 툴팁을 연결해 마우스를 올리면 왼쪽으로 잘리지 않은 전체 제목을 표시합니다.
+- **작업 중 입력창 테두리 빔 및 사이드바 실행 중 테두리 빔에 연속 속도 조절 슬라이더 추가 (closes #127)**: **모션 및 사이드바**에서 두 빔 각각에 `0.25x - 2.0x` 연속 속도 슬라이더를 추가했습니다 (기본값 `1.0x`, 단계 `0.05x`, 설정 내보내기 및 가져오기 호환, WebGL 위상 초기화 없이 실시간 부드러운 속도 조절 및 설정 미리보기 동기화 지원).
+- **12시간 캐시보다 새로운 릴리스가 출시될 때 앱 내 업데이터가 무한 재시도 교착 상태에 빠지는 문제 수정 (closes #124)**: 백엔드의 `update.install`이 구조화된 `VERSION_CHANGED` 메타데이터를 반환하면서 `update-check.json`을 즉시 갱신하도록 수정해 **정보** 페이지, 우측 하단 알림 배너 및 보조 창이 자동으로 최신 버전에 동기화되며 설치 실패 시 **다시 확인** 버튼을 제공합니다.
+- **macOS 원스텝 직접 실행 무응답 및 콜드 스타트 자동 재시작 시 로그인 해제 문제 수정 (closes #126, closes #128, PR #129 통합, `@statertly-pixel` 감사)**:
+  - `RECORDED_NODE` / `nodePath`에서 Electron Helper 바이너리(`Antigravity Helper`)를 제외하고 업그레이드 시 이전에 생성된 손상 `.app` 실행기 래퍼를 자동 복구합니다 (#126 / PR #129).
+  - macOS 콜드 스타트 자동 재시작 전에 안정화 유예 기간(`missingPortPolls >= 2`)을 추가하고, 메인 프로세스를 먼저 정상 종료한 뒤 `.app/Contents/` 전체 프로세스 트리(`Contents/Frameworks/` Helper 및 `language_server` 포함)가 완전히 종료될 때까지 대기한 후 단일 인스턴스로 재실행하며 `/usr/bin/open`에서 `-n`을 제거하고 `cleanGuiEnv`의 잔여 환경 변수를 정리합니다.
+- **디스크 영속 증분 DB 이벤트 캐시 및 대용량 대시보드/할당량 RPC 성능 대폭 최적화 (PR #122 통합 및 보강, `@lnb-git` 감사)**: `.db/-wal` 지문으로 색인된 증분 이벤트 항목을 `plugin_data/agy-powertools/db-events-cache.json`에 영속 저장해 `dashboard`와 `quota.observe`에서 불필요한 전체 SQLite 강제 재스캔을 방지하고, 캐시 파일명 정규식 검증, 역직렬화 이벤트 스키마 검증 및 정규화, 명시적 `force: true` 시 즉시 디스크 기록으로 안정성을 강화했습니다.
+- **브라질 포르투갈어(`pt-BR`) 현지화 추가로 11개 인터페이스 언어 지원 (PR #123 통합 및 완성, `@weesrnp` 감사)**: `v2.17.1` 기준 전체 724개 `uiEntries`에 대한 `pt-BR` 100% 키 일치를 달성하고 [lib/translator.mjs](../lib/translator.mjs)에 포르투갈어 번역 및 건너뛰기 감지를 연동했으며, `ptBR` 포함 [lib/calendar-vendor.js](../lib/calendar-vendor.js) 재빌드, [docs/README_PT_BR.md](README_PT_BR.md) 추가 및 전체 11개 README 상단 언어 전환 바의 `Português (BR)` 추가를 완료했습니다.
 
 ### v2.17.0
 - **설정 페이지 6번째 분류「고급」추가 (모든 실험적 AI 기능 기본 비활성화, 온디맨드 지연 로딩으로 0바이트 부담)**:
