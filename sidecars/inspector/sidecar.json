@@ -21,6 +21,11 @@
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
         "title": "Powertools"
+      },
+      {
+        "path": "/office-preview",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Office Preview"
       }
     ]
   }

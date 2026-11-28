@@ -10,6 +10,7 @@ import { createExchangeRateStore } from '../../lib/pricing.mjs';
 import { configureLaunchers, createColdStartRelaunchCoordinator, isRemoteSshEnvironment, manualLaunchCommand, maybePromptPostUpdateRelaunch, recordDebugPortReady, recordProxyReady, resetProxyAutoRelaunchCircuit, scheduleRelaunchWithDebugPort, verifyRelaunchStarted } from '../../lib/launcher.mjs';
 import { checkProxyPortOpen, inspectProxyRuntime } from '../../lib/proxy.mjs';
 import { startSidecarWebUi } from '../../lib/sidecar-ui.mjs';
+import { createOfficePdfConverter } from '../../lib/office-preview.mjs';
 import { checkForUpdates } from '../../lib/updates.mjs';
 import { startUpdate, updateStatus } from '../../lib/update-manager.mjs';
 
@@ -28,6 +29,7 @@ const isDirectRun = (() => {
 if (isDirectRun) {
   const paths = installationPaths();
   const settings = createSettingsStore();
+  const officePdfConverter = createOfficePdfConverter({ cacheDir: join(paths.data, 'office-preview-cache') });
   const fxStore = createExchangeRateStore(paths.data, { home: paths.home, env: process.env });
   if (settings.get().currency === 'CNY') void fxStore.refresh().catch(() => {});
   const remoteSsh = isRemoteSshEnvironment();
@@ -92,6 +94,7 @@ if (isDirectRun) {
     dataDir: paths.data,
     fxStore,
     home: paths.home,
+    officePdfConverter,
     onDebugPortReady() {
       const wasConnected = everConnectedDebugPort;
       everConnectedDebugPort = true;
@@ -175,7 +178,8 @@ if (isDirectRun) {
     },
     onCheckUpdate: () => checkForUpdates({ currentVersion: version }),
     onInstallUpdate: ({ version: expectedVersion } = {}) => startUpdate({ currentVersion: version, expectedVersion }),
-    onUpdateStatus: () => updateStatus(undefined, version)
+    onUpdateStatus: () => updateStatus(undefined, version),
+    officePdfConverter
   }).catch(() => async () => {});
   const close = await serveRuntime({ directory: join(paths.data, 'runtime'), version, stop, health: stop.health });
   for (const event of ['SIGINT', 'SIGTERM']) process.on(event, async () => { await stop(); await closeWebUi(); await close(); process.exit(0); });

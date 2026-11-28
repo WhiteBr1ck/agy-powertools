@@ -102,6 +102,12 @@ test('settings persist, merge safely, and reject unknown options without changin
     store.set({ overviewQuota: false, composerQuota: false, composerQuotaWindow: 'auto', composerIndicatorTone: 'semantic', composerIndicatorCompact: false, composerQuotaHalo: false, composerQuotaHaloWindow: 'auto', composerQuotaHaloTone: 'semantic', composerWorkingBeam: false, composerWorkingBeamPalette: 'gemini', composerWorkingBeamSpeed: 100 });
     assert.equal(store.get().messageEdit, true);
     assert.equal(store.get().fileContextMenu, true);
+    assert.equal(store.get().officePreview, true);
+    assert.equal(store.get().officeLibreOfficePdf, true);
+    store.set({ officePreview: false, officeLibreOfficePdf: false });
+    assert.equal(store.get().officePreview, false);
+    assert.equal(store.get().officeLibreOfficePdf, false);
+    store.set({ officePreview: true, officeLibreOfficePdf: true });
     assert.equal(store.get().macAutoRelaunch, true);
     store.set({ macAutoRelaunch: false });
     assert.equal(store.get().macAutoRelaunch, false);
