@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '1.0.8'
+  const VERSION = '1.1.0'
   const ROOT = 'data-agy-supplier'
   if (globalThis.__agySupplier?.version === VERSION) { globalThis.__agySupplier.ping?.(); return 'already-installed' }
   globalThis.__agySupplier?.dispose?.()
@@ -88,8 +88,7 @@
       .join('\n')
       .trim()
   }
-  function collectNativeDialog() {
-    const steps = nativeAgentState()?.trajectorySlice?.stepsInSlice
+  function dialogFromSteps(steps) {
     if (!Array.isArray(steps) || !steps.length) return []
     const messages = []
     let pendingUser = ''
@@ -115,6 +114,23 @@
     flush()
     return messages
   }
+  function collectNativeDialog() {
+    return dialogFromSteps(nativeAgentState()?.trajectorySlice?.stepsInSlice)
+  }
+  async function collectNativeDialogFull() {
+    const local = collectNativeDialog()
+    if (conversationId() === '/') return local
+    const service = nativeService()
+    if (typeof service?.getCascadeTrajectory !== 'function') return local
+    try {
+      const response = await service.getCascadeTrajectory({ cascadeId: conversationId() })
+      const steps = response?.trajectory?.steps
+      const full = dialogFromSteps(steps)
+      return full.length >= local.length ? full : local
+    } catch {
+      return local
+    }
+  }
   function collectDomDialog() {
     const nodes = [...document.querySelectorAll('[data-testid="user-input-step"],[data-testid="agent-response"]')]
       .filter(node => !node.parentElement?.closest('[data-testid="agent-response"]'))
@@ -132,11 +148,12 @@
     }
     return messages
   }
-  function nativeDialogMessages() {
-    return collectNativeDialog().length ? collectNativeDialog() : collectDomDialog()
+  async function nativeDialogMessages() {
+    const native = await collectNativeDialogFull()
+    return native.length ? native : collectDomDialog()
   }
 
-  async function createLandingConversation() {
+  async function createLandingConversation(prompt = '') {
     const service = nativeService()
     const router = nativeRouter()
     if (!service?.startCascade || !router?.navigate) throw new Error('当前页面无法自动创建会话')
@@ -146,6 +163,10 @@
     for (let i = 0; i < 60; i++) {
       if (hasConversationView()) {
         await new Promise(resolve => setTimeout(resolve, 250))
+        const title = String(prompt || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+        if (title && typeof service.updateConversationAnnotations === 'function') {
+          try { await service.updateConversationAnnotations([id], { title }, true) } catch {}
+        }
         return id
       }
       await new Promise(resolve => setTimeout(resolve, 100))
@@ -233,8 +254,23 @@
       .agy-supplier-assistant{max-width:min(100%,900px);display:flex;flex-direction:column;gap:7px}
       .agy-supplier-meta{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--muted-foreground,#888);line-height:18px;flex-wrap:wrap}
       .agy-supplier-meta b{color:#22c55e;font-size:12px}
-      .agy-supplier-body{padding:2px 2px 0;font-size:14px;line-height:1.68;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
-      .agy-supplier-body[data-error]{color:var(--error,#dc2626)}
+      .agy-supplier-body{padding:2px 2px 0;font-size:14px;line-height:1.68;overflow-wrap:anywhere;user-select:text}
+      .agy-supplier-body[data-error]{color:var(--error,#dc2626);white-space:pre-wrap}
+      .agy-supplier-body p{margin:0 0 .55em}
+      .agy-supplier-body p:last-child{margin-bottom:0}
+      .agy-supplier-body h1,.agy-supplier-body h2,.agy-supplier-body h3,.agy-supplier-body h4{margin:.8em 0 .35em;font-weight:600;line-height:1.35}
+      .agy-supplier-body h1{font-size:1.25em}.agy-supplier-body h2{font-size:1.15em}.agy-supplier-body h3,.agy-supplier-body h4{font-size:1.05em}
+      .agy-supplier-body ul,.agy-supplier-body ol{margin:.35em 0 .65em;padding-left:1.35em}
+      .agy-supplier-body li{margin:.18em 0}
+      .agy-supplier-body blockquote{margin:.45em 0;padding:.2em .7em;border-left:2px solid var(--border,rgba(128,128,128,.35));color:var(--muted-foreground,#999)}
+      .agy-supplier-body code{font-family:ui-monospace,Consolas,"SFMono-Regular",monospace;font-size:.9em;padding:.1em .3em;border-radius:3px;background:var(--secondary,rgba(128,128,128,.16))}
+      .agy-supplier-body pre{margin:.5em 0;padding:9px 11px;border-radius:7px;background:var(--secondary,rgba(128,128,128,.12));overflow:auto;white-space:pre}
+      .agy-supplier-body pre code{padding:0;background:none;font-size:12px;line-height:18px}
+      .agy-supplier-body a{color:var(--primary,#6ea8fe);text-decoration:underline}
+      .agy-supplier-actions{display:flex;gap:6px;align-items:center;min-height:18px}
+      .agy-supplier-action{appearance:none;border:0;background:transparent;color:var(--muted-foreground,#888);cursor:pointer;font-size:11px;line-height:18px;border-radius:4px;padding:0 4px}
+      .agy-supplier-action:hover{color:var(--foreground,inherit);background:var(--secondary,rgba(128,128,128,.12))}
+      .agy-supplier-action[disabled]{opacity:.55;cursor:default}
       .agy-supplier-thinking{margin:0 0 4px;border:1px solid var(--border,rgba(128,128,128,.22));border-radius:8px;background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.1)) 55%,transparent);overflow:hidden}
       .agy-supplier-thinking summary{cursor:pointer;list-style:none;padding:6px 9px;font-size:11px;line-height:16px;color:var(--muted-foreground,#888);display:flex;align-items:center;gap:6px;user-select:none}
       .agy-supplier-thinking summary::-webkit-details-marker{display:none}
@@ -422,12 +458,18 @@
       const effort = document.createElement('span')
       effort.textContent = `· 推理：${effortLabel(turn.effort)}`
       meta.appendChild(effort)
-      if (!turn.pending && !turn.trace) {
+      if (!turn.pending && !turn.trace && !turn.error && !turn.stopped) {
         const missing = document.createElement('span')
         missing.className = 'agy-supplier-effort-note'
         missing.textContent = '· 未返回可见思考流'
         meta.appendChild(missing)
       }
+    }
+    if (turn.stopped) {
+      const stopped = document.createElement('span')
+      stopped.className = 'agy-supplier-effort-note'
+      stopped.textContent = '· 已停止'
+      meta.appendChild(stopped)
     }
     let details = null
     if (turn.trace && String(turn.trace).trim()) {
@@ -442,14 +484,37 @@
     }
     const body = document.createElement('div')
     body.className = 'agy-supplier-body'
-    body.textContent = turn.answer || (turn.pending ? '正在连接供应商…' : '')
-    if (turn.error) body.setAttribute('data-error', '')
-    if (turn.pending) {
+    if (turn.error) {
+      body.setAttribute('data-error', '')
+      body.textContent = turn.error
+    } else if (turn.answer) {
+      body.innerHTML = renderMarkdown(turn.answer)
+    } else {
+      body.textContent = turn.pending ? '正在连接供应商…' : (turn.stopped ? '已停止生成' : '')
+    }
+    if (turn.pending && !turn.error) {
       const caret = document.createElement('span')
       caret.className = 'agy-supplier-caret'
       body.appendChild(caret)
     }
-    assistant.append(meta, ...(details ? [details] : []), body)
+    const actions = document.createElement('div')
+    actions.className = 'agy-supplier-actions'
+    if (turn.pending) {
+      const stop = document.createElement('button')
+      stop.type = 'button'
+      stop.className = 'agy-supplier-action'
+      stop.setAttribute('data-agy-supplier-stop', turn.id)
+      stop.textContent = '停止'
+      actions.appendChild(stop)
+    } else if (turn.answer) {
+      const copy = document.createElement('button')
+      copy.type = 'button'
+      copy.className = 'agy-supplier-action'
+      copy.setAttribute('data-agy-supplier-copy', turn.id)
+      copy.textContent = '复制'
+      actions.appendChild(copy)
+    }
+    assistant.append(meta, ...(details ? [details] : []), body, actions)
     section.append(user, assistant)
     if (live) {
       const thread = findThread()
@@ -475,6 +540,97 @@
     return view.querySelector('.h-full.overflow-y-auto > div') || view.children[1] || view
   }
 
+  function escapeHtml(text) {
+    return String(text || '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;')
+  }
+  function inlineMarkdown(text) {
+    return escapeHtml(text)
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+  }
+  function renderMarkdown(source) {
+    const lines = String(source || '').split('\n')
+    const html = []
+    let paragraph = []
+    let list = ''
+    let inCode = false
+    let codeLang = ''
+    let code = []
+    const flushParagraph = () => {
+      if (!paragraph.length) return
+      html.push(`<p>${paragraph.map(inlineMarkdown).join('<br>')}</p>`)
+      paragraph = []
+    }
+    const closeList = () => {
+      if (!list) return
+      html.push(`</${list}>`)
+      list = ''
+    }
+    const flushCode = () => {
+      if (!inCode && !code.length) return
+      html.push(`<pre${codeLang ? ` data-lang="${escapeHtml(codeLang)}"` : ''}><code>${escapeHtml(code.join('\n'))}</code></pre>`)
+      code = []
+      codeLang = ''
+    }
+    for (const line of lines) {
+      const fence = line.match(/^```(.*)$/)
+      if (fence) {
+        flushParagraph()
+        closeList()
+        if (inCode) {
+          inCode = false
+          flushCode()
+        } else {
+          inCode = true
+          codeLang = fence[1].trim()
+        }
+        continue
+      }
+      if (inCode) { code.push(line); continue }
+      if (!line.trim()) { flushParagraph(); closeList(); continue }
+      const heading = line.match(/^(#{1,4})\s+(.+)$/)
+      if (heading) {
+        flushParagraph()
+        closeList()
+        html.push(`<h${heading[1].length}>${inlineMarkdown(heading[2])}</h${heading[1].length}>`)
+        continue
+      }
+      const quote = line.match(/^>\s?(.*)$/)
+      if (quote) {
+        flushParagraph()
+        closeList()
+        html.push(`<blockquote>${inlineMarkdown(quote[1])}</blockquote>`)
+        continue
+      }
+      const bullet = line.match(/^\s*[-*+]\s+(.+)$/)
+      if (bullet) {
+        flushParagraph()
+        if (list !== 'ul') { closeList(); html.push('<ul>'); list = 'ul' }
+        html.push(`<li>${inlineMarkdown(bullet[1])}</li>`)
+        continue
+      }
+      const ordered = line.match(/^\s*\d+\.\s+(.+)$/)
+      if (ordered) {
+        flushParagraph()
+        if (list !== 'ol') { closeList(); html.push('<ol>'); list = 'ol' }
+        html.push(`<li>${inlineMarkdown(ordered[1])}</li>`)
+        continue
+      }
+      closeList()
+      paragraph.push(line)
+    }
+    if (inCode) flushCode()
+    flushParagraph()
+    closeList()
+    return html.join('')
+  }
   function scrollConversationToBottom() {
     const view = document.querySelector('[data-testid="conversation-view"]')
     const thread = findThread()
@@ -527,7 +683,7 @@
     }
   }
 
-  function collectContext(prompt) {
+  async function collectContext(prompt) {
     const supplierHistory = readHistory()
       .filter(t => !t.pending && !t.error)
       .slice(-20)
@@ -536,7 +692,7 @@
         { role: 'assistant', content: t.answer || '' },
       ])
       .filter(message => message.content)
-    const messages = [...nativeDialogMessages(), ...supplierHistory, { role: 'user', content: prompt }]
+    const messages = [...await nativeDialogMessages(), ...supplierHistory, { role: 'user', content: prompt }]
     const budget = 120000
     let total = 0
     const trimmed = []
@@ -585,7 +741,7 @@
     if (landing) {
       showLandingStatus('正在创建新的供应商会话…')
       try {
-        await createLandingConversation()
+        await createLandingConversation(prompt)
         showLandingStatus('已进入新会话，正在请求供应商…')
       } catch (error) {
         state.creating = false
@@ -633,7 +789,7 @@
       conversationId: conversationId(),
       ref: selected.ref,
       reasoning: state.reasoning,
-      messages: collectContext(prompt),
+      messages: await collectContext(prompt),
       system: 'You are a helpful assistant answering inside the Antigravity chat box through a custom supplier model. Be concise, accurate, and format code in Markdown fenced blocks.',
     }
     try {
@@ -665,9 +821,10 @@
       writeHistory(history)
       const body = document.querySelector(`[data-agy-supplier-turn="${CSS.escape(requestId)}"] .agy-supplier-body`)
       if (body) {
-        const caret = body.querySelector('.agy-supplier-caret')
-        body.textContent = turn.answer
-        if (caret) body.appendChild(caret)
+        body.innerHTML = renderMarkdown(turn.answer)
+        const caret = document.createElement('span')
+        caret.className = 'agy-supplier-caret'
+        body.appendChild(caret)
       }
       return true
     },
@@ -697,12 +854,17 @@
     },
     complete(requestId, text) {
       state.pending.delete(requestId)
-      updateTurn(requestId, { answer: text || '', pending: false, error: null })
+      updateTurn(requestId, { answer: text || '', pending: false, error: null, stopped: false })
+      return true
+    },
+    stopped(requestId) {
+      state.pending.delete(requestId)
+      updateTurn(requestId, { pending: false, error: null, stopped: true })
       return true
     },
     error(requestId, message) {
       state.pending.delete(requestId)
-      updateTurn(requestId, { pending: false, error: String(message || '供应商调用失败') })
+      updateTurn(requestId, { pending: false, error: String(message || '供应商调用失败'), stopped: false })
       return true
     },
     state() {
@@ -729,6 +891,32 @@
   }
 
   function onClick(event) {
+    const stop = event.target.closest?.('[data-agy-supplier-stop]')
+    if (stop) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      const id = stop.getAttribute('data-agy-supplier-stop')
+      stop.disabled = true
+      stop.textContent = '正在停止…'
+      try { globalThis.__agySupplierBridge?.(JSON.stringify({ type: 'abort', requestId: id })) } catch {}
+      return
+    }
+    const copy = event.target.closest?.('[data-agy-supplier-copy]')
+    if (copy) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      const id = copy.getAttribute('data-agy-supplier-copy')
+      const turn = readHistory().find(item => item.id === id)
+      if (turn?.answer) {
+        try {
+          void navigator.clipboard.writeText(turn.answer).then(() => {
+            copy.textContent = '已复制'
+            setTimeout(() => { copy.textContent = '复制' }, 1500)
+          })
+        } catch {}
+      }
+      return
+    }
     const effort = event.target.closest?.('[data-agy-supplier-effort]')
     if (effort) {
       event.preventDefault()
@@ -788,6 +976,7 @@
   globalThis.__agySupplierHost = {
     delta: (id, text) => hostApi.delta(id, text),
     reasoning: (id, text) => hostApi.reasoning(id, text),
+    stopped: id => hostApi.stopped(id),
     complete: (id, text) => hostApi.complete(id, text),
     error: (id, message) => hostApi.error(id, message),
   }

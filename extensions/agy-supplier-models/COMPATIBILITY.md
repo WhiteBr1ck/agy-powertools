@@ -1,6 +1,6 @@
 # Compatibility
 
-Tested target for version 1.0.8. This file records observed behavior, not a guarantee for future Antigravity releases.
+Tested target for version 1.1.0. This file records observed behavior, not a guarantee for future Antigravity releases.
 
 ## Test matrix
 
@@ -14,9 +14,14 @@ Tested target for version 1.0.8. This file records observed behavior, not a guar
 | Native model selector injection | 2 providers / 10 models | pass |
 | Reasoning strength control | Default / low / medium / high / xhigh per model, persisted across conversations | pass |
 | Reasoning parameter mapping | OpenAI, OpenAI Responses, Anthropic thinking budget, Gemini thinkingConfig | pass (unit) |
-| Reasoning stream visibility | Live WorkBuddy response rendered a 321-character collapsible thinking block | pass |
-| Existing conversation context | Mid-conversation switch read native user turns and final replies, then summarized both prior requests correctly | pass |
+| Reasoning stream visibility | Live WorkBuddy response rendered a 290-character collapsible thinking block | pass |
+| Existing conversation context | Mid-conversation switch read the full native trajectory, then summarized both prior requests correctly | pass |
 | Existing conversation send | WorkBuddy OpenAI-compatible live request | pass |
+| Markdown rendering | Live response produced heading, Python code block and unordered list in native column | pass |
+| Stop generation | Live long-form request stopped before completion and rendered “已停止生成” | pass |
+| Copy action | Completed replies expose the copy action; Markdown test turn rendered it | pass |
+| New conversation title | Landing-page send created a titled conversation from the first prompt | pass |
+| Native model fallback | Native Gemini request created a normal native conversation with zero supplier turns | pass |
 | New-chat landing send | auto-created real conversation + live supplier reply | pass |
 | Empty conversation layout | native 768 px message column, right-aligned user bubble | pass |
 | Native model mode | selecting a native model exits supplier mode; native sends unchanged | pass |

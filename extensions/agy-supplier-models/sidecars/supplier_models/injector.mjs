@@ -107,7 +107,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
     await entry.cdp.send('Runtime.enable', {}).catch(() => {})
     await entry.cdp.send('Runtime.addBinding', { name: '__agySupplierBridge' }).catch(() => {})
     const marker = await evaluate(entry, 'globalThis.__agySupplier?.version ?? null').catch(() => null)
-    if (marker !== '1.0.8') {
+    if (marker !== '1.1.0') {
       await evaluate(entry, RUNTIME)
     }
     await pushCatalog(entry, true)
@@ -116,9 +116,15 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
   }
 
   async function handleRequest(entry, payload) {
-    if (!payload || payload.type !== 'complete') return
+    if (!payload) return
     const id = String(payload.requestId || '').slice(0, 80)
     if (!id) return
+    if (payload.type === 'abort') {
+      const controller = entry.aborts.get(id)
+      if (controller) controller.abort(new Error('用户停止生成'))
+      return
+    }
+    if (payload.type !== 'complete') return
     const ref = String(payload.ref || '')
     const messages = Array.isArray(payload.messages) ? payload.messages.slice(-MAX_MESSAGES).map(m => ({
       role: m?.role === 'assistant' ? 'assistant' : 'user',
@@ -152,11 +158,17 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
         },
       })
       await evaluate(entry, `globalThis.__agySupplierHost?.complete(${JSON.stringify(id)}, ${JSON.stringify(answer)}) ? 1 : 0`)
-      lastRequest = { id, ref, startedAt: lastRequest.startedAt, ms: Date.now() - lastRequest.startedAt, status: 'ok', chars: answer.length }
+      lastRequest = { id, ref, reasoning: lastRequest.reasoning, reasoningChars: lastRequest.reasoningChars || 0, startedAt: lastRequest.startedAt, ms: Date.now() - lastRequest.startedAt, status: 'ok', chars: answer.length }
     } catch (error) {
-      const message = redact(error?.name === 'AbortError' ? (error.message || '请求已取消或超时') : (error?.message || error))
-      await evaluate(entry, `globalThis.__agySupplierHost?.error(${JSON.stringify(id)}, ${JSON.stringify(message)}) ? 1 : 0`).catch(() => {})
-      lastRequest = { id, ref, startedAt: lastRequest.startedAt, ms: Date.now() - lastRequest.startedAt, status: 'error', error: message }
+      const userStopped = controller.signal.aborted && controller.signal.reason?.message === '用户停止生成'
+      if (userStopped) {
+        await evaluate(entry, `globalThis.__agySupplierHost?.stopped(${JSON.stringify(id)}) ? 1 : 0`).catch(() => {})
+        lastRequest = { id, ref, reasoning: lastRequest.reasoning, reasoningChars: lastRequest.reasoningChars || 0, startedAt: lastRequest.startedAt, ms: Date.now() - lastRequest.startedAt, status: 'stopped', chars: answer.length }
+      } else {
+        const message = redact(error?.name === 'AbortError' ? (error.message || '请求已取消或超时') : (error?.message || error))
+        await evaluate(entry, `globalThis.__agySupplierHost?.error(${JSON.stringify(id)}, ${JSON.stringify(message)}) ? 1 : 0`).catch(() => {})
+        lastRequest = { id, ref, reasoning: lastRequest.reasoning, reasoningChars: lastRequest.reasoningChars || 0, startedAt: lastRequest.startedAt, ms: Date.now() - lastRequest.startedAt, status: 'error', error: message }
+      }
     } finally {
       clearTimeout(timeout)
       entry.aborts.delete(id)
@@ -220,7 +232,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
           entry.title = target.title || entry.title
           entry.url = target.url || entry.url
           const marker = await evaluate(entry, 'globalThis.__agySupplier?.version ?? null').catch(() => null)
-          if (marker !== '1.0.8') {
+          if (marker !== '1.1.0') {
             entry.injected = false
             catalogSignature.delete(entry.id)
             entry.lastCatalogRevision = -1
