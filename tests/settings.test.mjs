@@ -208,7 +208,8 @@ test('detectSystemLanguage selects zh-CN, zh-TW, or en across BCP-47 and POSIX u
   assert.equal(detectSystemLanguage({ locale: 'zh-TW', env: {} }), 'zh-TW');
   assert.equal(detectSystemLanguage({ locale: 'zh-Hant-HK', env: {} }), 'zh-TW');
   assert.equal(detectSystemLanguage({ locale: 'en-US', env: {} }), 'en');
-  assert.equal(detectSystemLanguage({ locale: 'tr-TR', env: {} }), 'en');
+  assert.equal(detectSystemLanguage({ locale: 'tr-TR', env: {} }), 'tr');
+  assert.equal(detectSystemLanguage({ locale: 'pt-PT', env: {} }), 'en');
   assert.equal(detectSystemLanguage({ locale: '', env: { LANG: 'en_GB.UTF-8' } }), 'en');
   assert.equal(detectSystemLanguage({ locale: '', env: { LC_ALL: 'zh_TW.UTF-8' } }), 'zh-TW');
   assert.equal(detectSystemLanguage({ locale: '', env: { LANG: 'zh_CN.UTF-8' } }), 'zh-CN');
@@ -222,7 +223,7 @@ test('all ten locale tags and POSIX locale names persist across settings stores'
   const dir = mkdtempSync(join(tmpdir(), 'agy-locales-'));
   try {
     const store = createSettingsStore(dir);
-    for (const [tag, language] of Object.entries({'zh-CN':'zh-CN','zh-TW':'zh-TW','en-GB':'en','fr-FR':'fr','ja-JP':'ja','ko-KR':'ko','de-DE':'de','es-ES':'es','ru-RU':'ru','vi-VN':'vi'})) {
+    for (const [tag, language] of Object.entries({'zh-CN':'zh-CN','zh-TW':'zh-TW','en-GB':'en','fr-FR':'fr','ja-JP':'ja','ko-KR':'ko','de-DE':'de','es-ES':'es','ru-RU':'ru','vi-VN':'vi','tr-TR':'tr'})) {
       assert.equal(detectSystemLanguage({locale:tag}), language);
       assert.equal(detectSystemLanguage({env:{LC_MESSAGES:tag.replace('-', '_')+'.UTF-8'}}), language);
       store.set({language});

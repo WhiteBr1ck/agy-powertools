@@ -839,7 +839,7 @@ test('mapTargetLang maps all 10 Powertools languages accurately for Google and E
   assert.deepEqual(TRANSLATE_ENGINES, ['free', 'ai']);
   assert.deepEqual(mapTargetLang('zh-CN'), { lang: 'zh-CN', google: 'zh-CN', edge: 'zh-Hans', label: 'Simplified Chinese' });
   assert.deepEqual(mapTargetLang('zh-TW'), { lang: 'zh-TW', google: 'zh-TW', edge: 'zh-Hant', label: 'Traditional Chinese' });
-  for (const code of ['en', 'fr', 'ja', 'ko', 'de', 'es', 'ru', 'vi']) {
+  for (const code of ['en', 'fr', 'ja', 'ko', 'de', 'es', 'ru', 'vi', 'tr']) {
     const mapped = mapTargetLang(code);
     assert.equal(mapped.lang, code);
     assert.equal(mapped.google, code);
