@@ -491,7 +491,12 @@ test('mixed self-closing and nested xf styles, multi-section currency, suffix li
   for (const uiFile of ['lib/native-office-preview.js', 'lib/sidecar-office-ui.mjs']) {
     const uiSrc = readFileSync(uiFile, 'utf8');
     assert.equal(uiSrc.includes('\u00b7'), false, `${uiFile} must not contain middle dots`);
-    assert.equal(uiSrc.includes('background-color: transparent !important'), true, `${uiFile} must reset light background fills in paper-dark mode`);
+    assert.equal(uiSrc.includes('paper-dark'), false, `${uiFile} must not force dark-paper inversion on Word documents`);
+    assert.equal(uiSrc.includes('color-scheme: light'), true, `${uiFile} must isolate Word paper color-scheme`);
+    assert.equal(uiSrc.includes('color: #1f2328'), true, `${uiFile} must set explicit dark text color on white Word paper`);
+    assert.equal(uiSrc.includes('overflow-x: auto !important'), true, `${uiFile} must allow horizontal overflow scroll instead of clipping`);
+    assert.equal(uiSrc.includes('heading" i'), true, `${uiFile} must match heading outline case-insensitively`);
+    assert.equal(uiSrc.includes('style.zoom') || uiSrc.includes('zoom: zoom / 100'), true, `${uiFile} must use CSS zoom instead of transform scale`);
   }
   const nativePreviewSrc = readFileSync('lib/native-office-preview.js', 'utf8');
   assert.equal(nativePreviewSrc.includes('agy-op-backdrop'), false, 'native office preview must embed without floating backdrop');
@@ -796,4 +801,79 @@ test('parseXlsxBuffer handles self-closing empty cells/rows/t tags, escaped curr
   assert.equal(row2.cells[5].v, '-¥3,300.50');
   assert.equal(row2.cells[6].v, '¥0.00');
   assert.equal(row2.cells[7].v, '-¥125.50');
+});
+
+test('office-preview-vendor normalizes PUA/Wingdings list bullets and hardens external links', () => {
+  const vendorSrc = readFileSync('lib/office-preview-vendor.js', 'utf8');
+  const sandbox = vm.createContext({ window: {}, self: {}, globalThis: {}, URL });
+  sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  vm.runInContext(vendorSrc, sandbox);
+  const vendor = sandbox.__agyLoadOfficeVendor();
+
+  const fixedCss = vendor.normalizeWordSymbolCss(
+    'p.num0:before{content:"\uf0b7\\9";font-family:"Symbol";} p.num1:before{content:"\\f0b7\\9";} p.num2:before{content:"§\\9";font-family:Wingdings;}'
+  );
+  assert.equal(fixedCss.includes('\uf0b7'), false);
+  assert.equal(fixedCss.includes('\u00b7'), false);
+  assert.equal(fixedCss.includes('\\f0b7'), false);
+  assert.equal(/font-family:\s*['"]?(?:Symbol|Wingdings)/i.test(fixedCss), false);
+  assert.equal(fixedCss.includes('\\9'), false);
+  assert.equal(fixedCss.includes('\u2022'), true);
+  assert.equal(fixedCss.includes('\u25aa'), true);
+
+  const styleNode = { tagName: 'STYLE', nodeType: 1, childNodes: [], textContent: 'p.a:before{content:"\uf0b7\\9";font-family:Symbol;}', attributes: [], getAttribute: () => '', setAttribute: () => {}, removeAttribute: () => {} };
+  const textSymNode = { nodeType: 3, nodeValue: '§' };
+  const symSpan = {
+    tagName: 'SPAN',
+    nodeType: 1,
+    style: { fontFamily: 'Wingdings' },
+    childNodes: [textSymNode],
+    attributes: [{ name: 'style', value: 'font-family: Wingdings;' }],
+    getAttribute: k => (k === 'style' ? 'font-family: Wingdings;' : ''),
+    setAttribute: () => {},
+    removeAttribute: () => {}
+  };
+  const extAttrs = [{ name: 'href', value: 'https://example.com/doc' }];
+  const extMap = new Map([['href', 'https://example.com/doc']]);
+  const linkNode = {
+    tagName: 'A',
+    nodeType: 1,
+    childNodes: [],
+    get attributes() { return extAttrs; },
+    getAttribute: k => extMap.get(k) || '',
+    setAttribute: (k, v) => extMap.set(k, v),
+    removeAttribute: k => extMap.delete(k)
+  };
+  const mockRoot = {
+    nodeType: 1,
+    childNodes: [styleNode, symSpan, linkNode],
+    querySelectorAll(sel) {
+      if (sel === '*') return [styleNode, symSpan, linkNode];
+      if (sel === 'style') return [styleNode];
+      if (sel === '[style]') return [symSpan];
+      return [];
+    }
+  };
+  vendor.sanitizeOfficeContainer(mockRoot);
+  vendor.normalizeWordSymbols(mockRoot);
+  assert.equal(styleNode.textContent.includes('\u2022'), true);
+  assert.equal(textSymNode.nodeValue, '\u25aa');
+  assert.equal(/Wingdings/i.test(symSpan.style.fontFamily), false);
+  assert.equal(extMap.get('target'), '_blank');
+  assert.equal(extMap.get('rel'), 'noopener noreferrer');
+});
+
+test('parseDelimitedBuffer decodes GB18030 Chinese CSV bytes cleanly', () => {
+  // GB18030 for "中文,数量\r\n测试,123"
+  const gbBytes = Buffer.from([
+    0xd6, 0xd0, 0xce, 0xc4, 0x2c, 0xca, 0xfd, 0xc1, 0xbf, 0x0d, 0x0a,
+    0xb2, 0xe2, 0xca, 0xd4, 0x2c, 0x31, 0x32, 0x33
+  ]);
+  const parsed = parseDelimitedBuffer(gbBytes, { ext: '.csv' });
+  assert.equal(parsed.rows[0].cells[0].v, '中文');
+  assert.equal(parsed.rows[0].cells[1].v, '数量');
+  assert.equal(parsed.rows[1].cells[0].v, '测试');
+  assert.equal(parsed.rows[1].cells[1].v, '123');
 });
