@@ -15,6 +15,7 @@ import {
   configureLaunchers,
   restoreLaunchers,
   resolveAntigravityExecutable,
+  resolveMacSourceApp,
   manualLaunchCommand,
   shouldPromptPostUpdate,
   shouldAutoRelaunchMac,
@@ -1749,6 +1750,21 @@ test('macOS direct launcher skips the Electron Helper and repairs an existing wr
     assert.equal(repaired.preservedMacDirectLauncher, true);
     assert.equal(readFileSync(launcher, 'utf8'), fixed);
     assert.deepEqual(configureLaunchers(options).updated, []);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('resolveMacSourceApp skips Electron Helper bundles and returns the enclosing Antigravity app', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-mac-source-app-'));
+  try {
+    const sourceApp = join(home, 'Applications', 'Antigravity.app');
+    const helper = join(sourceApp, 'Contents', 'Frameworks', 'Antigravity Helper.app', 'Contents', 'MacOS', 'Antigravity Helper');
+    mkdirSync(sourceApp, { recursive: true });
+    assert.equal(
+      resolveMacSourceApp({ home, sandbox: true, env: {}, execPath: helper }),
+      sourceApp
+    );
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
