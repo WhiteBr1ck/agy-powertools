@@ -1,12 +1,14 @@
 {
   "name": "agy-supplier-models-sidecar",
-  "version": "1.1.1",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
-  "description": "Antigravity sidecar that injects supplier models into the native model selector.",
+  "description": "Antigravity sidecar and MCP server for supplier models and third-party tool-use subagents.",
   "main": "main.mjs",
   "scripts": {
-    "start": "node main.mjs"
+    "start": "node main.mjs",
+    "mcp": "node mcp.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "engines": { "node": ">=20" }
 }

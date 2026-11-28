@@ -6,9 +6,16 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const failures = []
 
-for (const name of ['plugin.json', 'package.json', 'sidecars/supplier_models/sidecar.json', 'sidecars/supplier_models/package.json']) {
+for (const name of ['plugin.json', 'package.json', 'hooks.json', 'mcp_config.json', 'sidecars/supplier_models/sidecar.json', 'sidecars/supplier_models/package.json']) {
   try { JSON.parse(readFileSync(join(root, name), 'utf8')) }
   catch (error) { failures.push(`${name}: ${error.message}`) }
+}
+
+for (const portableFile of ['plugin.json', 'hooks.json', 'mcp_config.json', 'README.md']) {
+  const txt = readFileSync(join(root, portableFile), 'utf8')
+  if (/C:\\Users\\|\/Users\//i.test(txt)) {
+    failures.push(`${portableFile}: contains hardcoded user home path`)
+  }
 }
 
 const plugin = JSON.parse(readFileSync(join(root, 'plugin.json'), 'utf8'))

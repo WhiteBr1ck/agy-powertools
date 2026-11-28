@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { after, before, describe, it } from 'node:test'
+import { createSupplierInjector } from '../injector.mjs'
+import { SIDE_PANEL_HTML } from '../main.mjs'
+
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+
+function makeWsFrame(str) {
+  const payload = Buffer.from(str, 'utf8')
+  const len = payload.length
+  let header
+  if (len < 126) header = Buffer.from([0x81, len])
+  else if (len < 65536) {
+    header = Buffer.alloc(4)
+    header[0] = 0x81; header[1] = 126; header.writeUInt16BE(len, 2)
+  } else {
+    header = Buffer.alloc(10)
+    header[0] = 0x81; header[1] = 127; header.writeBigUInt64BE(BigInt(len), 2)
+  }
+  return Buffer.concat([header, payload])
+}
+
+function attachWs(socket, onMessage) {
+  let buf = Buffer.alloc(0)
+  socket.on('data', chunk => {
+    buf = Buffer.concat([buf, chunk])
+    while (buf.length >= 2) {
+      const opcode = buf[0] & 0x0f
+      const masked = (buf[1] & 0x80) !== 0
+      let len = buf[1] & 0x7f
+      let offset = 2
+      if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); offset = 4 }
+      else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); offset = 10 }
+      const maskLen = masked ? 4 : 0
+      if (buf.length < offset + maskLen + len) return
+      let data = buf.subarray(offset + maskLen, offset + maskLen + len)
+      if (masked) {
+        const mask = buf.subarray(offset, offset + 4)
+        const out = Buffer.alloc(len)
+        for (let i = 0; i < len; i++) out[i] = data[i] ^ mask[i % 4]
+        data = out
+      }
+      buf = buf.subarray(offset + maskLen + len)
+      if (opcode === 8) { socket.end(); return }
+      if (opcode === 1) onMessage(data.toString('utf8'))
+    }
+  })
+  return {
+    send: obj => {
+      if (!socket.destroyed) socket.write(makeWsFrame(JSON.stringify(obj)))
+    },
+  }
+}
+
+describe('injector.mjs CDP orchestration and main.mjs Web UI safety', () => {
+  let tmpAppData = ''
+  let prevAppData
+  let provServer
+  let provPort = 0
+  let cdpServer
+  let cdpPort = 0
+  let wsClient = null
+  let delayDeltaEval = false
+  const evalLog = []
+  let injector = null
+  let openAbortRes = null
+  let mixStorePath = ''
+
+  before(async () => {
+    tmpAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-inj-test-'))
+    const agyDir = path.join(tmpAppData, 'Antigravity')
+    fs.mkdirSync(agyDir, { recursive: true })
+    prevAppData = process.env.APPDATA
+    process.env.APPDATA = tmpAppData
+
+    provServer = http.createServer((req, res) => {
+      let body = ''
+      req.on('data', c => { body += c })
+      req.on('end', () => {
+        const parsed = JSON.parse(body || '{}')
+        const text = parsed.messages?.[0]?.content || ''
+        if (text === 'secret-err') {
+          res.writeHead(500)
+          res.end(`fail raw=sk-key/with+plus enc=${encodeURIComponent('sk-key/with+plus')}`)
+          return
+        }
+        if (text === 'hang-for-stop') {
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.write('data: {"choices":[{"delta":{"content":"started"}}]}\n\n')
+          openAbortRes = res
+          return
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        if (text === 'req1') {
+          res.write('data: {"choices":[{"delta":{"reasoning_content":"r1"}}]}\n\n')
+          setTimeout(() => {
+            res.write('data: {"choices":[{"delta":{"content":"A1"}}]}\n\n')
+            res.end('data: [DONE]\n\n')
+          }, 120)
+          return
+        }
+        if (text === 'req2') {
+          res.write('data: {"choices":[{"delta":{"content":"B2"}}]}\n\n')
+          setTimeout(() => res.end('data: [DONE]\n\n'), 30)
+          return
+        }
+        res.write('data: {"choices":[{"delta":{"content":"T1"}}]}\n\n')
+        res.write('data: {"choices":[{"delta":{"content":"T2"}}]}\n\n')
+        res.end('data: [DONE]\n\n')
+      })
+    })
+    await new Promise(resolve => provServer.listen(0, '127.0.0.1', resolve))
+    provPort = provServer.address().port
+
+    cdpServer = http.createServer((req, res) => {
+      if (req.url === '/json/list') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify([{
+          id: 'page-1',
+          type: 'page',
+          title: 'Antigravity',
+          url: 'https://127.0.0.1:443/c/conv1',
+          webSocketDebuggerUrl: `ws://127.0.0.1:${cdpPort}/devtools/page/page-1`,
+        }]))
+        return
+      }
+      res.writeHead(404); res.end()
+    })
+    cdpServer.on('upgrade', (req, socket) => {
+      const key = req.headers['sec-websocket-key']
+      const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n')
+      wsClient = attachWs(socket, raw => {
+        const msg = JSON.parse(raw)
+        if (msg.method === 'Runtime.evaluate') {
+          const expr = msg.params.expression
+          if (expr.includes('__agySupplier?.version')) {
+            wsClient.send({ id: msg.id, result: { result: { value: PKG_VERSION } } })
+            return
+          }
+          if (expr.includes('__agySupplierHost?.delta') && delayDeltaEval) {
+            setTimeout(() => {
+              evalLog.push({ kind: 'delta', expr })
+              wsClient.send({ id: msg.id, result: { result: { value: 1 } } })
+            }, 60)
+            return
+          }
+          if (expr.includes('__agySupplierHost?.complete')) evalLog.push({ kind: 'complete', expr })
+          else if (expr.includes('__agySupplierHost?.delta')) evalLog.push({ kind: 'delta', expr })
+          else if (expr.includes('__agySupplierHost?.reasoning')) evalLog.push({ kind: 'reasoning', expr })
+          else if (expr.includes('__agySupplierHost?.error')) evalLog.push({ kind: 'error', expr })
+          else if (expr.includes('__agySupplierHost?.stopped')) evalLog.push({ kind: 'stopped', expr })
+          wsClient.send({ id: msg.id, result: { result: { value: { ok: true } } } })
+          return
+        }
+        wsClient.send({ id: msg.id, result: {} })
+      })
+    })
+    await new Promise(resolve => cdpServer.listen(0, '127.0.0.1', resolve))
+    cdpPort = cdpServer.address().port
+    const portFilePath = path.join(agyDir, 'DevToolsActivePort')
+    mixStorePath = path.join(tmpAppData, 'mix-settings.json')
+    fs.writeFileSync(portFilePath, `${cdpPort}\n/devtools/browser/test\n`)
+
+    const catalog = [{
+      id: 'p1', name: 'Mock', protocol: 'openai',
+      baseUrl: `http://127.0.0.1:${provPort}/v1`,
+      apiKey: 'sk-key/with+plus',
+      models: ['m1'],
+    }]
+    injector = createSupplierInjector({ getCatalog: () => catalog, log: () => {}, flushIntervalMs: 15, portFile: portFilePath, mixStore: mixStorePath })
+    for (let i = 0; i < 30 && !wsClient; i++) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.ok(wsClient, 'Mock CDP WebSocket should connect')
+  })
+
+  after(async () => {
+    try { openAbortRes?.end?.() } catch {}
+    injector?.stop()
+    await new Promise(resolve => setTimeout(resolve, 80))
+    await new Promise(resolve => cdpServer.close(resolve))
+    await new Promise(resolve => provServer.close(resolve))
+    if (prevAppData === undefined) delete process.env.APPDATA
+    else process.env.APPDATA = prevAppData
+    fs.rmSync(tmpAppData, { recursive: true, force: true })
+  })
+
+  it('keeps plugin.json, package.json, runtime.js, and injector status versions aligned', () => {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    const man = JSON.parse(fs.readFileSync(new URL('../../../plugin.json', import.meta.url), 'utf8'))
+    const rt = fs.readFileSync(new URL('../runtime.js', import.meta.url), 'utf8')
+    assert.equal(pkg.version, man.version)
+    assert.ok(rt.includes(`const VERSION = '${pkg.version}'`))
+    assert.equal(injector.status().version, pkg.version)
+  })
+
+  it('serializes delta evaluations so delta NEVER fires after complete and propagates conversationId', async () => {
+    evalLog.length = 0
+    delayDeltaEval = true
+    wsClient.send({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agySupplierBridge',
+        payload: JSON.stringify({
+          type: 'complete', requestId: 'r_order', conversationId: 'convX', ref: 'p1::m1',
+          messages: [{ role: 'user', content: 'fast' }],
+        }),
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 180))
+    delayDeltaEval = false
+    const completeIdx = evalLog.findIndex(x => x.kind === 'complete')
+    const lastDeltaIdx = evalLog.map(x => x.kind).lastIndexOf('delta')
+    assert.ok(completeIdx !== -1)
+    assert.ok(lastDeltaIdx < completeIdx, `Expected no delta after complete, got: ${evalLog.map(x => x.kind).join(',')}`)
+    assert.ok(evalLog[completeIdx].expr.includes('"convX"'))
+  })
+
+  it('isolates concurrent requests so slow request keeps its own reasoning metadata', async () => {
+    wsClient.send({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agySupplierBridge',
+        payload: JSON.stringify({
+          type: 'complete', requestId: 'r_slow', conversationId: 'conv1', ref: 'p1::m1', reasoning: 'high',
+          messages: [{ role: 'user', content: 'req1' }],
+        }),
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    wsClient.send({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agySupplierBridge',
+        payload: JSON.stringify({
+          type: 'complete', requestId: 'r_fast', conversationId: 'conv2', ref: 'p1::m1', reasoning: 'low',
+          messages: [{ role: 'user', content: 'req2' }],
+        }),
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 220))
+    const lr = injector.status().lastRequest
+    assert.equal(lr.id, 'r_slow')
+    assert.equal(lr.reasoning, 'high')
+    assert.equal(lr.status, 'ok')
+  })
+
+  it('redacts both raw and URL-encoded API keys in error messages', async () => {
+    evalLog.length = 0
+    wsClient.send({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agySupplierBridge',
+        payload: JSON.stringify({
+          type: 'complete', requestId: 'r_err', conversationId: 'conv1', ref: 'p1::m1',
+          messages: [{ role: 'user', content: 'secret-err' }],
+        }),
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const errCall = evalLog.find(x => x.kind === 'error')
+    assert.ok(errCall)
+    assert.equal(errCall.expr.includes('sk-key'), false)
+    assert.equal(errCall.expr.includes('sk-key%2F'), false)
+    assert.ok(errCall.expr.includes('[REDACTED]'))
+  })
+
+  it('handles abort requests cleanly', async () => {
+    evalLog.length = 0
+    wsClient.send({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agySupplierBridge',
+        payload: JSON.stringify({
+          type: 'complete', requestId: 'r_abort', conversationId: 'conv1', ref: 'p1::m1',
+          messages: [{ role: 'user', content: 'hang-for-stop' }],
+        }),
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    wsClient.send({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agySupplierBridge',
+        payload: JSON.stringify({ type: 'abort', requestId: 'r_abort' }),
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 80))
+    assert.ok(evalLog.some(x => x.kind === 'stopped' && x.expr.includes('"r_abort"')))
+  })
+
+  it('uses safe DOM APIs (no innerHTML XSS) and renders lastRequest.error in sidecar Web UI', () => {
+    assert.equal(SIDE_PANEL_HTML.includes('.innerHTML'), false)
+    assert.ok(SIDE_PANEL_HTML.includes('textContent'))
+    assert.ok(SIDE_PANEL_HTML.includes('lastRequest?.error'))
+  })
+
+  it('persists setMixConfig from CDP bridge and exposes it in injector.status()', async () => {
+    wsClient.send({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agySupplierBridge',
+        payload: JSON.stringify({ type: 'setMixConfig', blindReviewMix: true, swarmMix: true }),
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const saved = JSON.parse(fs.readFileSync(mixStorePath, 'utf8'))
+    assert.equal(saved.blindReviewMix, true)
+    assert.equal(saved.swarmMix, true)
+    assert.equal(injector.status().mixConfig.blindReviewMix, true)
+    assert.equal(injector.status().mixConfig.swarmMix, true)
+  })
+})

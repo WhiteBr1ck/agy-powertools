@@ -1,8 +1,8 @@
 {
   "name": "agy-supplier-models",
-  "version": "1.1.1",
+  "version": "1.5.0",
   "private": true,
-  "description": "Direct custom supplier models in Antigravity's native model selector.",
+  "description": "Direct custom supplier models in Antigravity's native model selector with MCP subagent & hybrid mix controls.",
   "license": "MIT",
   "type": "module",
   "repository": {
@@ -15,6 +15,7 @@
   },
   "scripts": {
     "check": "node scripts/check.mjs",
+    "test": "node --test sidecars/supplier_models/test/*.test.mjs",
     "package": "node scripts/package.mjs"
   }
 }

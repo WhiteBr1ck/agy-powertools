@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { defaultHealthStore, recordFailure, recordSuccess } from './health.mjs'
 
 const SHARED_STORE = join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-powertools', 'ai-providers.json')
 const LOCAL_STORE = join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-supplier-models', 'config.json')
@@ -31,18 +32,30 @@ function cleanProvider(raw) {
   const name = String(raw.name || id).trim()
   const models = Array.isArray(raw.models) ? raw.models.map(String).map(s => s.trim()).filter(Boolean) : []
   if (!id || !name || !models.length) return null
-  return { id, name, protocol, baseUrl, apiKey: String(raw.apiKey || '').trim(), models: [...new Set(models)] }
+  const maxTokens = Number(raw.maxTokens ?? raw.max_tokens)
+  return {
+    id,
+    name,
+    protocol,
+    baseUrl,
+    apiKey: String(raw.apiKey || '').trim(),
+    models: [...new Set(models)],
+    ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { maxTokens: Math.floor(maxTokens) } : {}),
+  }
 }
 
-export function loadCatalog() {
-  const local = readJson(LOCAL_STORE)
-  const shared = readJson(SHARED_STORE)
+export function loadCatalog({
+  localStore = process.env.AGY_SUPPLIER_LOCAL_STORE || LOCAL_STORE,
+  sharedStore = process.env.AGY_SUPPLIER_SHARED_STORE || SHARED_STORE,
+} = {}) {
+  const shared = readJson(sharedStore)
+  const local = readJson(localStore)
   const merged = new Map()
-  for (const raw of [...(local?.providers || []), ...(shared?.providers || [])]) {
+  for (const raw of [...(shared?.providers || []), ...(local?.providers || [])]) {
     const provider = cleanProvider(raw)
     if (!provider) continue
     const previous = merged.get(provider.id)
-    merged.set(provider.id, previous ? { ...previous, ...provider, models: [...new Set([...previous.models, ...provider.models])] } : provider)
+    merged.set(provider.id, previous ? { ...previous, ...provider, models: provider.models } : provider)
   }
   return [...merged.values()]
 }
@@ -73,12 +86,35 @@ export function findModel(ref, providers = loadCatalog()) {
   return { ...provider, model }
 }
 
-function endpointFor(provider) {
+function originPathname(baseUrl) {
+  try {
+    return new URL(baseUrl).pathname.replace(/\/+$/, '')
+  } catch {
+    return ''
+  }
+}
+
+export function endpointFor(provider) {
+  const baseUrl = String(provider.baseUrl || '').replace(/\/+$/, '')
+  let url = ''
+  if (provider.protocol === 'openai') {
+    if (/\/chat\/completions$/i.test(baseUrl)) url = baseUrl
+    else url = originPathname(baseUrl) === '' ? `${baseUrl}/v1/chat/completions` : `${baseUrl}/chat/completions`
+  } else if (provider.protocol === 'openai-responses') {
+    if (/\/responses$/i.test(baseUrl)) url = baseUrl
+    else url = originPathname(baseUrl) === '' ? `${baseUrl}/v1/responses` : `${baseUrl}/responses`
+  } else if (provider.protocol === 'anthropic') {
+    if (/\/v1\/messages$/i.test(baseUrl)) url = baseUrl
+    else url = `${baseUrl.replace(/\/v1$/i, '')}/v1/messages`
+  } else {
+    if (/:(?:streamGenerateContent|generateContent)$/i.test(baseUrl)) {
+      url = /[?&]alt=sse(?:&|$)/i.test(baseUrl) ? baseUrl : `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}alt=sse`
+    } else {
+      url = `${baseUrl.replace(/\/v1(?:beta)?(?:\/models)?$/i, '')}/v1beta/models/${encodeURIComponent(provider.model)}:streamGenerateContent?alt=sse`
+    }
+  }
   return {
-    url: provider.protocol === 'openai' ? `${provider.baseUrl}/chat/completions`
-      : provider.protocol === 'openai-responses' ? `${provider.baseUrl}/responses`
-      : provider.protocol === 'anthropic' ? `${provider.baseUrl.replace(/\/v1$/i, '')}/v1/messages`
-      : `${provider.baseUrl.replace(/\/v1(?:beta)?$/i, '')}/v1beta/models/${encodeURIComponent(provider.model)}:streamGenerateContent?alt=sse`,
+    url,
     headers: {
       'content-type': 'application/json',
       accept: 'text/event-stream',
@@ -92,15 +128,34 @@ function endpointFor(provider) {
   }
 }
 
+export function normalizeMessages(messages, protocol) {
+  const cleaned = (Array.isArray(messages) ? messages : [])
+    .map(m => ({
+      role: m?.role === 'assistant' ? 'assistant' : 'user',
+      content: String(m?.content || '').trim(),
+    }))
+    .filter(m => m.content)
+  if (protocol !== 'anthropic' && protocol !== 'gemini') return cleaned
+  const out = []
+  for (const msg of cleaned) {
+    if (!out.length && msg.role === 'assistant') continue
+    const prev = out[out.length - 1]
+    if (prev && prev.role === msg.role) prev.content = `${prev.content}\n\n${msg.content}`
+    else out.push({ ...msg })
+  }
+  return out
+}
+
 function bodyFor(provider, messages, system, reasoning = '') {
   const effort = cleanReasoning(reasoning)
   const budget = reasoningBudget(effort)
+  const normalized = normalizeMessages(messages, provider.protocol)
   if (provider.protocol === 'openai') {
     return {
       model: provider.model,
-      messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages],
+      messages: [...(system ? [{ role: 'system', content: system }] : []), ...normalized],
       stream: true,
-      max_tokens: 8192,
+      ...(provider.maxTokens ? { max_tokens: provider.maxTokens } : {}),
       ...(effort ? { reasoning_effort: effort } : {}),
     }
   }
@@ -108,27 +163,28 @@ function bodyFor(provider, messages, system, reasoning = '') {
     return {
       model: provider.model,
       instructions: system || undefined,
-      input: messages.map(m => ({ role: m.role, content: m.content })),
+      input: normalized.map(m => ({ role: m.role, content: m.content })),
       stream: true,
-      max_output_tokens: 8192,
-      ...(effort ? { reasoning: { effort } } : {}),
+      max_output_tokens: provider.maxTokens || 8192,
+      ...(effort ? { reasoning: { effort, summary: 'auto' } } : {}),
     }
   }
   if (provider.protocol === 'anthropic') {
+    const baseMax = provider.maxTokens || 8192
     return {
       model: provider.model,
       system: system || undefined,
-      messages,
+      messages: normalized,
       stream: true,
-      max_tokens: budget ? Math.max(8192, budget + 4096) : 8192,
+      max_tokens: budget ? Math.max(baseMax, budget + 4096) : baseMax,
       ...(budget ? { temperature: 1, thinking: { type: 'enabled', budget_tokens: budget } } : {}),
     }
   }
   return {
-    contents: messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+    contents: normalized.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
     generationConfig: {
-      maxOutputTokens: 8192,
+      maxOutputTokens: provider.maxTokens || 8192,
       ...(budget ? { thinkingConfig: { thinkingBudget: budget, includeThoughts: true } } : {}),
     },
   }
@@ -144,7 +200,33 @@ function textFrom(value) {
   return ''
 }
 
+export function extractError(provider, payload) {
+  if (!payload || typeof payload !== 'object') return ''
+  if (payload.error) {
+    if (typeof payload.error === 'string') return payload.error
+    return String(payload.error.message || payload.error.type || JSON.stringify(payload.error))
+  }
+  if (provider.protocol === 'openai-responses') {
+    if (payload.type === 'response.failed') {
+      return String(payload.response?.error?.message || payload.response?.error?.code || '响应失败 (response.failed)')
+    }
+    if (payload.type === 'error') {
+      return String(payload.message || payload.error?.message || '流式响应错误')
+    }
+  }
+  if (provider.protocol === 'anthropic' && payload.type === 'error') {
+    return String(payload.error?.message || payload.error?.type || 'Anthropic 流式错误')
+  }
+  const hasStandardField = 'choices' in payload || 'candidates' in payload || 'content' in payload || 'output' in payload || 'output_text' in payload || 'type' in payload
+  if (!hasStandardField && ((payload.code !== undefined && payload.code !== 0 && payload.code !== 200) || payload.status === 'error')) {
+    const msg = payload.msg || payload.message
+    if (msg) return String(msg)
+  }
+  return ''
+}
+
 export function extractReasoning(provider, payload) {
+  if (!payload) return ''
   if (provider.protocol === 'openai') {
     const delta = payload?.choices?.[0]?.delta
     const message = payload?.choices?.[0]?.message
@@ -154,32 +236,132 @@ export function extractReasoning(provider, payload) {
     if (payload?.type === 'response.reasoning_summary_text.delta' || payload?.type === 'response.reasoning_text.delta') {
       return typeof payload.delta === 'string' ? payload.delta : textFrom(payload.delta)
     }
+    if (Array.isArray(payload?.output)) {
+      return payload.output
+        .filter(item => item && item.type === 'reasoning')
+        .flatMap(item => [
+          ...(Array.isArray(item.summary) ? item.summary.map(s => s?.text || '') : []),
+          ...(Array.isArray(item.content) ? item.content.map(c => c?.text || '') : []),
+        ])
+        .join('')
+    }
     return ''
   }
   if (provider.protocol === 'anthropic') {
     if (payload?.type === 'content_block_delta' && payload?.delta?.type === 'thinking_delta') return textFrom(payload.delta.thinking)
+    if (Array.isArray(payload?.content)) {
+      return payload.content.filter(b => b && b.type === 'thinking').map(b => b.thinking || b.text || '').join('')
+    }
     return ''
   }
-  const parts = payload?.candidates?.[0]?.content?.parts
-  if (!Array.isArray(parts)) return ''
-  return parts.filter(part => part && part.thought === true).map(part => part.text || '').join('')
+  const items = Array.isArray(payload) ? payload : [payload]
+  return items.map(item => {
+    const parts = item?.candidates?.[0]?.content?.parts
+    if (!Array.isArray(parts)) return ''
+    return parts.filter(part => part && part.thought === true).map(part => part.text || '').join('')
+  }).join('')
 }
 
-function extractDelta(provider, payload) {
+export function extractDelta(provider, payload, { streaming = true } = {}) {
+  if (!payload) return ''
   if (provider.protocol === 'openai') {
-    return textFrom(payload?.choices?.[0]?.delta?.content ?? payload?.choices?.[0]?.message?.content)
+    if (streaming) return textFrom(payload?.choices?.[0]?.delta?.content ?? payload?.choices?.[0]?.message?.content)
+    return textFrom(payload?.choices?.[0]?.message?.content)
   }
   if (provider.protocol === 'openai-responses') {
-    if (payload?.type === 'response.output_text.delta') return payload.delta || ''
-    return textFrom(payload?.output_text)
+    if (streaming) {
+      return payload?.type === 'response.output_text.delta' ? (payload.delta || '') : ''
+    }
+    const direct = textFrom(payload?.output_text)
+    if (direct) return direct
+    return (payload?.output || [])
+      .flatMap(i => (i?.content || []).filter(c => c?.type === 'output_text' || c?.type === 'text').map(c => c.text || ''))
+      .join('')
   }
   if (provider.protocol === 'anthropic') {
-    if (payload?.type === 'content_block_delta') return payload?.delta?.text || ''
-    return ''
+    if (streaming) {
+      return (payload?.type === 'content_block_delta' && payload?.delta?.type === 'text_delta') ? (payload.delta.text || '') : ''
+    }
+    return (payload?.content || []).filter(b => b && b.type === 'text').map(b => b.text || '').join('')
   }
-  const parts = payload?.candidates?.[0]?.content?.parts
-  if (!Array.isArray(parts)) return ''
-  return parts.filter(p => p && p.thought !== true).map(p => p.text || '').join('')
+  const items = Array.isArray(payload) ? payload : [payload]
+  return items.map(item => {
+    const parts = item?.candidates?.[0]?.content?.parts
+    if (!Array.isArray(parts)) return ''
+    return parts.filter(p => p && p.thought !== true).map(p => p.text || '').join('')
+  }).join('')
+}
+
+function createThinkSplitter(emitReasoning, emitDelta) {
+  let mode = 'init' // 'init' | 'thinking' | 'after' | 'passthrough'
+  let buf = ''
+  const OPEN = '<think>'
+  const CLOSE = '</think>'
+
+  const pushThinkingTailSafe = () => {
+    while (true) {
+      const idx = buf.indexOf(CLOSE)
+      if (idx !== -1) {
+        const thought = buf.slice(0, idx)
+        if (thought) emitReasoning(thought)
+        const rest = buf.slice(idx + CLOSE.length).replace(/^\r?\n/, '')
+        buf = ''
+        mode = 'after'
+        if (rest) emitDelta(rest)
+        return
+      }
+      if (buf.length > CLOSE.length - 1) {
+        const safe = buf.slice(0, buf.length - (CLOSE.length - 1))
+        buf = buf.slice(buf.length - (CLOSE.length - 1))
+        if (safe) emitReasoning(safe)
+      }
+      return
+    }
+  }
+
+  return {
+    push(chunk) {
+      if (!chunk) return
+      if (mode === 'passthrough' || mode === 'after') {
+        emitDelta(chunk)
+        return
+      }
+      buf += chunk
+      if (mode === 'init') {
+        const trimmed = buf.replace(/^\s+/, '')
+        if (!trimmed) return
+        if (trimmed.length < OPEN.length) {
+          if (OPEN.startsWith(trimmed)) return
+          mode = 'passthrough'
+          const out = buf
+          buf = ''
+          emitDelta(out)
+          return
+        }
+        if (trimmed.startsWith(OPEN)) {
+          mode = 'thinking'
+          buf = trimmed.slice(OPEN.length).replace(/^\r?\n/, '')
+          pushThinkingTailSafe()
+          return
+        }
+        mode = 'passthrough'
+        const out = buf
+        buf = ''
+        emitDelta(out)
+        return
+      }
+      pushThinkingTailSafe()
+    },
+    end() {
+      if (!buf) return
+      if (mode === 'thinking') emitReasoning(buf)
+      else emitDelta(buf)
+      buf = ''
+    },
+    isActive() {
+      return mode === 'thinking' || mode === 'after'
+    },
+  }
 }
 
 export async function streamCompletion({ ref, messages, system, reasoning = '', onDelta, onReasoning, signal, providers = loadCatalog() }) {
@@ -195,51 +377,352 @@ export async function streamCompletion({ ref, messages, system, reasoning = '', 
     const body = await res.text().catch(() => '')
     throw new Error(`HTTP ${res.status}: ${body.slice(0, 500)}`)
   }
-  const contentType = res.headers.get('content-type') || ''
+  const contentType = (res.headers.get('content-type') || '').toLowerCase()
   let full = ''
   let reasoningFull = ''
   const emit = text => { if (text) { full += text; onDelta?.(text, full) } }
   const emitReasoning = text => { if (text) { reasoningFull += text; onReasoning?.(text, reasoningFull) } }
+
   if (!contentType.includes('text/event-stream')) {
     const data = await res.json()
-    emitReasoning(extractReasoning(provider, data))
-    if (provider.protocol === 'openai') emit(textFrom(data?.choices?.[0]?.message?.content))
-    else if (provider.protocol === 'openai-responses') emit(textFrom(data?.output_text) || (data?.output || []).flatMap(i => (i.content || []).filter(c => c.type === 'output_text').map(c => c.text)).join(''))
-    else if (provider.protocol === 'anthropic') emit((data?.content || []).filter(b => b.type === 'text').map(b => b.text).join(''))
-    else emit(extractDelta(provider, data))
+    const items = Array.isArray(data) ? data : [data]
+    for (const item of items) {
+      const errMsg = extractError(provider, item)
+      if (errMsg) throw new Error(errMsg)
+    }
+    for (const item of items) {
+      emitReasoning(extractReasoning(provider, item))
+      emit(extractDelta(provider, item, { streaming: false }))
+    }
+    if (!full && !reasoningFull) {
+      throw new Error('供应商返回空内容（可能触发拦截、配额不足或接口格式不兼容）')
+    }
     return full
   }
+
+  const splitter = provider.protocol === 'openai' ? createThinkSplitter(emitReasoning, emit) : null
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   let dataLines = []
+  let firstChunk = true
+
   const flush = () => {
     if (!dataLines.length) return
     const raw = dataLines.join('\n').trim()
     dataLines = []
     if (!raw || raw === '[DONE]') return
+    let payload
     try {
-      const payload = JSON.parse(raw)
-      emitReasoning(extractReasoning(provider, payload))
-      emit(extractDelta(provider, payload))
-    } catch { /* ignore partial */ }
+      payload = JSON.parse(raw)
+    } catch {
+      return
+    }
+    const errMsg = extractError(provider, payload)
+    if (errMsg) throw new Error(errMsg)
+    const rText = extractReasoning(provider, payload)
+    if (rText) emitReasoning(rText)
+    const dText = extractDelta(provider, payload, { streaming: true })
+    if (dText) {
+      if (splitter && (splitter.isActive() || !reasoningFull)) splitter.push(dText)
+      else emit(dText)
+    }
   }
+
+  const processLine = line => {
+    if (line === '') { flush(); return }
+    if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''))
+  }
+
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
-    buffer += decoder.decode(value, { stream: true })
+    let chunkText = decoder.decode(value, { stream: true })
+    if (firstChunk) {
+      firstChunk = false
+      if (chunkText.charCodeAt(0) === 0xfeff) chunkText = chunkText.slice(1)
+    }
+    buffer += chunkText
     const lines = buffer.split(/\r?\n/)
     buffer = lines.pop() ?? ''
-    for (const line of lines) {
-      if (line === '') { flush(); continue }
-      if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''))
-    }
+    for (const line of lines) processLine(line)
   }
   buffer += decoder.decode()
   if (buffer) {
-    if (buffer.startsWith('data:')) dataLines.push(buffer.slice(5).replace(/^ /, ''))
-    else dataLines.push(buffer)
+    for (const line of buffer.split(/\r?\n/)) processLine(line)
   }
   flush()
+  splitter?.end()
+
+  if (!full && !reasoningFull) {
+    throw new Error('供应商返回空内容（可能触发拦截、配额不足或接口格式不兼容）')
+  }
   return full
+}
+
+export function resolveModelRef(refOrQuery, providers = loadCatalog()) {
+  const query = String(refOrQuery || '').trim()
+  if (!query) throw new Error('model reference is required')
+  if (query.includes('::')) return findModel(query, providers)
+  const lower = query.toLowerCase()
+  const matches = []
+  for (const p of providers) {
+    for (const m of p.models) {
+      if (
+        m.toLowerCase() === lower
+        || `${p.name}/${m}`.toLowerCase() === lower
+        || `${p.name} / ${m}`.toLowerCase() === lower
+      ) {
+        matches.push({ ...p, model: m, ref: `${p.id}::${m}` })
+      }
+    }
+  }
+  if (matches.length === 1) {
+    const { ref: _ref, ...rest } = matches[0]
+    return rest
+  }
+  if (!matches.length) throw new Error(`model not found: ${query}`)
+  throw new Error(`ambiguous model "${query}", matches: ${matches.map(x => x.ref).join(', ')}`)
+}
+
+export function redactText(text, providers = loadCatalog()) {
+  let out = String(text ?? '')
+  for (const provider of providers) {
+    const key = provider?.apiKey
+    if (!key || key.length < 4) continue
+    out = out.split(key).join('[REDACTED]')
+    const encoded = encodeURIComponent(key)
+    if (encoded !== key) out = out.split(encoded).join('[REDACTED]')
+  }
+  return out
+}
+
+export function nonStreamingEndpointFor(provider) {
+  const ep = endpointFor(provider)
+  let url = ep.url
+  if (provider.protocol === 'gemini') {
+    url = url
+      .replace(/:streamGenerateContent/i, ':generateContent')
+      .replace(/([?&])alt=sse(&|$)/i, (_, p1, p2) => (p1 === '?' && p2 ? '?' : p2 ? p1 : ''))
+      .replace(/[?&]$/, '')
+  }
+  return {
+    url,
+    headers: {
+      ...ep.headers,
+      accept: 'application/json',
+    },
+  }
+}
+
+export function splitLeadingThink(text) {
+  const raw = String(text || '')
+  const m = raw.match(/^\s*<think>\r?\n?([\s\S]*?)<\/think>\r?\n?([\s\S]*)$/)
+  if (!m) return { reasoning: '', text: raw }
+  return { reasoning: m[1], text: m[2] }
+}
+
+function safeParseArgs(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw
+  const str = String(raw || '').trim()
+  if (!str) return {}
+  try {
+    const parsed = JSON.parse(str)
+    return parsed && typeof parsed === 'object' ? parsed : { value: parsed }
+  } catch {
+    return { _raw: str }
+  }
+}
+
+export async function completeTurn({
+  ref,
+  messages,
+  system = '',
+  reasoning = '',
+  tools = [],
+  signal,
+  providers = loadCatalog(),
+}) {
+  const provider = typeof ref === 'object' && ref?.protocol ? ref : resolveModelRef(ref, providers)
+  const { url, headers } = nonStreamingEndpointFor(provider)
+  const effort = cleanReasoning(reasoning)
+  const budget = reasoningBudget(effort)
+  const toolDefs = Array.isArray(tools) ? tools : []
+
+  let body
+  if (provider.protocol === 'openai') {
+    const list = Array.isArray(messages) ? messages : []
+    const hasSys = list[0]?.role === 'system'
+    body = {
+      model: provider.model,
+      messages: [...(system && !hasSys ? [{ role: 'system', content: system }] : []), ...list],
+      stream: false,
+      ...(provider.maxTokens ? { max_tokens: provider.maxTokens } : {}),
+      ...(effort ? { reasoning_effort: effort } : {}),
+      ...(toolDefs.length ? {
+        tools: toolDefs.map(t => ({
+          type: 'function',
+          function: { name: t.name, description: t.description, parameters: t.parameters },
+        })),
+        tool_choice: 'auto',
+      } : {}),
+    }
+  } else if (provider.protocol === 'openai-responses') {
+    body = {
+      model: provider.model,
+      instructions: system || undefined,
+      input: Array.isArray(messages) ? messages : [],
+      stream: false,
+      max_output_tokens: provider.maxTokens || 8192,
+      ...(effort ? { reasoning: { effort, summary: 'auto' } } : {}),
+      ...(toolDefs.length ? {
+        tools: toolDefs.map(t => ({
+          type: 'function',
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        })),
+      } : {}),
+    }
+  } else if (provider.protocol === 'anthropic') {
+    const baseMax = provider.maxTokens || 8192
+    body = {
+      model: provider.model,
+      system: system || undefined,
+      messages: Array.isArray(messages) ? messages : [],
+      stream: false,
+      max_tokens: budget ? Math.max(baseMax, budget + 4096) : baseMax,
+      ...(budget ? { temperature: 1, thinking: { type: 'enabled', budget_tokens: budget } } : {}),
+      ...(toolDefs.length ? {
+        tools: toolDefs.map(t => ({
+          name: t.name,
+          description: t.description,
+          input_schema: t.parameters,
+        })),
+      } : {}),
+    }
+  } else {
+    const contents = (Array.isArray(messages) ? messages : []).map(m => {
+      if (Array.isArray(m?.parts)) return { role: m.role === 'assistant' ? 'model' : (m.role || 'user'), parts: m.parts }
+      return { role: m?.role === 'assistant' || m?.role === 'model' ? 'model' : 'user', parts: [{ text: String(m?.content || '') }] }
+    })
+    body = {
+      contents,
+      ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+      generationConfig: {
+        maxOutputTokens: provider.maxTokens || 8192,
+        ...(budget ? { thinkingConfig: { thinkingBudget: budget, includeThoughts: true } } : {}),
+      },
+      ...(toolDefs.length ? {
+        tools: [{
+          functionDeclarations: toolDefs.map(t => ({
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters,
+          })),
+        }],
+      } : {}),
+    }
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '')
+    throw new Error(redactText(`HTTP ${res.status}: ${errText.slice(0, 500)}`, providers))
+  }
+  const data = await res.json()
+  const items = Array.isArray(data) ? data : [data]
+  for (const item of items) {
+    const errMsg = extractError(provider, item)
+    if (errMsg) throw new Error(redactText(errMsg, providers))
+  }
+
+  if (provider.protocol === 'openai') {
+    const msg = data?.choices?.[0]?.message || {}
+    const rawText = textFrom(msg.content)
+    const explicitR = textFrom(msg.reasoning_content ?? msg.reasoning)
+    let rText = explicitR
+    let text = rawText
+    if (!explicitR && rawText) {
+      const split = splitLeadingThink(rawText)
+      rText = split.reasoning
+      text = split.text
+    }
+    const toolCalls = (Array.isArray(msg.tool_calls) ? msg.tool_calls : [])
+      .map((tc, idx) => ({
+        id: tc?.id || `call_${idx}`,
+        name: tc?.function?.name || '',
+        arguments: safeParseArgs(tc?.function?.arguments),
+      }))
+      .filter(tc => tc.name)
+    return { protocol: 'openai', text, reasoning: rText, toolCalls, rawAssistant: msg }
+  }
+
+  if (provider.protocol === 'openai-responses') {
+    const output = Array.isArray(data?.output) ? data.output : []
+    const rText = extractReasoning(provider, data)
+    const text = extractDelta(provider, data, { streaming: false })
+    const toolCalls = output
+      .filter(item => item?.type === 'function_call' && item?.name)
+      .map((item, idx) => ({
+        id: item.call_id || item.id || `resp_fc_${idx}`,
+        name: item.name,
+        arguments: safeParseArgs(item.arguments),
+      }))
+    return { protocol: 'openai-responses', text, reasoning: rText, toolCalls, rawOutput: output }
+  }
+
+  if (provider.protocol === 'anthropic') {
+    const content = Array.isArray(data?.content) ? data.content : []
+    const rText = extractReasoning(provider, data)
+    const text = extractDelta(provider, data, { streaming: false })
+    const toolCalls = content
+      .filter(b => b?.type === 'tool_use' && b?.name)
+      .map((b, idx) => ({
+        id: b.id || `anth_tu_${idx}`,
+        name: b.name,
+        arguments: safeParseArgs(b.input),
+      }))
+    return { protocol: 'anthropic', text, reasoning: rText, toolCalls, rawContent: content }
+  }
+
+  const parts = Array.isArray(data?.candidates?.[0]?.content?.parts) ? data.candidates[0].content.parts : []
+  const rText = extractReasoning(provider, data)
+  const text = parts.filter(p => p && p.thought !== true && !p.functionCall).map(p => p.text || '').join('')
+  const toolCalls = parts
+    .filter(p => p?.functionCall?.name)
+    .map((p, idx) => ({
+      id: `gem_fc_${idx}`,
+      name: p.functionCall.name,
+      arguments: safeParseArgs(p.functionCall.args),
+    }))
+  return { protocol: 'gemini', text, reasoning: rText, toolCalls, rawParts: parts }
+}
+
+export async function probeModel(refOrQuery, { providers = loadCatalog(), timeoutMs = 15_000, healthStore = defaultHealthStore() } = {}) {
+  const provider = resolveModelRef(refOrQuery, providers)
+  const resolvedRef = `${provider.id}::${provider.model}`
+  const startedAt = Date.now()
+  try {
+    await completeTurn({
+      ref: { ...provider, maxTokens: 16 },
+      messages: [{ role: 'user', content: 'Reply with OK' }],
+      system: 'Reply briefly with OK.',
+      signal: AbortSignal.timeout(timeoutMs),
+      providers,
+    })
+    const latencyMs = Date.now() - startedAt
+    recordSuccess(resolvedRef, latencyMs, healthStore)
+    return { ref: resolvedRef, ok: true, latencyMs }
+  } catch (error) {
+    const latencyMs = Date.now() - startedAt
+    const err = redactText(error?.message || error, providers)
+    recordFailure(resolvedRef, err, healthStore)
+    return { ref: resolvedRef, ok: false, latencyMs, error: err }
+  }
 }

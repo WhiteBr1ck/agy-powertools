@@ -1,0 +1,567 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { describe, it } from 'node:test'
+import vm from 'node:vm'
+
+const runtimeSrc = fs.readFileSync(new URL('../runtime.js', import.meta.url), 'utf8')
+
+class FakeElement {
+  constructor(tag, doc) {
+    this.tagName = tag.toUpperCase()
+    this.ownerDocument = doc
+    this.parentElement = null
+    this.children = []
+    this.attrs = new Map()
+    this.style = {}
+    this._textContent = ''
+    this._innerHTML = ''
+    this.scrollTop = 0
+    this.scrollHeight = 100
+    this.clientHeight = 100
+    this.disabled = false
+    this.type = ''
+    this.open = false
+    this.value = ''
+  }
+  get id() { return this.attrs.get('id') || '' }
+  set id(v) { this.attrs.set('id', String(v)) }
+  get className() { return this.attrs.get('class') || '' }
+  set className(v) { this.attrs.set('class', String(v)) }
+  get title() { return this.attrs.get('title') || '' }
+  set title(v) { this.attrs.set('title', String(v)) }
+  get textContent() {
+    if (this.children.length) return this.children.map(c => c.textContent).join('')
+    return this._textContent
+  }
+  set textContent(v) {
+    this.children = []
+    this._innerHTML = ''
+    const str = String(v ?? '')
+    this._textContent = str
+    if (str) this.appendChild(new FakeTextNode(str))
+  }
+  get innerText() { return this.textContent }
+  set innerText(v) { this.textContent = v }
+  get innerHTML() { return this._innerHTML }
+  set innerHTML(v) { this._innerHTML = String(v ?? ''); this.children = []; this._textContent = '' }
+  setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === 'open') this.open = true }
+  getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null }
+  hasAttribute(k) { return this.attrs.has(k) }
+  removeAttribute(k) { this.attrs.delete(k); if (k === 'open') this.open = false }
+  appendChild(child) {
+    if (child.parentElement) child.remove()
+    child.parentElement = this
+    this.children.push(child)
+    return child
+  }
+  append(...nodes) { for (const n of nodes) if (n) this.appendChild(n) }
+  insertBefore(child, ref) {
+    if (child.parentElement) child.remove()
+    child.parentElement = this
+    const idx = ref ? this.children.indexOf(ref) : -1
+    if (idx === -1) this.children.push(child)
+    else this.children.splice(idx, 0, child)
+    return child
+  }
+  remove() {
+    if (!this.parentElement) return
+    const i = this.parentElement.children.indexOf(this)
+    if (i >= 0) this.parentElement.children.splice(i, 1)
+    this.parentElement = null
+  }
+  replaceWith(node) {
+    if (!this.parentElement) return
+    const p = this.parentElement
+    const i = p.children.indexOf(this)
+    if (node.parentElement) node.remove()
+    node.parentElement = p
+    p.children[i] = node
+    this.parentElement = null
+  }
+  replaceChildren(...nodes) {
+    for (const c of this.children) c.parentElement = null
+    this.children = []
+    this.append(...nodes)
+  }
+  contains(node) {
+    for (let n = node; n; n = n.parentElement) if (n === this) return true
+    return false
+  }
+  matches(sel) {
+    return sel.split(',').some(s => matchSimple(this, s.trim()))
+  }
+  closest(sel) {
+    for (let n = this; n; n = n.parentElement) if (n.matches(sel)) return n
+    return null
+  }
+  querySelectorAll(sel) {
+    const out = []
+    const walk = node => {
+      for (const c of node.children) {
+        if (matchSelector(c, sel, this)) out.push(c)
+        walk(c)
+      }
+    }
+    walk(this)
+    return out
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null }
+  click() {}
+  focus() {}
+  select() {}
+  dispatchEvent() { return true }
+}
+
+class FakeTextNode {
+  constructor(text) { this._text = String(text ?? ''); this.parentElement = null; this.children = [] }
+  get textContent() { return this._text }
+  matches() { return false }
+  closest() { return null }
+  remove() {
+    if (!this.parentElement) return
+    const i = this.parentElement.children.indexOf(this)
+    if (i >= 0) this.parentElement.children.splice(i, 1)
+    this.parentElement = null
+  }
+}
+
+function matchSingle(el, part) {
+  if (!part || part === '*') return true
+  if (!(el instanceof FakeElement)) return false
+  let rest = part
+  const notMatch = rest.match(/:not\(([^)]+)\)/)
+  if (notMatch) {
+    if (matchSingle(el, notMatch[1])) return false
+    rest = rest.replace(notMatch[0], '')
+  }
+  const tagM = rest.match(/^([a-zA-Z0-9_-]+)/)
+  if (tagM) {
+    if (el.tagName !== tagM[1].toUpperCase()) return false
+    rest = rest.slice(tagM[0].length)
+  }
+  const idM = rest.match(/#([a-zA-Z0-9_-]+)/)
+  if (idM) {
+    if (el.id !== idM[1]) return false
+    rest = rest.replace(idM[0], '')
+  }
+  const attrRe = /\[([a-zA-Z0-9_-]+)(?:(\*?=)"([^"]*)")?\]/g
+  let m
+  while ((m = attrRe.exec(rest)) !== null) {
+    const [, k, op, v] = m
+    if (v === undefined) { if (!el.hasAttribute(k)) return false }
+    else if (op === '*=') { if (!(el.getAttribute(k) || '').includes(v)) return false }
+    else { if (el.getAttribute(k) !== v) return false }
+  }
+  rest = rest.replace(attrRe, '')
+  const clsRe = /\.([a-zA-Z0-9_-]+)/g
+  while ((m = clsRe.exec(rest)) !== null) {
+    const classes = el.className.split(/\s+/).filter(Boolean)
+    if (!classes.includes(m[1])) return false
+  }
+  return true
+}
+
+function matchSimple(el, sel) {
+  const parts = sel.split(/\s+/).filter(Boolean)
+  if (parts.length === 1) return matchSingle(el, parts[0])
+  if (!matchSingle(el, parts[parts.length - 1])) return false
+  let cur = el.parentElement
+  for (let i = parts.length - 2; i >= 0; i--) {
+    let found = false
+    while (cur) {
+      if (matchSingle(cur, parts[i])) { found = true; cur = cur.parentElement; break }
+      cur = cur.parentElement
+    }
+    if (!found) return false
+  }
+  return true
+}
+
+function matchSelector(el, sel, scope) {
+  return sel.split(',').some(s => {
+    s = s.trim()
+    if (s.startsWith(':scope > ')) {
+      return el.parentElement === scope && matchSimple(el, s.slice(9).trim())
+    }
+    return matchSimple(el, s)
+  })
+}
+
+function createHarness({ seedLocalStorage = {}, initialPath = '/c/convA' } = {}) {
+  const store = new Map(Object.entries(seedLocalStorage))
+  let setItemCount = 0
+  const localStorage = {
+    getItem: k => store.has(k) ? store.get(k) : null,
+    setItem: (k, v) => { setItemCount++; store.set(k, String(v)) },
+    removeItem: k => store.delete(k),
+    getSetItemCount: () => setItemCount,
+    resetSetItemCount: () => { setItemCount = 0 },
+  }
+  const listeners = { doc: [], win: [] }
+  const doc = {
+    head: null, body: null, documentElement: null,
+    createElement(tag) { return new FakeElement(tag, doc) },
+    createTextNode(t) { return new FakeTextNode(t) },
+    getElementById(id) { return doc.documentElement.querySelector(`#${id}`) },
+    querySelector(sel) { return doc.documentElement.querySelector(sel) },
+    querySelectorAll(sel) { return doc.documentElement.querySelectorAll(sel) },
+    addEventListener(type, fn, cap) { listeners.doc.push({ type, fn, cap }) },
+    removeEventListener(type, fn, cap) {
+      const i = listeners.doc.findIndex(x => x.type === type && x.fn === fn && x.cap === cap)
+      if (i >= 0) listeners.doc.splice(i, 1)
+    },
+    dispatchEvent() {},
+    execCommand() { return true },
+  }
+  doc.documentElement = new FakeElement('html', doc)
+  doc.head = doc.documentElement.appendChild(new FakeElement('head', doc))
+  doc.body = doc.documentElement.appendChild(new FakeElement('body', doc))
+
+  const view = doc.body.appendChild(new FakeElement('div', doc))
+  view.setAttribute('data-testid', 'conversation-view')
+  const thread = view.appendChild(new FakeElement('div', doc))
+  thread.className = 'relative flex flex-col gap-y-3'
+
+  const composer = doc.body.appendChild(new FakeElement('div', doc))
+  composer.setAttribute('data-testid', 'agent-input-box')
+  const editor = composer.appendChild(new FakeElement('div', doc))
+  editor.setAttribute('contenteditable', 'true')
+  editor.setAttribute('data-lexical-editor', 'true')
+  const trigger = composer.appendChild(new FakeElement('button', doc))
+  trigger.setAttribute('data-testid', 'model-selector-trigger')
+  trigger.setAttribute('aria-label', 'Select model, current: Gemini 4 Neon')
+  trigger.setAttribute('title', 'Gemini 4 Neon')
+  const nativeSpan = trigger.appendChild(new FakeElement('span', doc))
+  nativeSpan.textContent = 'Gemini 4 Neon'
+
+  const panel = doc.body.appendChild(new FakeElement('div', doc))
+  panel.setAttribute('data-testid', 'model-selector-panel')
+
+  const bridgeCalls = []
+  const timers = []
+  const location = { pathname: initialPath }
+  let fakeSteps = []
+  const sandbox = {
+    window: null,
+    document: doc,
+    location,
+    localStorage,
+    CSS: { escape: s => String(s) },
+    MutationObserver: class { constructor(cb) { this.cb = cb } observe() {} disconnect() {} },
+    KeyboardEvent: class { constructor(t, o) { this.type = t; Object.assign(this, o) } },
+    InputEvent: class { constructor(t, o) { this.type = t; Object.assign(this, o) } },
+    getComputedStyle: () => ({ overflowY: 'auto' }),
+    navigator: { clipboard: { writeText: () => Promise.resolve() } },
+    crypto: { randomUUID: () => 'uuid-test-1' },
+    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); timers.push(t); return t },
+    clearTimeout,
+    setInterval: (fn, ms) => { const t = setInterval(fn, ms); timers.push(t); return t },
+    clearInterval,
+    __agySupplierBridge: payload => bridgeCalls.push(JSON.parse(payload)),
+    console,
+  }
+  // Attach fake React fiber so nativeDialogMessages reads structured trajectory steps
+  composer.__reactFiber$test = {
+    tag: 10,
+    memoizedProps: {
+      value: {
+        startCascade: async () => {},
+        sendUserCascadeMessage: async () => {},
+        getCascadeTrajectory: async () => ({ trajectory: { steps: fakeSteps } }),
+        navigate: async () => {},
+        buildRouteTree: () => {},
+      },
+    },
+    return: null,
+  }
+  sandbox.window = {
+    addEventListener(type, fn, cap) { listeners.win.push({ type, fn, cap }) },
+    removeEventListener(type, fn, cap) {
+      const i = listeners.win.findIndex(x => x.type === type && x.fn === fn && x.cap === cap)
+      if (i >= 0) listeners.win.splice(i, 1)
+    },
+  }
+  sandbox.globalThis = sandbox
+  vm.createContext(sandbox)
+  vm.runInContext(runtimeSrc, sandbox)
+  sandbox.__agySupplier.setCatalog([{
+    id: 'p1', name: 'workbuddy', protocol: 'openai',
+    models: [{ ref: 'p1::glm-5.3', label: 'workbuddy / glm-5.3', provider: 'workbuddy', model: 'glm-5.3' }],
+  }])
+
+  const clickEl = el => listeners.win.find(l => l.type === 'click').fn({
+    target: el, preventDefault() {}, stopImmediatePropagation() {},
+  })
+  const sendText = async txt => {
+    editor.textContent = txt
+    listeners.doc.find(l => l.type === 'keydown').fn({
+      key: 'Enter', shiftKey: false, isComposing: false, target: editor,
+      preventDefault() {}, stopImmediatePropagation() {},
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+
+  return {
+    sandbox, doc, trigger, panel, composer, editor, thread, view, location, localStorage, listeners, bridgeCalls,
+    setFakeSteps: steps => { fakeSteps = steps },
+    clickEl,
+    sendText,
+    cleanup() { sandbox.__agySupplier?.dispose?.(); for (const t of timers) { clearInterval(t); clearTimeout(t) } },
+  }
+}
+
+describe('runtime.js DOM, routing, streaming, context, and UX fixes', () => {
+  it('preserves native trigger and restores original attributes on dispose() and native model switch', async () => {
+    const env = createHarness()
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    assert.equal(env.trigger.getAttribute('data-agy-supplier-active'), 'true')
+    assert.match(env.trigger.title, /供应商模型/)
+
+    // Switch back to native model via effort option
+    const nativeOpt = env.panel.appendChild(env.doc.createElement('button'))
+    nativeOpt.setAttribute('data-testid', 'model-selector-effort-option')
+    env.clickEl(nativeOpt)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(env.sandbox.__agySupplier.state().selected, null)
+    assert.equal(env.trigger.title, 'Gemini 4 Neon')
+    assert.equal(env.trigger.getAttribute('aria-label'), 'Select model, current: Gemini 4 Neon')
+
+    // Re-select and dispose
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    env.sandbox.__agySupplier.dispose()
+    const trig = env.doc.querySelector('[data-testid="model-selector-trigger"]')
+    assert.ok(trig)
+    assert.equal(trig.getAttribute('data-agy-supplier-active'), null)
+    assert.equal(trig.title, 'Gemini 4 Neon')
+    assert.equal(env.doc.getElementById('agy-supplier-style'), null)
+    env.cleanup()
+  })
+
+  it('ignores unrelated [role="menuitemradio"] when panel is closed, but clears selection on nested submenu portal when panel is open', async () => {
+    const env = createHarness()
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    assert.ok(env.sandbox.__agySupplier.state().selected)
+
+    // Close panel -> unrelated menuitemradio must NOT clear supplier selection
+    env.panel.remove()
+    const outsideRadio = env.doc.body.appendChild(env.doc.createElement('div'))
+    outsideRadio.setAttribute('role', 'menuitemradio')
+    env.clickEl(outsideRadio)
+    assert.equal(env.sandbox.__agySupplier.state().selected?.ref, 'p1::glm-5.3')
+
+    // Re-open panel -> nested Radix submenu portal [role="menuitemradio"] outside panel MUST clear selection
+    env.doc.body.appendChild(env.panel)
+    const portalRadio = env.doc.body.appendChild(env.doc.createElement('div'))
+    portalRadio.setAttribute('role', 'menuitemradio')
+    env.clickEl(portalRadio)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(env.sandbox.__agySupplier.state().selected, null)
+    env.cleanup()
+  })
+
+  it('supports single-open reasoning pre-selection before selecting supplier model', () => {
+    const env = createHarness()
+    const highBtn = env.panel.querySelector('[data-agy-supplier-effort="high"]')
+    assert.ok(highBtn)
+    env.clickEl(highBtn)
+    assert.equal(env.sandbox.__agySupplier.state().pendingReasoning, 'high')
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    assert.equal(env.sandbox.__agySupplier.state().selected?.ref, 'p1::glm-5.3')
+    assert.equal(env.sandbox.__agySupplier.state().reasoning, 'high')
+    assert.equal(env.localStorage.getItem('agySupplierReasoning:p1::glm-5.3'), 'high')
+    env.cleanup()
+  })
+
+  it('isolates selection across SPA route changes and cleans stale zombie pending turns on load', async () => {
+    const env = createHarness({
+      seedLocalStorage: {
+        'agySupplierHistory:convA': JSON.stringify([{ id: 'z1', prompt: 'old', answer: '', pending: true }]),
+      },
+    })
+    const histA = JSON.parse(env.localStorage.getItem('agySupplierHistory:convA'))
+    assert.equal(histA[0].pending, false)
+    assert.match(histA[0].error, /连接已中断/)
+
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    assert.equal(env.sandbox.__agySupplier.state().selected?.ref, 'p1::glm-5.3')
+
+    env.location.pathname = '/c/convB'
+    env.listeners.win.find(l => l.type === 'popstate').fn()
+    assert.equal(env.sandbox.__agySupplier.state().selected, null)
+
+    env.location.pathname = '/c/convA'
+    env.listeners.win.find(l => l.type === 'popstate').fn()
+    assert.equal(env.sandbox.__agySupplier.state().selected?.ref, 'p1::glm-5.3')
+    env.cleanup()
+  })
+
+  it('routes delta/complete to originating conversationId even after switching routes mid-stream', async () => {
+    const env = createHarness()
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    await env.sendText('hello convA')
+    const reqId = env.bridgeCalls[0].requestId
+
+    // Switch to convB while streaming
+    env.location.pathname = '/c/convB'
+    env.listeners.win.find(l => l.type === 'popstate').fn()
+
+    assert.equal(env.sandbox.__agySupplierHost.delta(reqId, 'Answer in A', 'convA'), true)
+    assert.equal(env.sandbox.__agySupplierHost.complete(reqId, 'Answer in A', 'convA', 'Think in A'), true)
+
+    const histA = JSON.parse(env.localStorage.getItem('agySupplierHistory:convA'))
+    assert.equal(histA[0].pending, false)
+    assert.equal(histA[0].answer, 'Answer in A')
+    assert.equal(histA[0].trace, 'Think in A')
+    env.cleanup()
+  })
+
+  it('throttles localStorage writes during streaming, shows 正在思考…, and preserves <details open> on complete', async () => {
+    const env = createHarness()
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    await env.sendText('stream perf')
+    const reqId = env.bridgeCalls[0].requestId
+
+    env.localStorage.resetSetItemCount()
+    for (let i = 0; i < 20; i++) env.sandbox.__agySupplierHost.reasoning(reqId, 'r')
+    const bodyWhileThinking = env.doc.querySelector('.agy-supplier-body')
+    assert.match(bodyWhileThinking.textContent, /正在思考…/)
+
+    const detailsBefore = env.doc.querySelector('.agy-supplier-thinking')
+    detailsBefore.setAttribute('open', '')
+    for (let i = 0; i < 40; i++) env.sandbox.__agySupplierHost.delta(reqId, 'x')
+    // Throttled: far fewer than 60 synchronous writes
+    assert.ok(env.localStorage.getSetItemCount() <= 4, `Expected throttled writes <= 4, got ${env.localStorage.getSetItemCount()}`)
+
+    env.sandbox.__agySupplierHost.complete(reqId, 'x'.repeat(40), 'convA', 'r'.repeat(20))
+    const detailsAfter = env.doc.querySelector('.agy-supplier-thinking')
+    assert.equal(detailsAfter.open, true)
+    env.cleanup()
+  })
+
+  it('renders CRLF code fences, inline code/URL with *, H5, HR, tables, and code copy buttons', async () => {
+    const env = createHarness()
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    await env.sendText('md test')
+    const reqId = env.bridgeCalls[0].requestId
+    const md = [
+      'Code: `a * b * c`',
+      'Link: [doc](https://ex.com/a*b*c)',
+      '##### Heading5',
+      '---',
+      '| K | V |',
+      '|---|---|',
+      '| 1 | ~~old~~ |',
+      '```js',
+      'const x = 1',
+      '```',
+    ].join('\r\n')
+    env.sandbox.__agySupplierHost.complete(reqId, md, 'convA')
+    const html = env.doc.querySelector('.agy-supplier-body').innerHTML
+    assert.ok(html.includes('<code>a * b * c</code>'))
+    assert.ok(html.includes('href="https://ex.com/a*b*c"'))
+    assert.ok(html.includes('<h5>Heading5</h5>'))
+    assert.ok(html.includes('<hr>'))
+    assert.ok(html.includes('<table>'))
+    assert.ok(html.includes('<del>old</del>'))
+    assert.ok(html.includes('data-agy-supplier-copy-code'))
+    assert.ok(html.includes('<pre data-lang="js"><code>const x = 1</code></pre>'))
+    env.cleanup()
+  })
+
+  it('interleaves native and supplier context chronologically and enforces alternating user-first roles', async () => {
+    const env = createHarness({
+      seedLocalStorage: {
+        'agySupplierHistory:convA': JSON.stringify([
+          { id: 't1', prompt: 'sup Q1', answer: 'sup A1', nativeCountAtSend: 2, pending: false },
+          { id: 't2', prompt: 'stopped Q', answer: '', stopped: true, nativeCountAtSend: 2, pending: false },
+        ]),
+      },
+    })
+    env.setFakeSteps([
+      { step: { case: 'userInput', value: { userResponse: 'nat Q1' } } },
+      { step: { case: 'plannerResponse', value: { response: 'nat A1' } } },
+      { step: { case: 'userInput', value: { userResponse: 'nat Q2' } } },
+      { step: { case: 'plannerResponse', value: { response: 'nat A2' } } },
+    ])
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    await env.sendText('final Q')
+    const sent = env.bridgeCalls[0].messages
+    assert.deepEqual(sent.map(m => [m.role, m.content]), [
+      ['user', 'nat Q1'],
+      ['assistant', 'nat A1'],
+      ['user', 'sup Q1'],
+      ['assistant', 'sup A1'],
+      ['user', 'nat Q2'],
+      ['assistant', 'nat A2'],
+      ['user', 'final Q'],
+    ])
+    env.cleanup()
+  })
+
+  it('supports retry, delete, and stop fallback when sidecar does not respond', async () => {
+    const env = createHarness()
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    await env.sendText('first try')
+    const req1 = env.bridgeCalls[0].requestId
+    env.sandbox.__agySupplierHost.complete(req1, 'done1', 'convA')
+
+    // Retry
+    const retryBtn = env.doc.querySelector('[data-agy-supplier-retry]')
+    assert.ok(retryBtn)
+    env.clickEl(retryBtn)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(env.bridgeCalls.length, 2)
+    assert.equal(env.bridgeCalls[1].messages.at(-1).content, 'first try')
+
+    // Delete first turn
+    const delBtn = env.doc.querySelector(`[data-agy-supplier-delete="${req1}"]`)
+    env.clickEl(delBtn)
+    const histAfterDel = JSON.parse(env.localStorage.getItem('agySupplierHistory:convA'))
+    assert.equal(histAfterDel.some(t => t.id === req1), false)
+
+    // Stop button disables and switches label + attachment warning + status close button
+    const att = env.composer.appendChild(env.doc.createElement('img'))
+    att.setAttribute('src', 'x.png')
+    await env.sendText('with attachment')
+    const statusBox = env.doc.querySelector('[data-agy-supplier-status]')
+    assert.ok(statusBox)
+    assert.match(statusBox.textContent, /不支持转发图片或文件附件/)
+    env.clickEl(statusBox.querySelector('[data-agy-supplier-close-status]'))
+    assert.equal(env.doc.querySelector('[data-agy-supplier-status]'), null)
+
+    const stopBtn = env.doc.querySelector('[data-agy-supplier-stop]')
+    assert.ok(stopBtn)
+    env.clickEl(stopBtn)
+    assert.equal(stopBtn.disabled, true)
+    assert.equal(stopBtn.textContent, '正在停止…')
+    env.cleanup()
+  })
+
+  it('renders and toggles the 2 hybrid mix switches inside model selector, syncing bridge & trigger badge', () => {
+    const env = createHarness()
+    const blindToggle = env.panel.querySelector('[data-agy-supplier-mix-toggle="blindReviewMix"]')
+    const swarmToggle = env.panel.querySelector('[data-agy-supplier-mix-toggle="swarmMix"]')
+    assert.ok(blindToggle)
+    assert.ok(swarmToggle)
+    assert.equal(blindToggle.getAttribute('aria-checked'), 'false')
+    assert.equal(env.trigger.getAttribute('data-agy-supplier-mix-on'), null)
+
+    env.clickEl(blindToggle)
+    assert.equal(env.panel.querySelector('[data-agy-supplier-mix-toggle="blindReviewMix"]').getAttribute('aria-checked'), 'true')
+    assert.equal(env.trigger.getAttribute('data-agy-supplier-mix-on'), 'true')
+    assert.deepEqual(env.bridgeCalls.at(-1), { type: 'setMixConfig', blindReviewMix: true, swarmMix: false })
+    assert.deepEqual(JSON.parse(env.localStorage.getItem('agySupplierMixConfig')), { blindReviewMix: true, swarmMix: false })
+
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-mix-toggle="swarmMix"]'))
+    assert.equal(env.sandbox.__agySupplier.state().mixConfig.swarmMix, true)
+
+    env.sandbox.__agySupplier.setMixConfig({ blindReviewMix: false, swarmMix: false })
+    assert.equal(env.trigger.getAttribute('data-agy-supplier-mix-on'), null)
+
+    env.sandbox.__agySupplier.setMixConfig({ blindReviewMix: true, swarmMix: false })
+    assert.equal(env.trigger.getAttribute('data-agy-supplier-mix-on'), 'true')
+    env.sandbox.__agySupplier.dispose()
+    assert.equal(env.trigger.getAttribute('data-agy-supplier-mix-on'), null)
+    env.cleanup()
+  })
+})
