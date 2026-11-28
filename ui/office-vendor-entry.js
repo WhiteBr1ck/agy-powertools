@@ -220,7 +220,7 @@ export function sanitizeOfficeHtml(html) {
 export async function renderDocx(data, container, styleContainer = null, options = {}) {
   const result = await renderAsync(data, container, styleContainer, {
     className: 'agy-docx',
-    inWrapper: true,
+    inWrapper: false,
     ignoreWidth: false,
     ignoreHeight: false,
     ignoreFonts: false,

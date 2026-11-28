@@ -498,6 +498,7 @@ test('mixed self-closing and nested xf styles, multi-section currency, suffix li
     assert.equal(uiSrc.includes('heading" i'), true, `${uiFile} must match heading outline case-insensitively`);
     assert.equal(uiSrc.includes('style.zoom') || uiSrc.includes('zoom: zoom / 100'), true, `${uiFile} must use CSS zoom instead of transform scale`);
   }
+  assert.equal(readFileSync('ui/office-vendor-entry.js', 'utf8').includes('inWrapper: false'), true, 'Word renderDocx must disable grey inWrapper div');
   const nativePreviewSrc = readFileSync('lib/native-office-preview.js', 'utf8');
   assert.equal(nativePreviewSrc.includes('agy-op-backdrop'), false, 'native office preview must embed without floating backdrop');
   assert.equal(nativePreviewSrc.includes('agy-op-dock-fallback'), false, 'native office preview must not use dock-fallback fixed overlay');
@@ -577,6 +578,7 @@ function createMockElement(tagName, { id = '', className = '', attrs = {}, style
         if (part === '.relative.flex-1.flex.min-w-0.h-full') return ['relative', 'flex-1', 'flex', 'min-w-0', 'h-full'].every(c => classSet.has(c));
         if (part === '[data-agy-powertools-root]') return Boolean(el.dataset.agyPowertoolsRoot);
         if (part === '[role="menuitem"]') return attrMap.get('role') === 'menuitem';
+        if (part === 'style' || part === 'div') return el.tagName === part.toUpperCase();
         return false;
       });
     },
@@ -654,6 +656,7 @@ test('native office preview supports cross-platform file__ normalization, multi-
   let renderCount = 0;
   let unmountCount = 0;
   const ctx = vm.createContext({
+    __agyLoadOfficeVendor: () => ({}),
     React: {
       createElement: (type, props, ...children) => ({ type, props, children }),
       useState: init => [typeof init === 'function' ? init() : init, () => {}],
@@ -755,7 +758,7 @@ test('native office preview supports cross-platform file__ normalization, multi-
   subbar.remove();
   assert.equal(findEditorBodyCell(rightPane), bodyOuter);
 
-  // 6. dispose() 必须还原 history.pushState、清除监听器/观察者/定时器、卸载剩余实例
+  // 6. dispose() 必须还原 history.pushState、清除监听器/观察者/定时器、卸载剩余实例并清理样式与 vendor 缓存
   api.dispose();
   assert.equal(unmountCount, 2);
   assert.equal(listeners.size, 0);
@@ -765,6 +768,8 @@ test('native office preview supports cross-platform file__ normalization, multi-
   assert.equal(history.pushState, originalPushState);
   assert.equal(history.replaceState, originalReplaceState);
   assert.equal(editorCell.classList.contains('agy-op-rel-host'), false);
+  assert.equal(ctx.document.getElementById('agy-office-preview-styles'), null);
+  assert.equal(ctx.__agyLoadOfficeVendor, undefined);
 });
 
 test('parseXlsxBuffer handles self-closing empty cells/rows/t tags, escaped currency, and locale currency brackets', () => {
