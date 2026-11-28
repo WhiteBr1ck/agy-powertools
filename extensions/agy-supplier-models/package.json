@@ -1,0 +1,20 @@
+{
+  "name": "agy-supplier-models",
+  "version": "1.0.6",
+  "private": true,
+  "description": "Direct custom supplier models in Antigravity's native model selector.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WhiteBr1ck/agy-powertools.git",
+    "directory": "extensions/agy-supplier-models"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "package": "node scripts/package.mjs"
+  }
+}

@@ -118,6 +118,14 @@
 
 ---
 
+## 可选扩展
+
+以下扩展独立安装，不包含在主安装包中：
+
+- **供应商模型直连**：[extensions/agy-supplier-models](extensions/agy-supplier-models/README.md) 把 Powertools 中已配置的自定义供应商模型加入 Antigravity 原生模型选择器，并支持在原生会话中直接收发；适用于需要把 WorkBuddy、百度搭子等供应商作为主聊天模型使用的场景。
+
+---
+
 ## 安装与卸载
 
 > 环境要求：先安装并启动过一次 Antigravity。优先使用本机 Node.js `>= 22.13`，没有时自动使用客户端自带的 `agy-node`，无需 `npm install` 或管理员权限。

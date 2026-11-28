@@ -1,0 +1,582 @@
+(() => {
+  const VERSION = '1.0.6'
+  const ROOT = 'data-agy-supplier'
+  if (globalThis.__agySupplier?.version === VERSION) { globalThis.__agySupplier.ping?.(); return 'already-installed' }
+  globalThis.__agySupplier?.dispose?.()
+
+  const state = {
+    version: VERSION,
+    catalog: [],
+    selected: null,
+    pending: new Set(),
+    observers: [],
+    timer: null,
+    bridgeReady: false,
+    creating: false,
+  }
+
+  const conversationId = () => {
+    const match = location.pathname.match(/\/c\/([a-zA-Z0-9_-]+)/)
+    return match ? match[1] : location.pathname
+  }
+  const selectionKey = () => `agySupplierSelection:${conversationId()}`
+  const historyKey = () => `agySupplierHistory:${conversationId()}`
+  const findTrigger = () => document.querySelector('[data-testid="model-selector-trigger"]')
+  const findComposer = () => document.querySelector('[data-testid="agent-input-box"]')
+  const findEditor = () => findComposer()?.querySelector('[contenteditable="true"][data-lexical-editor="true"]')
+  const hasConversationView = () => Boolean(document.querySelector('[data-testid="conversation-view"]'))
+  const allModels = () => state.catalog.flatMap(p => (p.models || []).map(m => ({ ...m, providerId: p.id, providerName: p.name })))
+  const modelByRef = ref => allModels().find(m => m.ref === ref) || null
+
+  function fiberValue(anchor, predicate) {
+    const fiber = anchor?.[Object.keys(anchor).find(key => key.startsWith('__reactFiber$'))]
+    for (let node = fiber; node; node = node.return) {
+      const value = node.tag === 10 ? node.memoizedProps?.value : undefined
+      if (value && predicate(value)) return value
+    }
+    return null
+  }
+  function nativeService() {
+    return fiberValue(findComposer(), value => typeof value.startCascade === 'function' && typeof value.sendUserCascadeMessage === 'function')
+  }
+  function nativeRouter() {
+    return fiberValue(findComposer(), value => typeof value.navigate === 'function' && typeof value.buildRouteTree === 'function')
+  }
+  function canCreateConversation() {
+    return Boolean(nativeService()?.startCascade && nativeRouter()?.navigate)
+  }
+  function showLandingStatus(text, error = false) {
+    let node = document.querySelector('[data-agy-supplier-status]')
+    if (!node) {
+      node = document.createElement('div')
+      node.setAttribute('data-agy-supplier-status', '')
+      document.body.appendChild(node)
+    }
+    node.textContent = text
+    if (error) node.setAttribute('data-error', '')
+    else node.removeAttribute('data-error')
+    return node
+  }
+  function clearLandingStatus() { document.querySelectorAll('[data-agy-supplier-status]').forEach(el => el.remove()) }
+  function restoreEditorText(editor, text) {
+    try {
+      editor.focus()
+      document.execCommand('insertText', false, text)
+    } catch {}
+  }
+  async function createLandingConversation() {
+    const service = nativeService()
+    const router = nativeRouter()
+    if (!service?.startCascade || !router?.navigate) throw new Error('当前页面无法自动创建会话')
+    const id = crypto.randomUUID()
+    await service.startCascade({ cascadeId: id, trajectoryType: 2, source: 1 })
+    await router.navigate({ to: `/c/${id}` })
+    for (let i = 0; i < 60; i++) {
+      if (hasConversationView()) {
+        await new Promise(resolve => setTimeout(resolve, 250))
+        return id
+      }
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    throw new Error('会话已创建，但聊天界面未加载')
+  }
+
+  function loadSelection() {
+    try {
+      const ref = localStorage.getItem(selectionKey())
+      if (!ref) return null
+      return modelByRef(ref) || { ref, label: ref.replace('::', ' / '), providerId: ref.split('::')[0], model: ref.split('::')[1] }
+    } catch { return null }
+  }
+  function saveSelection(selection) {
+    state.selected = selection
+    try {
+      if (selection) localStorage.setItem(selectionKey(), selection.ref)
+      else localStorage.removeItem(selectionKey())
+    } catch {}
+    applyTrigger()
+    refreshMenu(true)
+  }
+  function readHistory(key = historyKey()) {
+    try {
+      const value = JSON.parse(localStorage.getItem(key) || '[]')
+      return Array.isArray(value) ? value.filter(x => x && typeof x === 'object') : []
+    } catch { return [] }
+  }
+  function writeHistory(history, key = historyKey()) {
+    try { localStorage.setItem(key, JSON.stringify(history.slice(-80))) } catch {}
+  }
+  const uid = () => `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+
+  function css() {
+    if (document.getElementById('agy-supplier-style')) return
+    const style = document.createElement('style')
+    style.id = 'agy-supplier-style'
+    style.textContent = `
+      [data-agy-supplier-active="true"]{font-size:0!important;gap:0!important}
+      [data-agy-supplier-active="true"] > *:not(.agy-supplier-selected-label){display:none!important}
+      .agy-supplier-selected-label{display:flex;align-items:center;gap:5px;min-width:0;max-width:240px;font-size:13px!important;line-height:18px!important}
+      .agy-supplier-selected-label b{width:7px;height:7px;border-radius:50%;background:#22c55e;flex:none;box-shadow:0 0 0 2px rgba(34,197,94,.18)}
+      .agy-supplier-selected-label span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      [data-agy-supplier-menu]{border-top:1px solid var(--border,rgba(128,128,128,.2));margin-top:4px;padding-top:4px;display:flex;flex-direction:column;gap:1px;min-height:0}
+      [data-agy-supplier-heading]{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 8px 2px;font-size:11px;line-height:16px;color:var(--muted-foreground,#888);font-weight:600}
+      [data-agy-supplier-heading] small{font-weight:400;opacity:.8}
+      [data-agy-supplier-group]{padding:1px 8px 1px;font-size:10px;line-height:16px;color:var(--muted-foreground,#888);opacity:.85;text-transform:uppercase;letter-spacing:.02em}
+      [data-agy-supplier-item]{appearance:none;border:0;background:transparent;color:inherit;text-align:left;width:100%;display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;cursor:pointer;font-size:13px;line-height:18px;outline:none}
+      [data-agy-supplier-item]:hover,[data-agy-supplier-item][data-active="true"]{background:var(--secondary,rgba(128,128,128,.12));color:var(--foreground,inherit)}
+      [data-agy-supplier-item] .model{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      [data-agy-supplier-item] .tick{width:14px;text-align:center;color:#22c55e;font-weight:700}
+      [data-agy-supplier-item] .kind{font-size:10px;padding:0 5px;border:1px solid var(--border,rgba(128,128,128,.3));border-radius:4px;opacity:.65;flex:none}
+      [data-agy-supplier-empty]{padding:8px;font-size:12px;color:var(--muted-foreground,#888);line-height:18px}
+      .agy-supplier-turn{width:100%;display:flex;flex-direction:column;gap:10px;padding-top:20px}
+      .agy-supplier-user{display:flex;justify-content:flex-end}
+      .agy-supplier-user>div{max-width:min(82%,760px);border-radius:14px;padding:9px 13px;background:var(--secondary,rgba(128,128,128,.14));white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:21px;user-select:text}
+      .agy-supplier-assistant{max-width:min(100%,900px);display:flex;flex-direction:column;gap:7px}
+      .agy-supplier-meta{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--muted-foreground,#888);line-height:18px;flex-wrap:wrap}
+      .agy-supplier-meta b{color:#22c55e;font-size:12px}
+      .agy-supplier-body{padding:2px 2px 0;font-size:14px;line-height:1.68;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+      .agy-supplier-body[data-error]{color:var(--error,#dc2626)}
+      .agy-supplier-caret{display:inline-block;width:6px;height:14px;margin-left:2px;vertical-align:-2px;background:currentColor;animation:agySupplierBlink 1s steps(2,end) infinite;opacity:.5}
+      [data-agy-supplier-status]{position:fixed;left:50%;bottom:152px;transform:translateX(-50%);z-index:80;max-width:min(520px,90vw);padding:9px 14px;border-radius:10px;border:1px solid var(--border,rgba(128,128,128,.28));background:var(--card,#1d1d1f);color:var(--foreground,#eee);font-size:12px;line-height:18px;box-shadow:0 8px 28px rgba(0,0,0,.25);display:flex;align-items:center;gap:8px}
+      [data-agy-supplier-status]::before{content:'';width:8px;height:8px;border-radius:50%;background:#22c55e;flex:none}
+      [data-agy-supplier-status][data-error]::before{background:#ef4444}
+      @keyframes agySupplierBlink{50%{opacity:0}}
+    `
+    document.head.appendChild(style)
+  }
+
+  function applyTrigger() {
+    const trigger = findTrigger()
+    if (!trigger) return
+    const selected = state.selected
+    let label = trigger.querySelector(':scope > .agy-supplier-selected-label')
+    if (!selected) {
+      trigger.removeAttribute('data-agy-supplier-active')
+      label?.remove()
+      return
+    }
+    trigger.setAttribute('data-agy-supplier-active', 'true')
+    if (!label) {
+      label = document.createElement('span')
+      label.className = 'agy-supplier-selected-label'
+      label.append(document.createElement('b'), document.createElement('span'))
+      trigger.appendChild(label)
+    }
+    label.querySelector('span').textContent = selected.label
+    trigger.setAttribute('aria-label', `Select model, current: ${selected.label}`)
+    trigger.setAttribute('title', `供应商模型：${selected.label}`)
+  }
+
+  function menuClass() {
+    const item = document.querySelector('[data-testid="model-selector-panel"] [role="menuitem"]')
+    return item?.className || 'agy-overlay-item'
+  }
+
+  function refreshMenu(force = false) {
+    const panel = document.querySelector('[data-testid="model-selector-panel"]')
+    if (!panel) return
+    const scroll = panel.querySelector('.flex.flex-col.flex-grow.min-h-0') || panel
+    let section = panel.querySelector('[data-agy-supplier-menu]')
+    const signature = JSON.stringify([state.catalog, state.selected?.ref || ''])
+    if (section && !force && section.getAttribute('data-signature') === signature) return
+    if (!section) {
+      section = document.createElement('div')
+      section.setAttribute('data-agy-supplier-menu', '')
+      scroll.appendChild(section)
+    }
+    section.setAttribute('data-signature', signature)
+    section.replaceChildren()
+    const heading = document.createElement('div')
+    heading.setAttribute('data-agy-supplier-heading', '')
+    const title = document.createElement('span')
+    title.textContent = '供应商模型'
+    const count = document.createElement('small')
+    count.textContent = `${allModels().length} 个`
+    heading.append(title, count)
+    section.appendChild(heading)
+
+    if (!state.catalog.length) {
+      const empty = document.createElement('div')
+      empty.setAttribute('data-agy-supplier-empty', '')
+      empty.textContent = '未读取到供应商。请先在 Powertools → 高级功能中添加供应商和模型，或编辑 ~/.gemini/antigravity/plugin_data/agy-supplier-models/config.json。'
+      section.appendChild(empty)
+      return
+    }
+
+    for (const provider of state.catalog) {
+      if (!provider.models?.length) continue
+      const group = document.createElement('div')
+      group.setAttribute('data-agy-supplier-group', '')
+      group.textContent = provider.name
+      section.appendChild(group)
+      for (const model of provider.models) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.setAttribute('role', 'menuitem')
+        button.setAttribute('data-agy-supplier-item', '')
+        button.setAttribute('data-ref', model.ref)
+        if (state.selected?.ref === model.ref) button.setAttribute('data-active', 'true')
+        const tick = document.createElement('span')
+        tick.className = 'tick'
+        tick.textContent = state.selected?.ref === model.ref ? '✓' : ''
+        const text = document.createElement('span')
+        text.className = 'model'
+        text.textContent = model.model
+        text.title = model.label
+        const kind = document.createElement('span')
+        kind.className = 'kind'
+        kind.textContent = provider.protocol === 'openai' ? 'OpenAI' : provider.protocol
+        button.append(tick, text, kind)
+        section.appendChild(button)
+      }
+    }
+  }
+
+  function closeMenu() {
+    const trigger = findTrigger()
+    if (trigger?.getAttribute('aria-expanded') === 'true') trigger.click()
+    else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  }
+
+  function selectFromMenu(ref) {
+    const model = modelByRef(ref)
+    if (!model) return
+    saveSelection(model)
+    closeMenu()
+  }
+
+  function ensureBindings() {
+    const bridge = globalThis.__agySupplierBridge
+    if (typeof bridge === 'function') state.bridgeReady = true
+    return state.bridgeReady
+  }
+
+  function renderTurn(turn, { live = false } = {}) {
+    const section = document.createElement('section')
+    section.className = 'agy-supplier-turn'
+    section.setAttribute('data-agy-supplier-turn', turn.id)
+    section.setAttribute('data-agy-supplier-conversation', conversationId())
+    if (turn.pending) section.setAttribute('data-agy-supplier-pending', 'true')
+    const user = document.createElement('div')
+    user.className = 'agy-supplier-user'
+    const bubble = document.createElement('div')
+    bubble.textContent = turn.prompt
+    user.appendChild(bubble)
+    const assistant = document.createElement('div')
+    assistant.className = 'agy-supplier-assistant'
+    const meta = document.createElement('div')
+    meta.className = 'agy-supplier-meta'
+    const mark = document.createElement('b')
+    mark.textContent = '◆'
+    const name = document.createElement('span')
+    name.textContent = turn.label
+    const tag = document.createElement('span')
+    tag.textContent = '· 供应商直连'
+    const time = document.createElement('span')
+    time.textContent = new Date(turn.at || Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    meta.append(mark, name, tag, time)
+    const body = document.createElement('div')
+    body.className = 'agy-supplier-body'
+    body.textContent = turn.answer || (turn.pending ? '正在连接供应商…' : '')
+    if (turn.error) body.setAttribute('data-error', '')
+    if (turn.pending) {
+      const caret = document.createElement('span')
+      caret.className = 'agy-supplier-caret'
+      body.appendChild(caret)
+    }
+    assistant.append(meta, body)
+    section.append(user, assistant)
+    if (live) {
+      const thread = findThread()
+      if (thread) {
+        thread.appendChild(section)
+        scrollConversationToBottom()
+      }
+    }
+    return section
+  }
+
+  function findThread() {
+    const view = document.querySelector('[data-testid="conversation-view"]')
+    if (!view) return null
+    const lastUser = [...view.querySelectorAll('[data-testid="user-input-step"]')].at(-1)
+    for (let node = lastUser?.parentElement; node && node !== view; node = node.parentElement) {
+      const cls = String(node.className || '')
+      if (cls.includes('gap-y-3') && node.querySelectorAll('[data-turn-content]').length) return node
+    }
+    const thread = [...view.querySelectorAll('.relative.flex.flex-col.gap-y-3, .flex.flex-col.gap-y-3')]
+      .find(node => !node.closest('.agy-supplier-turn'))
+    if (thread) return thread
+    return view.querySelector('.h-full.overflow-y-auto > div') || view.children[1] || view
+  }
+
+  function scrollConversationToBottom() {
+    const view = document.querySelector('[data-testid="conversation-view"]')
+    const thread = findThread()
+    if (view) view.scrollTop = view.scrollHeight
+    for (let node = thread?.parentElement; node && node !== view?.parentElement; node = node.parentElement) {
+      const overflow = getComputedStyle(node).overflowY
+      if (overflow === 'auto' || overflow === 'scroll') node.scrollTop = node.scrollHeight
+    }
+  }
+
+  function syncTurns() {
+    const view = document.querySelector('[data-testid="conversation-view"]')
+    if (!view) return
+    for (const el of document.querySelectorAll('[data-agy-supplier-turn]')) {
+      if (el.getAttribute('data-agy-supplier-conversation') !== conversationId()) el.remove()
+    }
+    const existing = new Set([...document.querySelectorAll(`[data-agy-supplier-turn][data-agy-supplier-conversation="${CSS.escape(conversationId())}"]`)].map(el => el.getAttribute('data-agy-supplier-turn')))
+    let appended = false
+    for (const turn of readHistory()) {
+      if (!existing.has(turn.id)) {
+        const node = renderTurn(turn)
+        findThread()?.appendChild(node)
+        appended = true
+      }
+    }
+    if (appended) scrollConversationToBottom()
+    applyTrigger()
+  }
+
+  function clearEditor(editor) {
+    try {
+      const lexical = editor.__lexicalEditor
+      if (lexical?.update) {
+        lexical.update(() => {
+          const root = lexical._editorState?._nodeMap?.get('root')
+          if (root && typeof root.clear === 'function') {
+            root.clear()
+            root.selectEnd?.()
+          }
+        })
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }))
+        return
+      }
+      editor.focus()
+      document.execCommand('selectAll', false)
+      document.execCommand('delete', false)
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }))
+    } catch {
+      editor.textContent = ''
+    }
+  }
+
+  function collectContext(prompt, selected) {
+    const history = readHistory()
+      .filter(t => !t.pending && !t.error)
+      .slice(-12)
+      .flatMap(t => [
+        { role: 'user', content: t.prompt },
+        { role: 'assistant', content: t.answer || '' },
+      ])
+      .filter(m => m.content)
+    history.push({ role: 'user', content: prompt })
+    return history
+  }
+
+  function updateTurn(id, patch) {
+    const history = readHistory()
+    const turn = history.find(t => t.id === id)
+    if (!turn) return
+    Object.assign(turn, patch)
+    writeHistory(history)
+    const el = document.querySelector(`[data-agy-supplier-turn="${CSS.escape(id)}"]`)
+    if (el) {
+      const replacement = renderTurn(turn)
+      el.replaceWith(replacement)
+    } else {
+      findThread()?.appendChild(renderTurn(turn))
+    }
+    scrollConversationToBottom()
+  }
+
+  async function submitCustom() {
+    const editor = findEditor()
+    const selected = state.selected
+    if (!editor || !selected) return
+    const prompt = (editor.innerText || '').trim()
+    if (!prompt) return
+    if (state.pending.size >= 2 || state.creating) return
+    const landing = !hasConversationView()
+    if (landing && !canCreateConversation()) {
+      showLandingStatus('当前页无法自动新建会话，请先点左侧「新建会话」并进入聊天页后再发送。', true)
+      return
+    }
+    state.creating = true
+    clearEditor(editor)
+    if (landing) {
+      showLandingStatus('正在创建新的供应商会话…')
+      try {
+        await createLandingConversation()
+        showLandingStatus('已进入新会话，正在请求供应商…')
+      } catch (error) {
+        state.creating = false
+        restoreEditorText(editor, prompt)
+        showLandingStatus(`创建会话失败：${error?.message || error}`, true)
+        return
+      }
+    }
+    state.creating = false
+    if (landing) {
+      const previous = readHistory('agySupplierHistory:/')
+      if (previous.length) writeHistory(previous)
+      try {
+        localStorage.removeItem('agySupplierHistory:/')
+        localStorage.removeItem('agySupplierSelection:/')
+        localStorage.setItem(selectionKey(), selected.ref)
+      } catch {}
+    }
+    const id = uid()
+    const turn = {
+      id,
+      prompt,
+      label: selected.label,
+      ref: selected.ref,
+      answer: '',
+      at: Date.now(),
+      pending: true,
+    }
+    const history = readHistory()
+    history.push(turn)
+    writeHistory(history)
+    state.pending.add(id)
+    findThread()?.appendChild(renderTurn(turn, { live: true }))
+    clearLandingStatus()
+    if (!ensureBindings()) {
+      state.pending.delete(id)
+      updateTurn(id, { pending: false, answer: '', error: '供应商标记桥未连接，请重启 Antigravity 让插件 sidecar 完成注入。' })
+      return
+    }
+    const payload = {
+      type: 'complete',
+      requestId: id,
+      conversationId: conversationId(),
+      ref: selected.ref,
+      messages: collectContext(prompt, selected),
+      system: 'You are a helpful assistant answering inside the Antigravity chat box through a custom supplier model. Be concise, accurate, and format code in Markdown fenced blocks.',
+    }
+    try {
+      globalThis.__agySupplierBridge(JSON.stringify(payload))
+    } catch (error) {
+      state.pending.delete(id)
+      updateTurn(id, { pending: false, error: `无法调用供应商桥：${error?.message || error}` })
+    }
+  }
+
+  const hostApi = {
+    version: VERSION,
+    setCatalog(catalog) {
+      state.catalog = Array.isArray(catalog) ? catalog : []
+      if (!state.selected) state.selected = loadSelection()
+      else state.selected = modelByRef(state.selected.ref) || state.selected
+      refreshMenu(true)
+      applyTrigger()
+      syncTurns()
+      return { ok: true, models: allModels().length }
+    },
+    delta(requestId, text) {
+      const history = readHistory()
+      const turn = history.find(t => t.id === requestId)
+      if (!turn) return false
+      turn.answer = `${turn.answer || ''}${text || ''}`
+      writeHistory(history)
+      const body = document.querySelector(`[data-agy-supplier-turn="${CSS.escape(requestId)}"] .agy-supplier-body`)
+      if (body) {
+        const caret = body.querySelector('.agy-supplier-caret')
+        body.textContent = turn.answer
+        if (caret) body.appendChild(caret)
+      }
+      return true
+    },
+    complete(requestId, text) {
+      state.pending.delete(requestId)
+      updateTurn(requestId, { answer: text || '', pending: false, error: null })
+      return true
+    },
+    error(requestId, message) {
+      state.pending.delete(requestId)
+      updateTurn(requestId, { pending: false, error: String(message || '供应商调用失败') })
+      return true
+    },
+    state() {
+      return { version: VERSION, conversationId: conversationId(), selected: state.selected, models: allModels().length, pending: [...state.pending], bridgeReady: state.bridgeReady, creating: state.creating }
+    },
+    ping() { ensureBindings(); return true },
+    dispose() {
+      clearInterval(state.timer)
+      for (const observer of state.observers) observer.disconnect()
+      document.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('click', onClick, true)
+      document.querySelectorAll('[data-agy-supplier-menu],[data-agy-supplier-turn],[data-agy-supplier-active],[data-agy-supplier-status]').forEach(el => el.remove())
+      delete globalThis.__agySupplier
+    },
+  }
+
+  function onKeyDown(event) {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+    if (!state.selected || !findComposer()?.contains(event.target)) return
+    if (!hasConversationView() && !canCreateConversation()) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    void submitCustom()
+  }
+
+  function onClick(event) {
+    const custom = event.target.closest?.('[data-agy-supplier-item]')
+    if (custom) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      selectFromMenu(custom.getAttribute('data-ref'))
+      return
+    }
+    const nativeModel = event.target.closest?.('[data-testid="model-selector-panel"] [role="menuitem"]')
+    if (nativeModel && !nativeModel.hasAttribute('data-agy-supplier-item') && nativeModel.querySelector('[data-testid="model-selector-effort-group"],[data-testid="model-selector-item"]')) {
+      state.selected = null
+      try { localStorage.removeItem(selectionKey()) } catch {}
+      setTimeout(applyTrigger, 0)
+    }
+    if (!state.selected) return
+    const button = event.target.closest?.('button')
+    if (!button || !findComposer()?.contains(button)) return
+    const label = `${button.getAttribute('aria-label') || ''} ${button.title || ''} ${button.getAttribute('data-testid') || ''}`
+    if (/send|发送/i.test(label) && !/record|voice/i.test(label)) {
+      if (!hasConversationView() && !canCreateConversation()) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      void submitCustom()
+    }
+  }
+
+  function tick() {
+    css()
+    ensureBindings()
+    applyTrigger()
+    refreshMenu(false)
+    syncTurns()
+  }
+
+  document.addEventListener('keydown', onKeyDown, true)
+  window.addEventListener('click', onClick, true)
+  let menuScheduled = false
+  state.observers.push(new MutationObserver(() => {
+    const trigger = findTrigger()
+    if (trigger && state.selected && !trigger.hasAttribute('data-agy-supplier-active')) applyTrigger()
+    const panel = document.querySelector('[data-testid="model-selector-panel"]')
+    if (panel && !panel.querySelector('[data-agy-supplier-menu]') && !menuScheduled) {
+      menuScheduled = true
+      setTimeout(() => { menuScheduled = false; refreshMenu(true) }, 30)
+    }
+  }))
+  state.observers[0].observe(document.documentElement, { childList: true, subtree: true })
+  state.timer = setInterval(tick, 1200)
+  globalThis.__agySupplier = hostApi
+  globalThis.__agySupplierHost = {
+    delta: (id, text) => hostApi.delta(id, text),
+    complete: (id, text) => hostApi.complete(id, text),
+    error: (id, message) => hostApi.error(id, message),
+  }
+  state.selected = loadSelection()
+  tick()
+  return { ok: true, version: VERSION, models: allModels().length }
+})()

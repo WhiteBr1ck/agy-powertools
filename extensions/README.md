@@ -1,0 +1,9 @@
+# 可选扩展
+
+这些目录是独立的 Antigravity 插件，不会被 `scripts/build-release.mjs` 打进 Agy Powertools 主安装包。
+
+| 扩展 | 说明 |
+| --- | --- |
+| [agy-supplier-models](agy-supplier-models/README.md) | 将 Powertools 自定义供应商模型加入原生模型选择列表，并支持在原生会话中直接发送请求。 |
+
+安装、版本和兼容性信息见各扩展自己的 README。主插件与扩展可以分别启用、停用和卸载。

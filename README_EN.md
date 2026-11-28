@@ -118,6 +118,14 @@
 
 ---
 
+## Optional extensions
+
+The following extensions are installed separately and are not part of the main release bundle:
+
+- **Direct supplier models**: [extensions/agy-supplier-models](extensions/agy-supplier-models/README.md) adds custom suppliers configured in Powertools to Antigravity's native model selector and lets them answer inside native conversations; useful when WorkBuddy, Baidu DuMate, or another supplier should act as the primary chat model.
+
+---
+
 ## Installation
 
 > Requirements: Antigravity installed and started at least once. Uses local Node.js `>= 22.13` or falls back to Antigravity's bundled `agy-node`. No `npm install` or admin privileges needed.
