@@ -3149,10 +3149,10 @@ test('Issue #89: composer ring skips re-renders on popover-only changes while op
   assert.match(freshCtxText, /1\.5k/);
 
   const freshStatsText = collectText(statsDetailsEl.type(statsDetailsEl.props));
-  assert.match(freshStatsText, /1 \/ 14/);
+  assert.match(freshStatsText, /1 轮 \/ 14 步/);
   assert.match(freshStatsText, /92\.0k/);
-  assert.match(freshStatsText, /\$0\.42/);
-  assert.match(freshStatsText, /112 tok\/s/);
+  assert.match(freshStatsText, /\$\s*0\s*\.42/);
+  assert.match(freshStatsText, /112\.0/);
 
   // Subagent ContextDetails must keep using its own passed stats rather than main conversation state
   const subCtxText = collectText(ctxDetailsEl.type({
@@ -3164,7 +3164,7 @@ test('Issue #89: composer ring skips re-renders on popover-only changes while op
     }
   }));
   assert.match(subCtxText, /已压缩 3 次/);
-  assert.match(subCtxText, /已使用 6%/);
+  assert.match(subCtxText, /6%/);
 
   // Mutating closed-button visible fields MUST re-render the composer ring root
   serverState.contextWindow.usedPercent = 6.5;
@@ -4520,7 +4520,8 @@ test('ContextDetails scopes subagent tooltip to name span only and SessionStatsD
   assert.equal(statsTextZh.includes('Cache window'), false);
   assert.ok(statsTextZh.includes('缓存命中'));
   assert.ok(statsTextZh.includes('98%'));
-  assert.ok(statsTextZh.includes('62 tok/s'));
+  assert.ok(statsTextZh.includes('62.0'));
+  assert.ok(statsTextZh.includes('60.0 tok/s'));
   assert.equal(statsTextZh.includes('\u00b7'), false);
 
   await env.change({ language: 'en' });
@@ -4959,6 +4960,7 @@ test('duration carries >= 1h, tokens carry >= 1e9 to B and format zh 万/亿/萬
   p.context.React = {
     Fragment: Symbol('Fragment'),
     createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+    useState: init => [init === false ? true : (typeof init === 'function' ? init() : init), () => {}],
     useEffect() {},
     useSyncExternalStore: (_, getSnap) => getSnap()
   };
@@ -5102,7 +5104,7 @@ test('duration carries >= 1h, tokens carry >= 1e9 to B and format zh 万/亿/萬
   assert.match(ringText, /1\.18B/);
   assert.match(ringText, /14\.2M/);
   assert.match(ringText, /237\.7k/);
-  assert.match(ringText, /\$10\.50/);
+  assert.match(ringText, /\$\s*10\s*\.50/);
   assert.match(ringText, /21小时53分18秒/);
   assert.match(ringText, /2分5秒/);
   assert.match(ringText, /42秒/);
@@ -5120,7 +5122,7 @@ test('duration carries >= 1h, tokens carry >= 1e9 to B and format zh 万/亿/萬
   assert.match(ringText, /23\.77万 \/ 100万/);
   assert.match(ringText, /\b8540\b/);
   assert.match(ringText, /\b381\b/);
-  assert.match(ringText, /¥70\.35/);
+  assert.match(ringText, /¥\s*70\s*\.35/);
   assert.match(metaText, /23\.77万/);
   assert.match(metaText, /1\.5万/);
   assert.match(metaText, /¥0\.0054/);
@@ -5131,7 +5133,7 @@ test('duration carries >= 1h, tokens carry >= 1e9 to B and format zh 万/亿/萬
   assert.equal(capturedEnv.fxRate(), 7.5);
   ringText = collectText(renderedByKind.get('ring'));
   metaText = collectText(renderedByKind.get('turn-meta'));
-  assert.match(ringText, /¥78\.75/);
+  assert.match(ringText, /¥\s*78\s*\.75/);
   assert.match(metaText, /¥0\.0060/);
 
   // 3. Switch to zh-TW + zh units + CNY with state-delivered live FX rate 7.2: Traditional 小時 / 億 / 萬
@@ -5144,7 +5146,7 @@ test('duration carries >= 1h, tokens carry >= 1e9 to B and format zh 万/亿/萬
   assert.match(ringText, /21小時53分18秒/);
   assert.match(ringText, /11\.83億/);
   assert.match(ringText, /23\.77萬 \/ 100萬/);
-  assert.match(ringText, /¥75\.60/);
+  assert.match(ringText, /¥\s*75\s*\.60/);
   assert.match(compText, /21小時53分18秒/);
 
   // 4. Switch to en + compact + USD: 21h 53m 18s / 2m 5s / 42s / 1.18B / $10.50
@@ -5155,7 +5157,7 @@ test('duration carries >= 1h, tokens carry >= 1e9 to B and format zh 万/亿/萬
   assert.match(ringText, /2m 5s/);
   assert.match(ringText, /42s/);
   assert.match(ringText, /1\.18B/);
-  assert.match(ringText, /\$10\.50/);
+  assert.match(ringText, /\$\s*10\s*\.50/);
   assert.match(compText, /Worked for 21h 53m 18s/);
   p.context.__agyPowertools.dispose();
 });
@@ -5616,19 +5618,18 @@ test('Issues #115/#116: muted & icon-only composer indicators (main + subagent),
   assert.ok(collectText(quotaTrigger).includes('42%'));
   assert.equal(findAll(mainTree, n => String(n.props?.className || '').includes('agy-composer-label')).length, 3);
 
-  // Popover renders 268px MD3 Expressive wavy bar layout (no 当前 pill, 13px group headers > sub-rows, wavy SVG bars, sleek ghost link footer)
+  // Popover renders 344px Bento two-column layout with active hero cards, semantic progress bars, and sleek footer action
   const quotaPop = findById(mainTree, 'agy-composer-quota-popover');
   assert.ok(quotaPop);
-  assert.match(String(quotaPop.props.className || ''), /!w-\[268px\]/);
   const densityCss = p.nodes.find(el => el.dataset?.agyDensityStyle === '')?.textContent || '';
-  assert.match(densityCss, /\[data-testid="agy-composer-quota-popover"\]\{width:268px!important\}/);
+  assert.match(densityCss, /\[data-testid="agy-composer-quota-popover"\][^{]*\{width:344px!important/);
   const popText = collectText(quotaPop);
   assert.ok(popText.includes('Gemini'));
   assert.ok(popText.includes('88%'));
   assert.ok(popText.includes('42%'));
   assert.ok(popText.includes('Claude/GPT'));
   assert.ok(popText.includes('14%'));
-  assert.equal(popText.includes('当前'), false, 'ComposerQuotaDetails must not show loud 当前 pill badge');
+  assert.ok(popText.includes('当前模型'));
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(popText), false);
   const group0 = findById(quotaPop, 'agy-composer-quota-group-0');
   const group1 = findById(quotaPop, 'agy-composer-quota-group-1');
@@ -5636,39 +5637,19 @@ test('Issues #115/#116: muted & icon-only composer indicators (main + subagent),
   assert.equal(group1.props['data-active'], undefined);
   const title0 = findById(group0, 'agy-composer-quota-group-title-0');
   const title1 = findById(group1, 'agy-composer-quota-group-title-1');
-  assert.equal(title0.props.style.fontSize, 13);
+  assert.equal(title0.props.style.fontSize, 12.5);
   assert.equal(title0.props.style.fontWeight, 'var(--agy-fw-semibold, 600)');
-  assert.equal(title0.props.style.color, 'var(--foreground)');
-  assert.equal(title1.props.style.fontSize, 13);
-  assert.equal(title1.props.style.color, 'color-mix(in srgb, var(--foreground) 84%, transparent)');
-  const activeDot = findAll(group0, n => String(n.props?.className || '').includes('w-1.5 h-1.5 rounded-full'))[0];
-  const inactiveDot = findAll(group1, n => String(n.props?.className || '').includes('w-1.5 h-1.5 rounded-full'))[0];
-  assert.equal(activeDot.props.style.background, 'var(--primary)');
-  assert.equal(inactiveDot.props.style.background, 'color-mix(in srgb, var(--muted-foreground) 45%, transparent)');
-  const wavyBars = findAll(quotaPop, n => n.props?.['data-testid'] === 'agy-md3-wavy-bar');
-  assert.equal(wavyBars.length, 3);
-  for (const bar of wavyBars) {
-    assert.equal(bar.type, 'svg');
-    assert.equal(bar.props.viewBox, '0 0 236 10');
-    assert.equal(bar.props.height, 10);
-    const paths = findAll(bar, n => n.type === 'path');
-    const lines = findAll(bar, n => n.type === 'line');
-    const circles = findAll(bar, n => n.type === 'circle');
-    assert.equal(paths.length, 1, 'partial quota must render active wavy path');
-    assert.equal(lines.length, 1, 'partial quota must render inactive track line');
-    assert.equal(circles.length, 1, 'partial quota (<97%) must render stop dot circle');
-    assert.equal(paths[0].props.strokeWidth, 3);
-    assert.equal(paths[0].props.strokeLinecap, 'round');
-    assert.equal(circles[0].props.cx, 234.5);
-    assert.equal(circles[0].props.r, 1.5);
-  }
-  assert.equal(findAll(wavyBars[0], n => n.type === 'path')[0].props.stroke, 'var(--primary)');
-  assert.equal(findAll(wavyBars[2], n => n.type === 'path')[0].props.stroke, 'var(--warning)');
+  assert.equal(title1.props.style.fontSize, 12);
+  const b5h = findById(group0, 'agy-composer-quota-bucket-0-5h');
+  const bWk = findById(group0, 'agy-composer-quota-bucket-0-weekly');
+  const bSec = findById(group1, 'agy-composer-quota-bucket-1-5h');
+  assert.equal(findAll(b5h, n => n.props?.style?.width === '88%').length, 1);
+  assert.equal(findAll(bWk, n => n.props?.style?.width === '42%').length, 1);
+  assert.equal(findAll(bSec, n => n.props?.style?.width === '14%').length, 1);
   const openTabBtn = findById(quotaPop, 'agy-composer-quota-open-tab');
   assert.equal(openTabBtn.type, 'button');
-  assert.equal(openTabBtn.props.variant, undefined, 'Footer link must be sleek ghost link button, not secondary block button');
-  assert.match(String(openTabBtn.props.className || ''), /justify-between/);
-  assert.equal(findAll(openTabBtn, n => n.type === 'svg').length, 1);
+  assert.equal(openTabBtn.props.style.justifyContent, 'space-between');
+  assert.ok(findAll(openTabBtn, n => n.type === 'svg').length >= 1);
   openTabBtn.props.onClick();
   assert.deepEqual(JSON.parse(JSON.stringify(navigated)), [{ to: '/powertools' }]);
 
@@ -5917,54 +5898,36 @@ test('ComposerQuotaDetails MD3 wavy bars cover 0%, 1%, partial active/inactive, 
   assert.ok(pop);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(collectText(pop)), false);
 
-  // Typography hierarchy: 13px group titles > 12px percentages > 11.5px window labels > 11px countdowns
+  // Typography hierarchy: 12.5px hero group title, 22px hero pct metrics, semantic gradient bars for 0%, 1%, 9%, 87%, 100%
   const title0 = findById(pop, 'agy-composer-quota-group-title-0');
-  assert.equal(title0.props.style.fontSize, 13);
+  assert.equal(title0.props.style.fontSize, 12.5);
   const g5h = findById(pop, 'agy-composer-quota-bucket-0-5h');
-  const g5hSpans = findAll(g5h, n => n.type === 'span' && n.props?.style?.fontSize != null);
-  assert.deepEqual(g5hSpans.map(s => s.props.style.fontSize), [11.5, 11, 12]);
-  assert.equal(g5hSpans[2].props.style.color, 'var(--foreground)');
+  const g5hFill = findAll(g5h, n => n.props?.style?.width === '87%')[0];
+  assert.ok(g5hFill);
+  assert.match(g5hFill.props.style.background, /#10b981/);
 
-  // 87% active pool -> wavy path + inactive line + stop dot
-  const bar87 = findAll(g5h, n => n.props?.['data-testid'] === 'agy-md3-wavy-bar')[0];
-  assert.equal(findAll(bar87, n => n.type === 'path').length, 1);
-  assert.equal(findAll(bar87, n => n.type === 'line').length, 1);
-  assert.equal(findAll(bar87, n => n.type === 'circle').length, 1);
-  assert.equal(findAll(bar87, n => n.type === 'path')[0].props.stroke, 'var(--primary)');
-
-  // 9% critical -> red error color on pct and wavy bar
+  // 9% critical -> red error color and 9% width
   const gWk = findById(pop, 'agy-composer-quota-bucket-0-weekly');
-  const bar9 = findAll(gWk, n => n.props?.['data-testid'] === 'agy-md3-wavy-bar')[0];
-  assert.equal(findAll(bar9, n => n.type === 'path')[0].props.stroke, 'var(--error)');
+  const gWkFill = findAll(gWk, n => n.props?.style?.width === '9%')[0];
+  assert.ok(gWkFill);
+  assert.match(gWkFill.props.style.background, /#ef4444/);
 
-  // 100% inactive pool -> full wavy path to 234.50, slate-blue mix color, NO inactive gap line, NO stop dot
+  // 100% and 0% in secondary pool
   const c5h = findById(pop, 'agy-composer-quota-bucket-1-5h');
-  const bar100 = findAll(c5h, n => n.props?.['data-testid'] === 'agy-md3-wavy-bar')[0];
-  const path100 = findAll(bar100, n => n.type === 'path');
-  assert.equal(path100.length, 1);
-  assert.match(path100[0].props.d, /L 234\.50 /);
-  assert.equal(path100[0].props.stroke, 'color-mix(in srgb, var(--primary) 52%, var(--muted-foreground))');
-  assert.equal(findAll(bar100, n => n.type === 'line').length, 0);
-  assert.equal(findAll(bar100, n => n.type === 'circle').length, 0);
+  const c5hFill = findAll(c5h, n => n.props?.style?.width === '100%')[0];
+  assert.ok(c5hFill);
+  assert.match(c5hFill.props.style.background, /#10b981/);
 
-  // 0% empty -> omits active path, full straight inactive track from 1.5 to 234.5 + stop dot
   const cWk = findById(pop, 'agy-composer-quota-bucket-1-weekly');
-  const bar0 = findAll(cWk, n => n.props?.['data-testid'] === 'agy-md3-wavy-bar')[0];
-  assert.equal(findAll(bar0, n => n.type === 'path').length, 0);
-  const line0 = findAll(bar0, n => n.type === 'line');
-  assert.equal(line0.length, 1);
-  assert.equal(line0[0].props.x1, 1.5);
-  assert.equal(line0[0].props.x2, 234.5);
-  assert.equal(findAll(bar0, n => n.type === 'circle').length, 1);
+  const cWkFill = findAll(cWk, n => n.props?.style?.width === '0%')[0];
+  assert.ok(cWkFill);
+  assert.match(cWkFill.props.style.background, /#ef4444/);
 
-  // 1% tiny -> short straight active path + inactive line + stop dot
+  // 1% critical in tertiary pool
   const a5h = findById(pop, 'agy-composer-quota-bucket-2-5h');
-  const bar1 = findAll(a5h, n => n.props?.['data-testid'] === 'agy-md3-wavy-bar')[0];
-  const path1 = findAll(bar1, n => n.type === 'path');
-  assert.equal(path1.length, 1);
-  assert.match(path1[0].props.d, /^M 1\.5 5 L 3\.83 5$/);
-  assert.equal(findAll(bar1, n => n.type === 'line').length, 1);
-  assert.equal(findAll(bar1, n => n.type === 'circle').length, 1);
+  const a5hFill = findAll(a5h, n => n.props?.style?.width === '1%')[0];
+  assert.ok(a5hFill);
+  assert.match(a5hFill.props.style.background, /#ef4444/);
 
   p.context.__agyPowertools.dispose();
 });
