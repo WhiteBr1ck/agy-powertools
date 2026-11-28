@@ -1,6 +1,6 @@
 {
   "name": "agy-supplier-models-sidecar",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "private": true,
   "type": "module",
   "description": "Antigravity sidecar that injects supplier models into the native model selector.",

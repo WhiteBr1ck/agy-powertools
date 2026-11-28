@@ -144,6 +144,27 @@ function textFrom(value) {
   return ''
 }
 
+export function extractReasoning(provider, payload) {
+  if (provider.protocol === 'openai') {
+    const delta = payload?.choices?.[0]?.delta
+    const message = payload?.choices?.[0]?.message
+    return textFrom(delta?.reasoning_content ?? delta?.reasoning ?? message?.reasoning_content ?? message?.reasoning)
+  }
+  if (provider.protocol === 'openai-responses') {
+    if (payload?.type === 'response.reasoning_summary_text.delta' || payload?.type === 'response.reasoning_text.delta') {
+      return typeof payload.delta === 'string' ? payload.delta : textFrom(payload.delta)
+    }
+    return ''
+  }
+  if (provider.protocol === 'anthropic') {
+    if (payload?.type === 'content_block_delta' && payload?.delta?.type === 'thinking_delta') return textFrom(payload.delta.thinking)
+    return ''
+  }
+  const parts = payload?.candidates?.[0]?.content?.parts
+  if (!Array.isArray(parts)) return ''
+  return parts.filter(part => part && part.thought === true).map(part => part.text || '').join('')
+}
+
 function extractDelta(provider, payload) {
   if (provider.protocol === 'openai') {
     return textFrom(payload?.choices?.[0]?.delta?.content ?? payload?.choices?.[0]?.message?.content)
@@ -161,7 +182,7 @@ function extractDelta(provider, payload) {
   return parts.filter(p => p && p.thought !== true).map(p => p.text || '').join('')
 }
 
-export async function streamCompletion({ ref, messages, system, reasoning = '', onDelta, signal, providers = loadCatalog() }) {
+export async function streamCompletion({ ref, messages, system, reasoning = '', onDelta, onReasoning, signal, providers = loadCatalog() }) {
   const provider = findModel(ref, providers)
   const { url, headers } = endpointFor(provider)
   const res = await fetch(url, {
@@ -176,9 +197,12 @@ export async function streamCompletion({ ref, messages, system, reasoning = '', 
   }
   const contentType = res.headers.get('content-type') || ''
   let full = ''
+  let reasoningFull = ''
   const emit = text => { if (text) { full += text; onDelta?.(text, full) } }
+  const emitReasoning = text => { if (text) { reasoningFull += text; onReasoning?.(text, reasoningFull) } }
   if (!contentType.includes('text/event-stream')) {
     const data = await res.json()
+    emitReasoning(extractReasoning(provider, data))
     if (provider.protocol === 'openai') emit(textFrom(data?.choices?.[0]?.message?.content))
     else if (provider.protocol === 'openai-responses') emit(textFrom(data?.output_text) || (data?.output || []).flatMap(i => (i.content || []).filter(c => c.type === 'output_text').map(c => c.text)).join(''))
     else if (provider.protocol === 'anthropic') emit((data?.content || []).filter(b => b.type === 'text').map(b => b.text).join(''))
@@ -194,7 +218,11 @@ export async function streamCompletion({ ref, messages, system, reasoning = '', 
     const raw = dataLines.join('\n').trim()
     dataLines = []
     if (!raw || raw === '[DONE]') return
-    try { emit(extractDelta(provider, JSON.parse(raw))) } catch { /* ignore partial */ }
+    try {
+      const payload = JSON.parse(raw)
+      emitReasoning(extractReasoning(provider, payload))
+      emit(extractDelta(provider, payload))
+    } catch { /* ignore partial */ }
   }
   while (true) {
     const { done, value } = await reader.read()

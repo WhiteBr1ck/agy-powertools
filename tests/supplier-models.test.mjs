@@ -36,6 +36,8 @@ test('supplier extension sidecar is independent from the main package', () => {
   assert.ok(runtime.includes(`VERSION = '${plugin.version}'`))
   assert.ok(injector.includes(`marker !== '${plugin.version}'`))
   assert.ok(runtime.includes('createLandingConversation'))
+  assert.ok(runtime.includes('collectNativeDialog'))
+  assert.ok(runtime.includes('agy-supplier-thinking'))
   assert.ok(runtime.includes('relative.flex.flex-col.gap-y-3'))
 })
 
@@ -59,6 +61,26 @@ test('reasoning effort maps to each supported provider protocol', async () => {
   const geminiBody = module.buildRequestBody(gemini, messages, '', 'low')
   assert.equal(geminiBody.generationConfig.thinkingConfig.thinkingBudget, 2048)
   assert.equal(geminiBody.generationConfig.thinkingConfig.includeThoughts, true)
+})
+
+test('reasoning streams are extracted for each supported provider protocol', async () => {
+  const module = await import(pathToFileURL(join(ext, 'sidecars/supplier_models/provider.mjs')).href)
+  assert.equal(module.extractReasoning(
+    { protocol: 'openai' },
+    { choices: [{ delta: { reasoning_content: 'openai thought' } }] },
+  ), 'openai thought')
+  assert.equal(module.extractReasoning(
+    { protocol: 'openai-responses' },
+    { type: 'response.reasoning_summary_text.delta', delta: 'responses thought' },
+  ), 'responses thought')
+  assert.equal(module.extractReasoning(
+    { protocol: 'anthropic' },
+    { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'anthropic thought' } },
+  ), 'anthropic thought')
+  assert.equal(module.extractReasoning(
+    { protocol: 'gemini' },
+    { candidates: [{ content: { parts: [{ thought: true, text: 'gemini thought' }, { text: 'answer' }] } }] },
+  ), 'gemini thought')
 })
 
 test('provider catalog helpers preserve provider and model identity', async () => {

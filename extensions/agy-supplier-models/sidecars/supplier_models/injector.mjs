@@ -107,7 +107,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
     await entry.cdp.send('Runtime.enable', {}).catch(() => {})
     await entry.cdp.send('Runtime.addBinding', { name: '__agySupplierBridge' }).catch(() => {})
     const marker = await evaluate(entry, 'globalThis.__agySupplier?.version ?? null').catch(() => null)
-    if (marker !== '1.0.7') {
+    if (marker !== '1.0.8') {
       await evaluate(entry, RUNTIME)
     }
     await pushCatalog(entry, true)
@@ -145,6 +145,10 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
         onDelta: (delta, full) => {
           answer = full
           void evaluate(entry, `globalThis.__agySupplierHost?.delta(${JSON.stringify(id)}, ${JSON.stringify(delta)}) ? 1 : 0`).catch(() => {})
+        },
+        onReasoning: (delta, full) => {
+          void evaluate(entry, `globalThis.__agySupplierHost?.reasoning(${JSON.stringify(id)}, ${JSON.stringify(delta)}) ? 1 : 0`).catch(() => {})
+          if (lastRequest?.id === id) lastRequest.reasoningChars = String(full || '').length
         },
       })
       await evaluate(entry, `globalThis.__agySupplierHost?.complete(${JSON.stringify(id)}, ${JSON.stringify(answer)}) ? 1 : 0`)
@@ -216,7 +220,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
           entry.title = target.title || entry.title
           entry.url = target.url || entry.url
           const marker = await evaluate(entry, 'globalThis.__agySupplier?.version ?? null').catch(() => null)
-          if (marker !== '1.0.7') {
+          if (marker !== '1.0.8') {
             entry.injected = false
             catalogSignature.delete(entry.id)
             entry.lastCatalogRevision = -1

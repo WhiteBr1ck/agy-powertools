@@ -1,6 +1,6 @@
 # Compatibility
 
-Tested target for version 1.0.7. This file records observed behavior, not a guarantee for future Antigravity releases.
+Tested target for version 1.0.8. This file records observed behavior, not a guarantee for future Antigravity releases.
 
 ## Test matrix
 
@@ -14,6 +14,8 @@ Tested target for version 1.0.7. This file records observed behavior, not a guar
 | Native model selector injection | 2 providers / 10 models | pass |
 | Reasoning strength control | Default / low / medium / high / xhigh per model, persisted across conversations | pass |
 | Reasoning parameter mapping | OpenAI, OpenAI Responses, Anthropic thinking budget, Gemini thinkingConfig | pass (unit) |
+| Reasoning stream visibility | Live WorkBuddy response rendered a 321-character collapsible thinking block | pass |
+| Existing conversation context | Mid-conversation switch read native user turns and final replies, then summarized both prior requests correctly | pass |
 | Existing conversation send | WorkBuddy OpenAI-compatible live request | pass |
 | New-chat landing send | auto-created real conversation + live supplier reply | pass |
 | Empty conversation layout | native 768 px message column, right-aligned user bubble | pass |
@@ -22,7 +24,7 @@ Tested target for version 1.0.7. This file records observed behavior, not a guar
 
 ## Protocol coverage
 
-- `openai`: live-tested with the local WorkBuddy and Baidu DuMate gateways; `reasoning_effort` was accepted by WorkBuddy for `low`, `medium`, `high`, and `xhigh`.
+- `openai`: live-tested with the local WorkBuddy and Baidu DuMate gateways; `reasoning_effort` was accepted by WorkBuddy for `low`, `medium`, `high`, and `xhigh`, and `reasoning_content` was rendered in the chat UI.
 - `openai-responses`: parameter mapping implemented and unit-tested; not live-tested in this environment.
 - `anthropic`: extended-thinking budget mapping implemented and unit-tested; no Anthropic credential was available for a live test.
 - `gemini`: `thinkingConfig.thinkingBudget` mapping implemented and unit-tested; no separate Gemini credential was used in this test run.

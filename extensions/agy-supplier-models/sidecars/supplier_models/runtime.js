@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '1.0.7'
+  const VERSION = '1.0.8'
   const ROOT = 'data-agy-supplier'
   if (globalThis.__agySupplier?.version === VERSION) { globalThis.__agySupplier.ping?.(); return 'already-installed' }
   globalThis.__agySupplier?.dispose?.()
@@ -74,6 +74,68 @@
       document.execCommand('insertText', false, text)
     } catch {}
   }
+  function nativeAgentState() {
+    const context = fiberValue(findComposer(), value => value?.cascadeContext?.state?.agentStateProvider)
+    return context?.cascadeContext?.state?.agentStateProvider?.getState?.()
+  }
+  function userStepText(value) {
+    const direct = String(value?.userResponse || '').trim()
+    if (direct) return direct
+    const items = Array.isArray(value?.items) ? value.items : []
+    return items
+      .map(item => item?.chunk?.case === 'text' ? item.chunk.value : '')
+      .filter(Boolean)
+      .join('\n')
+      .trim()
+  }
+  function collectNativeDialog() {
+    const steps = nativeAgentState()?.trajectorySlice?.stepsInSlice
+    if (!Array.isArray(steps) || !steps.length) return []
+    const messages = []
+    let pendingUser = ''
+    let lastAnswer = ''
+    const flush = () => {
+      if (!pendingUser) return
+      messages.push({ role: 'user', content: pendingUser })
+      if (lastAnswer.trim()) messages.push({ role: 'assistant', content: lastAnswer.trim() })
+      pendingUser = ''
+      lastAnswer = ''
+    }
+    for (const step of steps) {
+      const kind = step?.step?.case
+      const value = step?.step?.value
+      if (kind === 'userInput') {
+        flush()
+        pendingUser = userStepText(value)
+      } else if (kind === 'plannerResponse' && pendingUser) {
+        const text = String(value?.modifiedResponse || value?.response || '').trim()
+        if (text) lastAnswer = text
+      }
+    }
+    flush()
+    return messages
+  }
+  function collectDomDialog() {
+    const nodes = [...document.querySelectorAll('[data-testid="user-input-step"],[data-testid="agent-response"]')]
+      .filter(node => !node.parentElement?.closest('[data-testid="agent-response"]'))
+    const messages = []
+    for (const node of nodes) {
+      const raw = String(node.innerText || '').trim()
+      if (!raw) continue
+      if (node.getAttribute('data-testid') === 'user-input-step') {
+        const text = raw.replace(/\n(?:\d+\s*[smh]|刚刚)\s*ago\s*$/i, '').replace(/\n(?:刚刚|几秒前)\s*$/u, '').trim()
+        if (text) messages.push({ role: 'user', content: text })
+      } else {
+        const text = raw.replace(/^助手回复\s*/u, '').replace(/^用时\s+[^\n]*\n?/u, '').replace(/^思考了\s+[^\n]*\n?/u, '').trim()
+        if (text) messages.push({ role: 'assistant', content: text })
+      }
+    }
+    return messages
+  }
+  function nativeDialogMessages() {
+    return collectNativeDialog().length ? collectNativeDialog() : collectDomDialog()
+  }
+
   async function createLandingConversation() {
     const service = nativeService()
     const router = nativeRouter()
@@ -173,6 +235,14 @@
       .agy-supplier-meta b{color:#22c55e;font-size:12px}
       .agy-supplier-body{padding:2px 2px 0;font-size:14px;line-height:1.68;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
       .agy-supplier-body[data-error]{color:var(--error,#dc2626)}
+      .agy-supplier-thinking{margin:0 0 4px;border:1px solid var(--border,rgba(128,128,128,.22));border-radius:8px;background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.1)) 55%,transparent);overflow:hidden}
+      .agy-supplier-thinking summary{cursor:pointer;list-style:none;padding:6px 9px;font-size:11px;line-height:16px;color:var(--muted-foreground,#888);display:flex;align-items:center;gap:6px;user-select:none}
+      .agy-supplier-thinking summary::-webkit-details-marker{display:none}
+      .agy-supplier-thinking summary::before{content:'▸';font-size:10px;transition:transform .12s}
+      .agy-supplier-thinking[open] summary::before{transform:rotate(90deg)}
+      .agy-supplier-thinking .trace{max-height:260px;overflow:auto;padding:0 9px 8px;font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted-foreground,#999);border-top:1px solid var(--border,rgba(128,128,128,.14));padding-top:6px}
+      .agy-supplier-thinking[data-missing]{border-style:dashed}
+      .agy-supplier-effort-note{font-size:10px;color:var(--muted-foreground,#888);opacity:.8}
       .agy-supplier-caret{display:inline-block;width:6px;height:14px;margin-left:2px;vertical-align:-2px;background:currentColor;animation:agySupplierBlink 1s steps(2,end) infinite;opacity:.5}
       [data-agy-supplier-status]{position:fixed;left:50%;bottom:152px;transform:translateX(-50%);z-index:80;max-width:min(520px,90vw);padding:9px 14px;border-radius:10px;border:1px solid var(--border,rgba(128,128,128,.28));background:var(--card,#1d1d1f);color:var(--foreground,#eee);font-size:12px;line-height:18px;box-shadow:0 8px 28px rgba(0,0,0,.25);display:flex;align-items:center;gap:8px}
       [data-agy-supplier-status]::before{content:'';width:8px;height:8px;border-radius:50%;background:#22c55e;flex:none}
@@ -348,6 +418,28 @@
     const time = document.createElement('span')
     time.textContent = new Date(turn.at || Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     meta.append(mark, name, tag, time)
+    if (turn.effort) {
+      const effort = document.createElement('span')
+      effort.textContent = `· 推理：${effortLabel(turn.effort)}`
+      meta.appendChild(effort)
+      if (!turn.pending && !turn.trace) {
+        const missing = document.createElement('span')
+        missing.className = 'agy-supplier-effort-note'
+        missing.textContent = '· 未返回可见思考流'
+        meta.appendChild(missing)
+      }
+    }
+    let details = null
+    if (turn.trace && String(turn.trace).trim()) {
+      details = document.createElement('details')
+      details.className = 'agy-supplier-thinking'
+      const summary = document.createElement('summary')
+      summary.textContent = `思考过程 · ${String(turn.trace).length} 字`
+      const trace = document.createElement('div')
+      trace.className = 'trace'
+      trace.textContent = turn.trace
+      details.append(summary, trace)
+    }
     const body = document.createElement('div')
     body.className = 'agy-supplier-body'
     body.textContent = turn.answer || (turn.pending ? '正在连接供应商…' : '')
@@ -357,7 +449,7 @@
       caret.className = 'agy-supplier-caret'
       body.appendChild(caret)
     }
-    assistant.append(meta, body)
+    assistant.append(meta, ...(details ? [details] : []), body)
     section.append(user, assistant)
     if (live) {
       const thread = findThread()
@@ -435,17 +527,29 @@
     }
   }
 
-  function collectContext(prompt, selected) {
-    const history = readHistory()
+  function collectContext(prompt) {
+    const supplierHistory = readHistory()
       .filter(t => !t.pending && !t.error)
-      .slice(-12)
+      .slice(-20)
       .flatMap(t => [
         { role: 'user', content: t.prompt },
         { role: 'assistant', content: t.answer || '' },
       ])
-      .filter(m => m.content)
-    history.push({ role: 'user', content: prompt })
-    return history
+      .filter(message => message.content)
+    const messages = [...nativeDialogMessages(), ...supplierHistory, { role: 'user', content: prompt }]
+    const budget = 120000
+    let total = 0
+    const trimmed = []
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]
+      const content = String(message.content || '').trim()
+      if (!content) continue
+      const remaining = budget - total
+      if (remaining <= 0) break
+      trimmed.unshift({ role: message.role === 'assistant' ? 'assistant' : 'user', content: content.length > remaining ? content.slice(-remaining) : content })
+      total += Math.min(content.length, remaining)
+    }
+    return trimmed
   }
 
   function updateTurn(id, patch) {
@@ -506,6 +610,8 @@
       prompt,
       label: selected.label,
       ref: selected.ref,
+      effort: state.reasoning,
+      trace: '',
       answer: '',
       at: Date.now(),
       pending: true,
@@ -527,7 +633,7 @@
       conversationId: conversationId(),
       ref: selected.ref,
       reasoning: state.reasoning,
-      messages: collectContext(prompt, selected),
+      messages: collectContext(prompt),
       system: 'You are a helpful assistant answering inside the Antigravity chat box through a custom supplier model. Be concise, accurate, and format code in Markdown fenced blocks.',
     }
     try {
@@ -563,6 +669,30 @@
         body.textContent = turn.answer
         if (caret) body.appendChild(caret)
       }
+      return true
+    },
+    reasoning(requestId, text) {
+      const history = readHistory()
+      const turn = history.find(t => t.id === requestId)
+      if (!turn || !text) return false
+      turn.trace = `${turn.trace || ''}${text}`
+      writeHistory(history)
+      const turnEl = document.querySelector(`[data-agy-supplier-turn="${CSS.escape(requestId)}"]`)
+      if (!turnEl) return true
+      const assistant = turnEl.querySelector('.agy-supplier-assistant')
+      const body = turnEl.querySelector('.agy-supplier-body')
+      let details = turnEl.querySelector('.agy-supplier-thinking')
+      if (!details) {
+        details = document.createElement('details')
+        details.className = 'agy-supplier-thinking'
+        const summary = document.createElement('summary')
+        const trace = document.createElement('div')
+        trace.className = 'trace'
+        details.append(summary, trace)
+        assistant?.insertBefore(details, body)
+      }
+      details.querySelector('summary').textContent = `思考过程 · ${turn.trace.length} 字`
+      details.querySelector('.trace').textContent = turn.trace
       return true
     },
     complete(requestId, text) {
@@ -657,6 +787,7 @@
   globalThis.__agySupplier = hostApi
   globalThis.__agySupplierHost = {
     delta: (id, text) => hostApi.delta(id, text),
+    reasoning: (id, text) => hostApi.reasoning(id, text),
     complete: (id, text) => hostApi.complete(id, text),
     error: (id, message) => hostApi.error(id, message),
   }
