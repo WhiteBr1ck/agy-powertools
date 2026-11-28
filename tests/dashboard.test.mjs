@@ -420,3 +420,16 @@ test('robustPeakTps filters short-stream inflation and isolated buffered spikes 
   const expectedDur = neonRows.reduce((s, r) => s + r.tpsDurationMs, 0) + 18492;
   assert.ok(Math.abs(neon.avgTps - expectedOut * 1000 / expectedDur) < 1e-9);
 });
+
+test('annotateCacheAnomalies ignores compaction requests and resets the conversation cache baseline after compaction', () => {
+  const base = 1_700_000_000_000;
+  const reqs = [
+    { id: 'pre-warm', conversationId: 'c-cp', model: 'Gemini 4 Neon (High)', timestampMs: base, inputTokens: 2000, cacheReadTokens: 400000, outputTokens: 300, status: 'success' },
+    // Compaction 20s later with 0% cache hit -> must NOT be flagged as cleared
+    { id: 'cp-1', conversationId: 'c-cp', model: 'Gemini 4 Neon (High)', kind: 'compaction', role: 'compaction', timestampMs: base + 20_000, inputTokens: 380000, cacheReadTokens: 0, outputTokens: 5000, status: 'success' },
+    // First turn after compaction 20s later with 0% cache hit -> baseline was reset, so NOT flagged
+    { id: 'post-1', conversationId: 'c-cp', model: 'Gemini 4 Neon (High)', timestampMs: base + 40_000, inputTokens: 30000, cacheReadTokens: 0, outputTokens: 400, status: 'success' }
+  ];
+  const anomalies = annotateCacheAnomalies(reqs);
+  assert.equal(anomalies.size, 0);
+});

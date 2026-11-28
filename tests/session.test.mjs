@@ -8,7 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { parseSessionData, exportTranscript, resolveConversationId } from '../sidecars/inspector/main.mjs';
 import { decodeGeneration } from '../lib/database.mjs';
 import { fields } from '../lib/protobuf.mjs';
-import { isHubTarget, findIdentifier } from '../lib/native-host.mjs';
+import { isHubTarget, findIdentifier, pricedSession } from '../lib/native-host.mjs';
+import { createPricingStore } from '../lib/pricing.mjs';
 
 const varint = value => { const a=[]; let n=BigInt(value); do { let b=Number(n&127n); n>>=7n; if(n)b|=128; a.push(b); } while(n); return Buffer.from(a); };
 const integer = (n,value) => Buffer.concat([varint(n*8),varint(value)]);
@@ -244,6 +245,71 @@ test('parseSessionData applies buffered-tail guard and computes robust peakTps p
     assert.equal(mixedState.requests[6].tpsMode, 'whole');
     assert.equal(mixedState.requests[6].tps, 92.3);
     assert.equal(mixedState.telemetry.peakTps, 500);
+  } finally {
+    if (previous === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+    else process.env.ANTIGRAVITY_APP_DATA_DIR = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('parseSessionData and pricedSession count CHECKPOINT compaction tokens and cost without breaking post-compact context estimate', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-session-cp-'));
+  const previous = process.env.ANTIGRAVITY_APP_DATA_DIR;
+  process.env.ANTIGRAVITY_APP_DATA_DIR = root;
+  try {
+    const logs = join(root, 'brain', 'cpsess', '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    mkdirSync(join(root, 'conversations'), { recursive: true });
+    const steps = [
+      { step_index: 0, type: 'USER_INPUT', created_at: '2026-11-28T00:00:00Z', content: 'long task' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-11-28T00:00:01Z', input_tokens: 4000, cache_read_tokens: 400000, output_tokens: 300, content: 'done' },
+      { step_index: 2, type: 'USER_INPUT', created_at: '2026-11-28T00:01:00Z', content: '/compact' }
+    ];
+    writeFileSync(join(logs, 'transcript.jsonl'), steps.map(s => JSON.stringify(s)).join('\n'));
+
+    const dbPath = join(root, 'conversations', 'cpsess.db');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);');
+      const ctx = concat(integer(1, 404000), integer(4, 512000), bytes(3, bytes(1, concat(bytes(1, 'System Prompt'), integer(4, 12000)))));
+      const chat = concat(
+        integer(3, 1532),
+        bytes(4, concat(integer(2, 4000), integer(3, 300), integer(5, 400000))),
+        bytes(9, bytes(10, ctx)),
+        bytes(11, duration(2)),
+        bytes(12, duration(3)),
+        bytes(21, 'Gemini 4 Neon (High)')
+      );
+      db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(0, concat(bytes(1, chat), integer(2, 1)));
+      db.prepare('INSERT INTO steps VALUES (?,?,?,?,?)').run(
+        1, 15, 3,
+        concat(bytes(1, timestamp(1795737601)), bytes(8, timestamp(1795737606))),
+        Buffer.alloc(0)
+      );
+      const cpUsage = concat(integer(1, 1525), integer(2, 300000), integer(3, 5000), bytes(7, 'cp-sess-req'));
+      const cpMeta = concat(bytes(1, timestamp(1795737661)), bytes(8, timestamp(1795737691)), bytes(9, cpUsage));
+      const cpPayload = bytes(30, bytes(5, 'Compacted summary text '.repeat(40)));
+      db.prepare('INSERT INTO steps VALUES (?,?,?,?,?)').run(3, 23, 3, cpMeta, cpPayload);
+    } finally {
+      db.close();
+    }
+
+    const parsed = parseSessionData('cpsess', { includeSessions: false });
+    // Post-compact context ring still reflects post-compact estimate (NOT 300k from CHECKPOINT)
+    assert.equal(parsed.contextWindow.compactedPending, true);
+    assert.equal(parsed.contextWindow.source, 'post-compact-estimate');
+    assert.ok(parsed.contextWindow.usedTokens < 50000);
+    // Session telemetry & requests include the CHECKPOINT call
+    assert.equal(parsed.requests.length, 2);
+    assert.equal(parsed.requests[1].kind, 'compaction');
+    assert.equal(parsed.telemetry.inputTokens, 4000 + 300000);
+    assert.equal(parsed.telemetry.outputTokens, 300 + 5000);
+
+    const rates = createPricingStore(join(root, 'plugin_data', 'agy-powertools')).get().rates;
+    const priced = pricedSession(parsed, rates, { pricingMode: 'standard' });
+    const expectedGenCost = (4000 * 3 + 400000 * 0.15 + 300 * 15) / 1e6;
+    const expectedCpCost = (300000 * 1.5 + 5000 * 7.5) / 1e6;
+    assert.ok(Math.abs(priced.costUsd - (expectedGenCost + expectedCpCost)) < 1e-9);
   } finally {
     if (previous === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
     else process.env.ANTIGRAVITY_APP_DATA_DIR = previous;

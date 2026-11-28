@@ -9,6 +9,7 @@ import { parseChecklist } from '../lib/progress.mjs';
 import { createPricingStore, estimateCost, parseOfficialPricing, parsePartnerPricing, resolveRate } from '../lib/pricing.mjs';
 import { createQuotaTracker } from '../lib/quota.mjs';
 import { requestEvents, resolveUsageDataDirs, usageDashboard } from '../lib/analytics.mjs';
+import { readDatabase } from '../lib/database.mjs';
 import { startNativeIntegration } from '../lib/native-host.mjs';
 test('buffered provider responses use whole-request timing while genuine streamed responses exclude TTFT',()=>{
  const events=requestEvents({generations:[
@@ -483,7 +484,7 @@ test('usageDashboard persists db-events-cache incrementally, purges deleted DBs,
     const dbCachePath = join(profile, 'plugin_data', 'agy-powertools', 'db-events-cache.json');
     assert.equal(existsSync(dbCachePath), true);
     const savedInitial = JSON.parse(readFileSync(dbCachePath, 'utf8'));
-    assert.equal(savedInitial.version, 1);
+    assert.equal(savedInitial.version, 2);
     assert.deepEqual(Object.keys(savedInitial.files).sort(), ['conv-a.db', 'conv-b.db']);
 
     // Same size & same pinned mtime: maxAgeMs:0 skips 30s summary cache but reuses unchanged DB cache
@@ -530,7 +531,7 @@ test('usageDashboard hydrates from valid db-events-cache across cold key switche
     const dbCachePath = join(pluginDataDir, 'db-events-cache.json');
 
     writeFileSync(dbCachePath, JSON.stringify({
-      version: 1,
+      version: 2,
       files: {
         'conv-cold.db': {
           stamp,
@@ -592,7 +593,7 @@ test('usageDashboard hardens db-events-cache against unsafe keys, malformed even
 
     // 1. Unsafe path-traversal key (../evil.db), malformed event missing retryErrors, and stale buffered-tail speed
     writeFileSync(dbCachePath, JSON.stringify({
-      version: 1,
+      version: 2,
       files: {
         '../evil.db': {
           stamp: '1:1|',
@@ -771,5 +772,130 @@ test('native-host dashboard and quota.observe avoid forced full DB rescans by de
     if (prevEnvDir === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
     else process.env.ANTIGRAVITY_APP_DATA_DIR = prevEnvDir;
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CHECKPOINT (step_type=23) compaction calls are extracted, priced, and included in quota tracking without polluting generations', () => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-checkpoint-billing-'));
+  const varint = value => {
+    const out = [];
+    let n = BigInt(value);
+    do {
+      let b = Number(n & 127n);
+      n >>= 7n;
+      if (n) b |= 128;
+      out.push(b);
+    } while (n);
+    return Buffer.from(out);
+  };
+  const integer = (n, value) => Buffer.concat([varint(n * 8), varint(value)]);
+  const bytesField = (n, value) => {
+    const buf = Buffer.from(value);
+    return Buffer.concat([varint(n * 8 + 2), varint(buf.length), buf]);
+  };
+  const concat = (...parts) => Buffer.concat(parts);
+  try {
+    const convDir = join(profile, 'conversations');
+    mkdirSync(convDir, { recursive: true });
+    const sec = Math.floor(Date.now() / 1000) - 600;
+    const dbPath = join(convDir, 'conv-cp.db');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);');
+      // 1. Regular generation on step 1 (Gemini 4 Neon High, enum 1532)
+      const chat = concat(
+        integer(3, 1532),
+        bytesField(4, concat(integer(2, 5000), integer(3, 400), integer(5, 50000))),
+        bytesField(11, integer(1, 2)),
+        bytesField(12, integer(1, 4)),
+        bytesField(20, concat(bytesField(1, 'request_id'), bytesField(2, 'gen-req-1'))),
+        bytesField(21, 'Gemini 4 Neon (High)')
+      );
+      db.prepare('INSERT INTO gen_metadata(idx, data) VALUES (0, ?)').run(concat(bytesField(1, chat), integer(2, 1), bytesField(4, 'conv-cp')));
+      db.prepare('INSERT INTO steps(idx, step_type, status, metadata, step_payload) VALUES (1, 15, 3, ?, ?)').run(
+        concat(bytesField(1, integer(1, sec)), bytesField(8, integer(1, sec + 6))),
+        Buffer.alloc(0)
+      );
+      // 2. Auto-compaction CHECKPOINT on step 2 (field 9 model_usage, enum 1525 = Gemini 4 Hydrogen High)
+      const cpUsage1 = concat(
+        integer(1, 1525),
+        integer(2, 377012),
+        integer(3, 6029),
+        bytesField(7, 'cp-req-auto'),
+        integer(9, 1592),
+        integer(10, 4437)
+      );
+      const cpMeta1 = concat(
+        bytesField(1, integer(1, sec + 10)),
+        bytesField(8, integer(1, sec + 46)),
+        bytesField(9, cpUsage1),
+        bytesField(35, 'cp-req-auto')
+      );
+      db.prepare('INSERT INTO steps(idx, step_type, status, metadata, step_payload) VALUES (2, 23, 3, ?, ?)').run(cpMeta1, Buffer.alloc(0));
+      // 3. Manual /compact CHECKPOINT on step 4 using fallback field 28.2 with cache read tokens and same-DB enum 1532
+      const cpUsage2 = concat(
+        integer(1, 1532),
+        integer(2, 4000),
+        integer(3, 5000),
+        integer(5, 400000),
+        bytesField(7, 'cp-req-manual')
+      );
+      const cpMeta2 = concat(
+        bytesField(1, integer(1, sec + 60)),
+        bytesField(8, integer(1, sec + 110)),
+        bytesField(28, bytesField(2, cpUsage2))
+      );
+      db.prepare('INSERT INTO steps(idx, step_type, status, metadata, step_payload) VALUES (4, 23, 3, ?, ?)').run(cpMeta2, Buffer.alloc(0));
+      // 4. Duplicate CHECKPOINT already covered by gen_metadata request_id must not double-count
+      const dupMeta = concat(
+        bytesField(1, integer(1, sec + 120)),
+        bytesField(8, integer(1, sec + 130)),
+        bytesField(9, concat(integer(1, 1532), integer(2, 1000), integer(3, 200), bytesField(7, 'gen-req-1')))
+      );
+      db.prepare('INSERT INTO steps(idx, step_type, status, metadata, step_payload) VALUES (5, 23, 3, ?, ?)').run(dupMeta, Buffer.alloc(0));
+    } finally {
+      db.close();
+    }
+
+    const parsedDb = readDatabase(profile, 'conv-cp', { force: true });
+    assert.equal(parsedDb.generations.length, 1, 'CHECKPOINT calls must not pollute generations');
+    assert.equal(parsedDb.checkpointRequests.length, 2);
+    assert.equal(parsedDb.checkpointRequests[0].modelName, 'Gemini 4 Hydrogen (High)');
+    assert.equal(parsedDb.checkpointRequests[0].durationMs, 36000);
+    assert.equal(parsedDb.checkpointRequests[1].modelName, 'Gemini 4 Neon (High)');
+    assert.equal(parsedDb.checkpointRequests[1].cacheReadTokens, 400000);
+
+    const dash = usageDashboard(profile, { includeCli: false, force: true });
+    assert.equal(dash.totalRequests, 3);
+    const cpAuto = dash.requests.find(r => r.id === 'cp-req-auto');
+    const cpManual = dash.requests.find(r => r.id === 'cp-req-manual');
+    assert.ok(cpAuto && cpManual);
+    assert.equal(cpAuto.kind, 'compaction');
+    assert.equal(cpAuto.role, 'compaction');
+    assert.equal(cpAuto.tpsMode, 'whole');
+    assert.equal(cpAuto.ttftMs, null);
+    assert.equal(cpAuto.durationMs, 36000);
+    assert.equal(cpManual.cacheHitPercent, 99);
+
+    const pricing = createPricingStore(join(profile, 'plugin_data', 'agy-powertools')).get();
+    const autoCost = estimateCost(cpAuto, pricing.rates, { pricingMode: 'standard' });
+    const manualCost = estimateCost(cpManual, pricing.rates, { pricingMode: 'standard' });
+    assert.ok(Math.abs(autoCost - (377012 * 1.5 + 6029 * 7.5) / 1e6) < 1e-9);
+    assert.ok(Math.abs(manualCost - (4000 * 3 + 400000 * 0.15 + 5000 * 15) / 1e6) < 1e-9);
+
+    // Quota tracker must include compaction requests and cost in 5h/weekly observations
+    const quota = createQuotaTracker(join(profile, 'plugin_data', 'agy-powertools'));
+    const obs = quota.observe(
+      [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9, resetTimeMs: (sec + 3600) * 1000 }] }],
+      dash.requests,
+      pricing.rates,
+      (sec + 150) * 1000,
+      'user@example.com',
+      { pricingMode: 'standard' }
+    );
+    assert.equal(obs.estimates[0].observedRequests, 3);
+    assert.ok(obs.estimates[0].observedCostUsd > autoCost + manualCost);
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
   }
 });
