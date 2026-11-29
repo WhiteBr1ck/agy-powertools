@@ -2340,6 +2340,168 @@ test('long-conversation polling skips ring re-renders, completed response fiber 
   p.context.__agyPowertools.dispose();
 });
 
+test('pure /compact metadata stays right-aligned under the matching user step through response redraws and cleanup', async t => {
+  const p = page(true);
+  p.context.location.pathname = '/c/compact';
+  const nativeUiChild = () => ({
+    isConnected: true, closest: () => null, querySelector: () => null, querySelectorAll: () => [],
+    get nextSibling() { return this.parentElement?.children[this.parentElement.children.indexOf(this) + 1] ?? null; }
+  });
+  const list = () => ({
+    ...nativeUiChild(), children: [],
+    insertBefore(child, before) {
+      if (child === before) return;
+      child.remove?.();
+      const index = before ? this.children.indexOf(before) : this.children.length;
+      assert.ok(index >= 0);
+      this.children.splice(index, 0, child);
+      child.parentElement = this;
+      child.isConnected = true;
+    }
+  });
+  const create = p.document.createElement;
+  p.document.createElement = tag => {
+    const node = create(tag);
+    node.remove = function () {
+      if (this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1);
+      this.parentElement = null;
+      this.isConnected = false;
+    };
+    return node;
+  };
+  const row = list();
+  const nativeButton = nativeUiChild();
+  row.insertBefore(nativeButton, null);
+  const makeUser = (index, cascadeId = 'compact') => Object.assign(nativeUiChild(), { index, cascadeId });
+  const nativeTurn = (index, actionRow = null) => {
+    const container = list(), user = makeUser(index), response = nativeUiChild();
+    response.index = index;
+    response.querySelector = sel => sel === '[aria-label="Bad response"]' && actionRow ? nativeButton : null;
+    container.insertBefore(user, null);
+    container.insertBefore(response, null);
+    return { container, user, response };
+  };
+  const compact = nativeTurn(5, row);
+  const next = nativeTurn(9);
+  const otherChat = nativeTurn(5);
+  otherChat.user.cascadeId = 'other';
+  let users = [otherChat.user, compact.user], responses = [compact.response];
+  p.document.querySelectorAll = sel => sel === '[data-testid="user-input-step"]' ? users : sel === '[data-testid="agent-response"]' ? responses : [];
+  p.context.HU = m => m?.index;
+  const adapter = p.context.__agyNativeAdapter;
+  adapter.fiber = node => ({ memoizedProps: { container: { steps: [{ step: { case: 'userInput' }, metadata: { index: node.index } }] } } });
+  adapter.userMessage = node => ({ cascadeId: node.cascadeId, metadata: { index: node.index } });
+  adapter.wrap = el => el;
+  adapter.installPage = () => true;
+  p.context.React.createElement = (type, props, ...children) => ({ type, props: props || {}, children });
+  p.context.ReactDOM.createRoot = node => ({
+    render(tree) { if (node.dataset.agyPowertoolsRoot.endsWith('turn-meta')) node.tree = tree.type(tree.props); },
+    unmount() { delete node.tree; }
+  });
+  let redraw, env;
+  p.context.MutationObserver = class { constructor(callback) { redraw = callback; } observe() {} disconnect() {} };
+  p.context.setTimeout = setTimeout;
+  p.context.clearTimeout = clearTimeout;
+  p.context.__agyPanels = value => { env = value; return { dispose() {} }; };
+  let settings = { enabled: true, turnMeta: true, contextRing: false, timing: false, messageEdit: false, responseBranch: false, language: 'en' };
+  const compactTurn = {
+    turnNumber: 1, stepIndexStart: 5, stepIndexEnd: 8, status: 'complete', isCompactionTurn: true, compactionCount: 2,
+    shortModel: 'Hydrogen', modelName: 'Gemini 4 Hydrogen (High)', newInputTokens: 2000, cacheReadTokens: 8000,
+    totalInputTokens: 10000, outputTokens: 300, thinkingTokens: 10, cacheHitPercent: 80, durationMs: 2500, costUsd: 0.0035
+  };
+  let turns = [{ turnNumber: 1, stepIndexStart: 5, stepIndexEnd: 8, status: 'complete', modelName: 'Gemini 4 Neon', shortModel: 'Neon' }];
+  p.context.__agyInitialSettings = settings;
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'settings.set') settings = { ...settings, ...req.settings };
+    const reply = req.method.startsWith('settings.') ? settings : req.method === 'state' ? {
+      conversationId: req.conversationId, turns: req.conversationId === 'compact' ? turns : [], settings
+    } : {};
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, reply));
+  };
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools?.dispose());
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const mutate = async () => {
+    redraw([{ target: compact.container }]);
+    await new Promise(resolve => setTimeout(resolve, 110));
+  };
+  const mounts = () => p.nodes.filter(n => n.isConnected && n.dataset.agyPowertoolsRoot === 'compact-turn-meta');
+  await tick();
+  const [oldFooter] = p.nodes.filter(n => n.isConnected && n.dataset.agyPowertoolsRoot === 'turn-meta');
+  assert.match(oldFooter.tree.props['data-pt-tip'], /Neon/);
+  assert.deepEqual(row.children, [nativeButton, oldFooter]);
+  assert.deepEqual(mounts(), []);
+
+  const responseIndex = compact.response.index;
+  delete compact.response.index;
+  turns = [compactTurn];
+  await env.refreshState();
+  const [initial] = mounts();
+  assert.equal(oldFooter.isConnected, false);
+  assert.equal(oldFooter.tree, undefined);
+  assert.deepEqual(compact.container.children, [compact.user, initial, compact.response]);
+  assert.deepEqual(row.children, [nativeButton]);
+  assert.deepEqual(mounts(), [initial]);
+  compact.response.index = responseIndex;
+  await mutate();
+  assert.deepEqual(mounts(), [initial]);
+  assert.equal(p.nodes.some(n => n.isConnected && n.dataset.agyPowertoolsRoot === 'turn-meta'), false);
+  const css = p.nodes.find(n => n.dataset.agyDensityStyle === '').textContent;
+  assert.match(css, /\[data-agy-powertools-root="compact-turn-meta"\]\{[^}]*justify-content:flex-end[^}]*text-align:right/);
+  assert.match(initial.tree.props.className, /justify-end/);
+  const text = tree => typeof tree === 'string' ? tree : (tree?.children || []).map(text).filter(Boolean).join(' ');
+  assert.match(text(initial.tree), /Compact Hydrogen Cache 80% In 10\.0k \/ Out 300 \$0\.0035/);
+  assert.doesNotMatch(text(initial.tree), /\u00b7/);
+  const tooltip = initial.tree.props['data-pt-tip'];
+  assert.match(tooltip, /Context compaction\nModel: Gemini 4 Hydrogen \(High\)/);
+  assert.match(tooltip, /Total input: 10\.0k \(New 2\.0k \/ Cached 8\.0k\)/);
+  assert.match(tooltip, /Compaction duration: 3s/);
+
+  // Sending a follow-up replaces the response with an empty container; ordinals in the DOM change.
+  const empty = { ...nativeUiChild(), index: 5 };
+  compact.container.children.pop();
+  compact.container.insertBefore(empty, null);
+  users = [next.user, compact.user];
+  responses = [next.response, empty];
+  turns = [...turns, { turnNumber: 2, stepIndexStart: 9, stepIndexEnd: 10, status: 'complete' }];
+  await env.refreshState();
+  assert.equal(env.state().turns.length, 2);
+  await mutate();
+  assert.deepEqual(mounts(), [initial]);
+  assert.deepEqual(compact.container.children, [compact.user, initial, empty]);
+  assert.deepEqual(next.container.children, [next.user, next.response]);
+
+  // A remounted user step replaces the old anchor even if its former parent is still connected.
+  const rebuilt = nativeTurn(5);
+  users = [rebuilt.user, next.user];
+  responses = [next.response, rebuilt.response];
+  await mutate();
+  const [replacement] = mounts();
+  assert.notEqual(replacement, initial);
+  assert.equal(initial.isConnected, false);
+  assert.deepEqual(rebuilt.container.children, [rebuilt.user, replacement, rebuilt.response]);
+  assert.equal(replacement.tree.props['data-pt-tip'], tooltip);
+
+  await env.change({ turnMeta: false });
+  assert.deepEqual(mounts(), []);
+  await env.change({ turnMeta: true });
+  assert.equal(mounts().length, 1);
+  await env.change({ enabled: false });
+  assert.deepEqual(mounts(), []);
+  await env.change({ enabled: true });
+  assert.equal(mounts().length, 1);
+  p.context.location.pathname = '/c/other';
+  await mutate();
+  assert.deepEqual(mounts(), []);
+  assert.deepEqual(rebuilt.container.children, [rebuilt.user, rebuilt.response]);
+  p.context.location.pathname = '/c/compact';
+  await mutate();
+  assert.equal(mounts().length, 1);
+  p.context.__agyPowertools.dispose();
+  assert.deepEqual(mounts(), []);
+});
+
 test('SSH remote window hides local AccountSwitcher, preserves native settings button, and skips accounts.syncActive (Issue #57)', async () => {
   const p = page(true);
   p.context.sshRemote = { kind: 'ssh', host: 'devbox' };
