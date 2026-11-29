@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { completeText } from '../lib/ai-provider.mjs';
 import {
   computeLineDiffStats,
   computeTelemetrySnapshot,
@@ -1297,45 +1298,82 @@ test('Direct-API external workers and ask omit hardcoded maxTokens cap and fail 
       resolveModelAsync: async ref => providerStore.resolveModel(ref)
     };
 
-    const seenMaxTokens = [];
-    let mode = 'normal';
-    const service = createExternalAgentService({
-      dataDir,
-      providerStore,
-      completeAgentTurnFn: async opts => {
-        seenMaxTokens.push(opts.maxTokens);
-        if (mode === 'empty-reasoning') {
-          return {
-            ok: true,
-            text: '',
-            thinking: 'Deep reasoning consumed entire budget without emitting answer.',
-            toolCalls: [],
-            usage: { inputTokens: 1000, outputTokens: 4096, cachedInputTokens: 0 }
-          };
+    for (const completeTextFn of [undefined, completeText]) {
+      const bodies = [];
+      const replies = [];
+      const service = createExternalAgentService({
+        dataDir,
+        providerStore,
+        completeTextFn,
+        fetcher: async (_url, init) => {
+          bodies.push(JSON.parse(init.body));
+          assert.ok(replies.length, 'Unexpected model request');
+          return new Response(JSON.stringify(replies.shift()), {
+            headers: { 'content-type': 'application/json' }
+          });
         }
-        return {
-          ok: true,
-          text: 'Complete untruncated response.',
-          thinking: 'Short check.',
-          toolCalls: [],
-          usage: { inputTokens: 100, outputTokens: 5000, cachedInputTokens: 0 }
-        };
+      });
+      const ask = () => service.ask({ prompt: 'Explain architecture', enableProviderWebSearch: false });
+      const run = () => service.runWorker({ prompt: 'Inspect repository', cwd: ws, enableProviderWebSearch: false });
+
+      const withText = { status: 'completed', output_text: 'Complete untruncated response.' };
+      replies.push(withText, withText);
+      const askRes = await ask();
+      const runRes = await run();
+      assert.equal(askRes.text, withText.output_text, askRes.error);
+      assert.equal(runRes.text, withText.output_text, runRes.error);
+
+      const reasoningOnly = {
+        status: 'incomplete',
+        incomplete_details: { reason: 'max_output_tokens' },
+        output: [{ type: 'reasoning', summary: [{ type: 'summary_text', text: 'No final answer generated.' }] }],
+        usage: { input_tokens: 1000, output_tokens: 4096 }
+      };
+      replies.push(reasoningOnly, reasoningOnly);
+      const emptyAsk = await ask();
+      const emptyRes = await run();
+      for (const result of [emptyAsk, emptyRes]) {
+        assert.equal(result.ok, false);
+        assert.equal(result.code, 'EMPTY_RESPONSE');
+        assert.match(result.error, /stop reason: max_output_tokens/);
       }
-    });
+      assert.equal(emptyRes.status, 'failed');
+      const detail = service.getSessionDetail({ sessionId: emptyRes.sessionId });
+      assert.equal(detail.ok, true);
+      assert.equal(detail.session.status, 'failed');
+      assert.equal(detail.session.turns[0].error, emptyRes.error);
+      assert.equal(detail.session.turns[0].steps[0].finishReason, 'max_output_tokens');
 
-    const askRes = await service.ask({ prompt: 'Explain architecture' });
-    assert.equal(askRes.ok, true);
-    assert.equal(seenMaxTokens[0], undefined, 'external_ask must not hardcode maxTokens');
+      replies.push(completeTextFn
+        ? { output_text: '{"tool_call":{"name":"list_dir","arguments":{"path":"."}}}' }
+        : { output: [{ type: 'function_call', call_id: 'call_list', name: 'list_dir', arguments: '{"path":"."}' }] }, withText);
+      const toolRes = await run();
+      assert.equal(toolRes.ok, true, toolRes.error);
+      assert.equal(toolRes.steps, 2);
+      assert.equal(toolRes.text, withText.output_text);
+      assert.equal(replies.length, 0);
+      assert.equal(bodies.length, 6);
+      for (const body of bodies) assert.equal(Object.hasOwn(body, 'max_output_tokens'), false);
+    }
 
-    const runRes = await service.runWorker({ prompt: 'Audit repo', cwd: ws });
-    assert.equal(runRes.ok, true);
-    assert.equal(seenMaxTokens[1], undefined, 'external_worker_run must not hardcode maxTokens');
-
-    mode = 'empty-reasoning';
-    const emptyRes = await service.runWorker({ prompt: 'Audit repo', cwd: ws });
-    assert.equal(emptyRes.ok, false);
-    assert.equal(emptyRes.code, 'EMPTY_RESPONSE');
-    assert.equal(emptyRes.status, 'failed');
+    const cases = [
+      [{ text: '', stopReason: 'content_filter', usage: { outputTokens: 30 } }, /stop reason: content_filter/],
+      [{ text: '', finishReason: 'length', stopReason: 'stop' }, /stop reason: length/],
+      [{ text: '', thinking: 'Reasoning only.' }, /after generating output or reasoning tokens/],
+      [{ text: '', usage: { outputTokens: 30 } }, /after generating output or reasoning tokens/],
+      [' \t\n', /^Model returned no visible text response$/]
+    ];
+    for (const providerMethod of ['completeAgentTurnFn', 'completeTextFn']) {
+      let reply;
+      const service = createExternalAgentService({ dataDir, providerStore, [providerMethod]: async () => reply });
+      for (const [payload, error] of cases) {
+        reply = payload;
+        const result = await service.runWorker({ prompt: 'Inspect repository', cwd: ws });
+        assert.equal(result.status, 'failed');
+        assert.equal(result.code, 'EMPTY_RESPONSE');
+        assert.match(result.error, error);
+      }
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -1737,7 +1737,7 @@ test('Issue #152: completeText/streamText make temperature optional across all 4
     { protocol: 'openai', okBody: { choices: [{ message: { content: 'OK' } }] }, hasTemp: p => Object.hasOwn(p, 'temperature'), getTemp: p => p.temperature },
     { protocol: 'openai-responses', okBody: { output_text: 'OK' }, hasTemp: p => Object.hasOwn(p, 'temperature'), getTemp: p => p.temperature },
     { protocol: 'anthropic', okBody: { content: [{ type: 'text', text: 'OK' }] }, hasTemp: p => Object.hasOwn(p, 'temperature'), getTemp: p => p.temperature },
-    { protocol: 'gemini', okBody: { candidates: [{ content: { parts: [{ text: 'OK' }] } }] }, hasTemp: p => Object.hasOwn(p.generationConfig, 'temperature'), getTemp: p => p.generationConfig.temperature }
+    { protocol: 'gemini', okBody: { candidates: [{ content: { parts: [{ text: 'OK' }] } }] }, hasTemp: p => Object.hasOwn(p.generationConfig ?? {}, 'temperature'), getTemp: p => p.generationConfig.temperature }
   ];
   for (const tc of protoCases) {
     for (const omittedVal of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY]) {
@@ -1890,6 +1890,110 @@ test('Issue #152: completeText/streamText make temperature optional across all 4
   assert.equal(connRes.ok, true);
   assert.equal(connRes.model, 'gpt-5');
   assert.equal(testConnCalls, 1);
+});
+
+const maxTokenRequestMethods = [completeAgentTurn, completeText, streamText];
+
+async function captureMaxTokenRequest(request, protocol, model, response, options = {}) {
+  const bodies = [];
+  const result = await request({
+    protocol,
+    model,
+    apiKey: 'sk-test',
+    prompt: 'Hi',
+    messages: [{ role: 'user', content: 'Hi' }],
+    ...options,
+    fetcher: async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      return makeJsonResponse(response);
+    }
+  });
+  assert.equal(typeof result === 'string' ? result : result.text, 'OK', result?.error);
+  assert.equal(bodies.length, 1);
+  return bodies[0];
+}
+
+test('OpenAI Chat, OpenAI Responses and Gemini omit unspecified or invalid maxTokens in the fetch body', async () => {
+  const cases = [
+    ['openai', 'gpt-4.1-mini', 'max_tokens', { choices: [{ message: { content: 'OK' } }] }],
+    ['openai-responses', 'o4-mini', 'max_output_tokens', { output_text: 'OK' }],
+    ['gemini', 'gemini-2.5-pro', 'maxOutputTokens', { candidates: [{ content: { parts: [{ text: 'OK' }] } }] }]
+  ];
+  const invalidOptions = [{}, ...[undefined, null, 0.5, 0, -1, NaN, Infinity, '64'].map(maxTokens => ({ maxTokens }))];
+  for (const [protocol, model, field, response] of cases) {
+    for (const request of maxTokenRequestMethods) {
+      for (const options of invalidOptions) {
+        const payload = await captureMaxTokenRequest(request, protocol, model, response, options);
+        const config = protocol === 'gemini' ? payload.generationConfig : payload;
+        assert.equal(Object.hasOwn(config ?? {}, field), false, `${request.name}/${protocol}: ${String(options.maxTokens)}`);
+        if (protocol === 'gemini') assert.equal(Object.hasOwn(payload, 'generationConfig'), false);
+      }
+      const withTemperature = await captureMaxTokenRequest(request, protocol, model, response, { maxTokens: 0.5, temperature: 0.25 });
+      const config = protocol === 'gemini' ? withTemperature.generationConfig : withTemperature;
+      assert.equal(Object.hasOwn(config, field), false);
+      assert.equal(config.temperature, 0.25);
+      for (const [maxTokens, expected] of [[64, 64], [1.9, 1]]) {
+        const payload = await captureMaxTokenRequest(request, protocol, model, response, { maxTokens });
+        assert.equal((protocol === 'gemini' ? payload.generationConfig : payload)[field], expected);
+      }
+    }
+  }
+});
+
+test('Anthropic uses model-aware max_tokens defaults at the fetch boundary and honors explicit overrides', async () => {
+  const cases = [
+    ['claude-3-opus-20240229', {}, 4096],
+    ['claude-3-sonnet-20240229', {}, 4096],
+    ['claude-3-haiku-20240307', {}, 4096],
+    ['claude-3-5-haiku-latest', {}, 4096],
+    ['legacy-compatible', {}, 4096],
+    ['compat-claude-4', {}, 4096],
+    ['claude-40-compatible', {}, 4096],
+    ['claude-3-7-sonnet-20250219', {}, 16384],
+    ['claude-4', {}, 16384],
+    ['Claude-Sonnet-4.5', {}, 16384],
+    ['claude-haiku-4-5', {}, 16384],
+    ['claude-opus-5-5', {}, 16384],
+    ['legacy-compatible', { maxTokens: 0.5 }, 4096],
+    ['claude-5', { maxTokens: 0.5 }, 16384],
+    ['legacy-compatible', { maxTokens: null }, 4096],
+    ['legacy-compatible', { maxTokens: 1024 }, 1024],
+    ['claude-sonnet-4', { maxTokens: 20001 }, 20001],
+    ['claude-opus-5', { maxTokens: 1.9 }, 1]
+  ];
+  const response = { content: [{ type: 'text', text: 'OK' }] };
+  for (const request of maxTokenRequestMethods) {
+    for (const [model, options, expected] of cases) {
+      const payload = await captureMaxTokenRequest(request, 'anthropic', model, response, options);
+      assert.equal(payload.max_tokens, expected, `${request.name}/${model}: ${String(options.maxTokens)}`);
+    }
+  }
+});
+
+test('completeAgentTurn and text metadata preserve protocol stop reasons for empty responses', async () => {
+  const cases = [
+    ['openai', { choices: [{ finish_reason: 'length', message: { content: null } }] }, 'length'],
+    ['openai-responses', { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [] }, 'max_output_tokens'],
+    ['anthropic', { stop_reason: 'max_tokens', content: [] }, 'max_tokens'],
+    ['gemini', { candidates: [{ finishReason: 'MAX_TOKENS' }] }, 'MAX_TOKENS'],
+    ['gemini', { promptFeedback: { blockReason: 'SAFETY' } }, 'SAFETY']
+  ];
+  for (const [protocol, response, finishReason] of cases) {
+    const options = {
+      protocol,
+      model: 'test-model',
+      apiKey: 'sk-test',
+      fetcher: async () => makeJsonResponse(response)
+    };
+    const result = await completeAgentTurn({ ...options, messages: [{ role: 'user', content: 'Hi' }] });
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.text, '');
+    assert.equal(result.finishReason, finishReason);
+    assert.deepEqual(await completeText({ ...options, prompt: 'Hi', includeResponseMetadata: true }), {
+      text: '', thinking: '', finishReason
+    });
+    assert.equal(await completeText({ ...options, prompt: 'Hi' }), '');
+  }
 });
 
 test('completeAgentTurn works across all 4 protocols, extracts thinking separately from text, parses toolCalls, and omits hardcoded reasoning params', async () => {
