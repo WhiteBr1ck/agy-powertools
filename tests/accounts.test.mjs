@@ -3896,6 +3896,13 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   wsTree = ui.renderPage();
   assert.ok(ui.collectText(ui.find(wsTree, 'agy-subws-thinking-body-0-0')).includes('font-weight declarations'));
 
+  assert.equal(ui.find(wsTree, 'agy-subws-tool-group-list-0-tg-0'), null, 'Completed tool group starts auto-collapsed like main conversation');
+  const groupToggle = ui.find(wsTree, 'agy-subws-tool-group-toggle-0-tg-0');
+  assert.ok(groupToggle, 'Completed tool steps are grouped into a single native collapsible');
+  assert.ok(ui.collectText(groupToggle).includes('探索文件，编辑文件'), `Unexpected group summary: ${ui.collectText(groupToggle)}`);
+  groupToggle.props.onClick();
+  wsTree = ui.renderPage();
+
   assert.equal(ui.find(wsTree, 'agy-subws-tool-detail-0-0-1'), null, 'Tool call detail starts collapsed');
   const toolToggle = ui.find(wsTree, 'agy-subws-tool-toggle-0-0-1');
   assert.ok(ui.collectText(toolToggle).includes('edit_file'));
@@ -4548,9 +4555,10 @@ test('Docked Subagent Pane, Native Markdown/ErrorBoundary fallback, Native k0 Co
   assert.equal(nativeMdCalls.at(-1).disableBrowserPreview, true);
   assert.equal(nativeMdCalls.at(-1).className, 'pt-ext-native-md');
 
-  // Native k0 collapsible used for Thinking, Tool call, and Changed files card
+  // Native k0 collapsible used for Thinking, Tool group, Tool call, and Changed files card
   const k0Ids = k0Calls.map(c => c.dataTestId);
   assert.ok(k0Ids.includes('agy-subws-thinking-toggle-0-0'), 'Thinking uses native k0');
+  assert.ok(k0Ids.includes('agy-subws-tool-group-toggle-0-tg-0'), 'Tool group uses native k0 with b0c contract');
   assert.ok(k0Ids.includes('agy-subws-tool-toggle-0-0-0'), 'Tool call uses native k0');
   assert.ok(k0Ids.includes('agy-subws-files-toggle-0'), 'Changed files card uses native k0');
   assert.ok(k0Calls.every(c => c.defaultExpanded === false && c.triggerIsFn === true), 'k0 uses defaultExpanded: false and render-function trigger');
@@ -4620,4 +4628,114 @@ test('Docked Subagent Pane, Native Markdown/ErrorBoundary fallback, Native k0 Co
   assert.ok(errUi.findAll(fallbackMd, n => n.type === 'strong').length >= 1, 'Safe React fallback renders bold');
   assert.ok(errUi.findAll(fallbackMd, n => n.type === 'code').length >= 1, 'Safe React fallback renders inline code');
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(errUi.collectText(fallbackTree)), false);
+});
+
+test('SubagentWorkspaceView merges consecutive silent tool steps into native k0 b0c tool groups with live auto-expand/auto-collapse and native thought duration', () => {
+  const k0Records = [];
+  const MockK0 = props => {
+    k0Records.push({
+      dataTestId: props.dataTestId,
+      defaultExpanded: props.defaultExpanded,
+      isActive: props.isActive,
+      maxHeight: props.maxHeight,
+      autoScroll: props.autoScroll,
+      smoothScroll: props.smoothScroll
+    });
+    const trig = typeof props.trigger === 'function' ? props.trigger(Boolean(props.isActive)) : props.trigger;
+    return { type: 'native-k0', props: { 'data-testid': props.dataTestId, isActive: props.isActive }, children: [trig, ...(props.children || [])] };
+  };
+
+  const nowTs = Date.now();
+  let currentSession = {
+    sessionId: 'sub_grp_live',
+    role: 'Custom UI Author',
+    backend: 'api',
+    providerName: 'Magpie',
+    model: 'ar/gpt-6.2-sol',
+    permission: 'workspace-exec',
+    status: 'running',
+    phase: 'tool',
+    startedAt: nowTs - 80_000,
+    durationMs: 80_000,
+    turns: [
+      {
+        id: 't_live',
+        prompt: 'Inspect files and run tests',
+        status: 'running',
+        startedAt: nowTs - 80_000,
+        steps: [
+          {
+            index: 1,
+            startedAt: nowTs - 80_000,
+            thinking: 'Planning read order',
+            thinkingDurationMs: 8000,
+            toolCalls: [
+              { name: 'read_file', path: 'lib/native-ui.js', durationMs: 100, ok: true },
+              { name: 'search_files', path: 'lib', durationMs: 120, ok: true }
+            ],
+            text: ''
+          },
+          {
+            index: 2,
+            startedAt: nowTs - 50_000,
+            thinking: '',
+            toolCalls: [
+              { name: 'run_command', summary: 'exit 0', durationMs: 1400, ok: true },
+              { name: 'edit_file', path: 'lib/native-panels.js', added: 5, removed: 2, durationMs: 80, ok: false }
+            ],
+            text: ''
+          }
+        ]
+      }
+    ]
+  };
+
+  const ui = createPanelHarness(
+    null,
+    { enabled: true, language: 'zh-CN', externalSubagents: true, externalPermission: 'workspace-exec' },
+    {
+      bindings: { k0: MockK0 },
+      k0: MockK0,
+      externalWorkers: () => ({
+        active: currentSession.status === 'running' ? [currentSession] : [],
+        recent: currentSession.status === 'running' ? [] : [currentSession]
+      }),
+      externalWorkerDetail: () => currentSession
+    }
+  );
+
+  // 1. Running multi-step silent exploration merges into 1 native k0 group with isActive: true, maxHeight: 500, autoScroll: true, and elapsed timer
+  k0Records.length = 0;
+  let tree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_grp_live', mode: 'docked' });
+  const liveText = ui.collectText(tree);
+  assert.ok(liveText.includes('思考了 8 秒'), `Expected native thought duration, got: ${liveText}`);
+  const groupCalls = k0Records.filter(r => r.dataTestId === 'agy-subws-tool-group-toggle-0-tg-0');
+  assert.equal(groupCalls.length, 1, 'Consecutive silent steps must merge into 1 single tool group');
+  assert.equal(groupCalls[0].isActive, true, 'Running trailing tool group passes isActive: true for native auto-expand');
+  assert.equal(groupCalls[0].maxHeight, 500);
+  assert.equal(groupCalls[0].autoScroll, true);
+  assert.equal(groupCalls[0].smoothScroll, false);
+  const elapsedNode = ui.find(tree, 'tool-group-elapsed');
+  assert.ok(elapsedNode, 'Running tool group renders native tool-group-elapsed timer');
+
+  // 2. Completing the turn flips isActive to false (native auto-collapse), shows Y_c summary and failure count badge
+  currentSession = {
+    ...currentSession,
+    status: 'completed',
+    phase: 'completed',
+    turns: [{
+      ...currentSession.turns[0],
+      status: 'completed',
+      finalText: 'All checks finished.'
+    }]
+  };
+  ui.unmountComponent('subagent-workspace');
+  k0Records.length = 0;
+  tree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_grp_live', mode: 'docked' });
+  const doneFullText = ui.collectText(tree);
+  const doneGroup = k0Records.find(r => r.dataTestId === 'agy-subws-tool-group-toggle-0-tg-0');
+  assert.equal(doneGroup.isActive, false, 'Completed tool group flips isActive to false for native auto-collapse');
+  assert.ok(doneFullText.includes('探索文件，运行命令，编辑文件'), `Expected Y_c combined label, got: ${doneFullText}`);
+  assert.ok(doneFullText.includes('1 项失败'), `Expected failure badge on collapsed group, got: ${doneFullText}`);
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(doneFullText), false);
 });

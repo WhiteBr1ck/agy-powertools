@@ -2903,6 +2903,211 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
   }
 });
 
+test('completeAgentTurn streams SSE across all 4 protocols, resets idle timeout on active chunks, falls back on stream rejection, and times out on true stall', async () => {
+  const sampleTools = [{
+    name: 'read_file',
+    description: 'Read a file',
+    parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }
+  }];
+
+  const makeDelayedSseResponse = (chunks, delayMs = 0) => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'text/event-stream' }),
+    body: {
+      async *[Symbol.asyncIterator]() {
+        for (const c of chunks) {
+          if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
+          yield c;
+        }
+      }
+    }
+  });
+
+  // 1. OpenAI Chat SSE: chunked reasoning_content + text + multi-chunk tool_calls + usage
+  const oaDeltas = [];
+  const oaThinkDeltas = [];
+  const oaTurn = await completeAgentTurn({
+    protocol: 'openai',
+    model: 'deepseek-reasoner',
+    apiKey: 'sk-oa',
+    messages: [{ role: 'user', content: 'Inspect app.js' }],
+    tools: sampleTools,
+    onDelta: c => oaDeltas.push(c),
+    onThinkingDelta: c => oaThinkDeltas.push(c),
+    fetcher: async (_url, init) => {
+      assert.equal(JSON.parse(init.body).stream, true);
+      return makeDelayedSseResponse([
+        'data: {"id":"cmpl_s1","choices":[{"delta":{"reasoning_content":"Step 1: "}}]}\n\n',
+        'data: {"id":"cmpl_s1","choices":[{"delta":{"reasoning_content":"read file"}}]}\n\n',
+        'data: {"id":"cmpl_s1","choices":[{"delta":{"content":"Opening "}}]}\n\n',
+        'data: {"id":"cmpl_s1","choices":[{"delta":{"content":"app.js","tool_calls":[{"index":0,"id":"call_s1","function":{"name":"read_file","arguments":"{\\"path\\":"}}]}}]}\n\n',
+        'data: {"id":"cmpl_s1","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"app.js\\"}"}}]}}],"usage":{"prompt_tokens":120,"completion_tokens":35,"prompt_tokens_details":{"cached_tokens":40}}}\n\n',
+        'data: [DONE]\n\n'
+      ]);
+    }
+  });
+  assert.equal(oaTurn.ok, true);
+  assert.equal(oaTurn.thinking, 'Step 1: read file');
+  assert.equal(oaTurn.text, 'Opening app.js');
+  assert.deepEqual(oaDeltas, ['Opening ', 'app.js']);
+  assert.deepEqual(oaThinkDeltas, ['Step 1: ', 'read file']);
+  assert.deepEqual(oaTurn.toolCalls, [{ id: 'call_s1', name: 'read_file', arguments: { path: 'app.js' } }]);
+  assert.deepEqual(oaTurn.usage, { inputTokens: 120, outputTokens: 35, cachedInputTokens: 40 });
+
+  // 2. OpenAI Responses SSE: reasoning summary + text + chunked function_call + response.completed reconciliation
+  const respTurn = await completeAgentTurn({
+    protocol: 'openai-responses',
+    model: 'gpt-6.2-sol',
+    apiKey: 'sk-resp',
+    messages: [{ role: 'user', content: 'Check config' }],
+    tools: sampleTools,
+    fetcher: async (_url, init) => {
+      assert.equal(JSON.parse(init.body).stream, true);
+      return makeDelayedSseResponse([
+        'event: response.reasoning_summary_text.delta\ndata: {"type":"response.reasoning_summary_text.delta","delta":"Need config"}\n\n',
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Reading config."}\n\n',
+        'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_item_1","call_id":"call_r1","type":"function_call","name":"read_file","arguments":""}}\n\n',
+        'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_item_1","delta":"{\\"path\\":\\"pkg.json\\"}"}\n\n',
+        'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_s1","output":[{"type":"function_call","call_id":"call_r1","name":"read_file","arguments":"{\\"path\\":\\"pkg.json\\"}"}],"usage":{"input_tokens":80,"output_tokens":22,"input_tokens_details":{"cached_tokens":30}}}}\n\n'
+      ]);
+    }
+  });
+  assert.equal(respTurn.ok, true);
+  assert.equal(respTurn.thinking, 'Need config');
+  assert.equal(respTurn.text, 'Reading config.');
+  assert.deepEqual(respTurn.toolCalls, [{ id: 'call_r1', name: 'read_file', arguments: { path: 'pkg.json' } }]);
+  assert.deepEqual(respTurn.usage, { inputTokens: 80, outputTokens: 22, cachedInputTokens: 30 });
+
+  // 3. Anthropic SSE: thinking_delta + text_delta + tool_use input_json_delta
+  const antTurn = await completeAgentTurn({
+    protocol: 'anthropic',
+    model: 'claude-sonnet-4-5',
+    apiKey: 'sk-ant',
+    messages: [{ role: 'user', content: 'Inspect readme' }],
+    tools: sampleTools,
+    fetcher: async (_url, init) => {
+      assert.equal(JSON.parse(init.body).stream, true);
+      return makeDelayedSseResponse([
+        'data: {"type":"message_start","message":{"id":"msg_s1","usage":{"input_tokens":90,"cache_read_input_tokens":20}}}\n\n',
+        'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Check docs"}}\n\n',
+        'data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+        'data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Opening README."}}\n\n',
+        'data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_s1","name":"read_file","input":{}}}\n\n',
+        'data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"README.md\\"}"}}\n\n',
+        'data: {"type":"content_block_stop","index":2}\n\n',
+        'data: {"type":"message_delta","usage":{"output_tokens":44}}\n\n',
+        'data: {"type":"message_stop"}\n\n'
+      ]);
+    }
+  });
+  assert.equal(antTurn.ok, true);
+  assert.equal(antTurn.thinking, 'Check docs');
+  assert.equal(antTurn.text, 'Opening README.');
+  assert.deepEqual(antTurn.toolCalls, [{ id: 'toolu_s1', name: 'read_file', arguments: { path: 'README.md' } }]);
+  assert.deepEqual(antTurn.usage, { inputTokens: 90, outputTokens: 44, cachedInputTokens: 20 });
+
+  // 4. Gemini SSE: uses :streamGenerateContent?alt=sse and NEVER attaches stream field in body
+  let gemStreamUrl = '';
+  let gemStreamBody = null;
+  const gemTurn = await completeAgentTurn({
+    protocol: 'gemini',
+    model: 'gemini-2.5-pro',
+    apiKey: 'AIza-stream',
+    messages: [{ role: 'user', content: 'Check hooks' }],
+    tools: sampleTools,
+    fetcher: async (url, init) => {
+      gemStreamUrl = url;
+      gemStreamBody = JSON.parse(init.body);
+      return makeDelayedSseResponse([
+        'data: {"responseId":"gem_s1","candidates":[{"content":{"parts":[{"text":"Checking hooks","thought":true}]}}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":10}}\n\n',
+        'data: {"responseId":"gem_s1","candidates":[{"content":{"parts":[{"text":"Reading hooks."},{"functionCall":{"id":"gc_1","name":"read_file","args":{"path":"hooks.json"}}}]}}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":25,"cachedContentTokenCount":12}}\n\n'
+      ]);
+    }
+  });
+  assert.equal(gemTurn.ok, true);
+  assert.ok(gemStreamUrl.endsWith(':streamGenerateContent?alt=sse'));
+  assert.equal(Object.hasOwn(gemStreamBody, 'stream'), false);
+  assert.equal(gemTurn.thinking, 'Checking hooks');
+  assert.equal(gemTurn.text, 'Reading hooks.');
+  assert.deepEqual(gemTurn.toolCalls, [{ id: 'gc_1', name: 'read_file', arguments: { path: 'hooks.json' } }]);
+  assert.deepEqual(gemTurn.usage, { inputTokens: 50, outputTokens: 25, cachedInputTokens: 12 });
+
+  // 5. Idle timeout resets on every chunk (total time > idleTimeoutMs succeeds!)
+  const longStreamTurn = await completeAgentTurn({
+    protocol: 'openai',
+    model: 'gpt-5',
+    apiKey: 'sk-keepalive',
+    messages: [{ role: 'user', content: 'Stream slowly' }],
+    timeoutMs: 2000,
+    idleTimeoutMs: 70,
+    fetcher: async () => makeDelayedSseResponse([
+      ': keep-alive\n\n',
+      'data: {"choices":[{"delta":{"content":"part1-"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"part2-"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"part3"}}]}\n\n',
+      'data: [DONE]\n\n'
+    ], 35)
+  });
+  assert.equal(longStreamTurn.ok, true);
+  assert.equal(longStreamTurn.text, 'part1-part2-part3');
+
+  // 6. True stream stall triggers idle TIMEOUT cleanly
+  const stallTurn = await completeAgentTurn({
+    protocol: 'openai',
+    model: 'gpt-5',
+    apiKey: 'sk-stall',
+    messages: [{ role: 'user', content: 'Stall' }],
+    timeoutMs: 2000,
+    idleTimeoutMs: 60,
+    fetcher: async (_url, init) => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/event-stream' }),
+      body: {
+        async *[Symbol.asyncIterator]() {
+          yield 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n';
+          await new Promise((_res, rej) => {
+            init.signal?.addEventListener('abort', () => rej(init.signal.reason || new Error('aborted')), { once: true });
+          });
+        }
+      }
+    })
+  });
+  assert.equal(stallTurn.ok, false);
+  assert.equal(stallTurn.code, 'TIMEOUT');
+  assert.ok(/inactivity/i.test(stallTurn.error));
+
+  // 7. Stream rejection (HTTP 400 mentioning stream) falls back automatically to stream: false
+  const streamModes = [];
+  const fallbackTurn = await completeAgentTurn({
+    protocol: 'openai',
+    model: 'legacy-model',
+    apiKey: 'sk-legacy',
+    messages: [{ role: 'user', content: 'Hi' }],
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      streamModes.push(body.stream);
+      if (body.stream) {
+        return {
+          ok: false,
+          status: 400,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          text: async () => JSON.stringify({ error: { message: 'stream parameter is not supported for this model' } })
+        };
+      }
+      return makeJsonResponse({
+        id: 'cmpl_fb',
+        choices: [{ message: { content: 'Fallback ok' } }]
+      });
+    }
+  });
+  assert.equal(fallbackTurn.ok, true);
+  assert.deepEqual(streamModes, [true, false]);
+  assert.equal(fallbackTurn.text, 'Fallback ok');
+});
+
 // ============================================================================
 // 6. Repository rule: 0 middle dot characters across all owned files
 // ============================================================================

@@ -1447,6 +1447,127 @@ test('Direct-API ask, runWorker, and continueWorker enable provider web search b
   }
 });
 
+test('Direct-API worker passes full remaining timeout with idleTimeoutMs, retries transient 502/TIMEOUT errors, and repairs dangling toolCalls on abort', async () => {
+  const tmp = makeTempDir('agy-stream-retry-');
+  try {
+    const dataDir = join(tmp.dir, 'data');
+    const workspaceDir = join(tmp.dir, 'ws');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+    const store = {
+      list: () => [{ id: 'prov_stream', name: 'StreamRelay', protocol: 'openai-responses', baseUrl: 'https://relay.example/v1', apiKey: 'sk-relay', models: ['gpt-6.2-sol'] }],
+      get: id => (id === 'prov_stream' ? { id: 'prov_stream', name: 'StreamRelay', protocol: 'openai-responses', baseUrl: 'https://relay.example/v1', apiKey: 'sk-relay', models: ['gpt-6.2-sol'] } : null),
+      resolveModel: ref => {
+        const [pid, model] = ref.split('::');
+        if (pid !== 'prov_stream') return { ok: false, code: 'provider-not-found', error: 'Not found' };
+        return {
+          ok: true,
+          provider: { id: 'prov_stream', name: 'StreamRelay', protocol: 'openai-responses' },
+          protocol: 'openai-responses',
+          baseUrl: 'https://relay.example/v1',
+          apiKey: 'sk-relay',
+          model
+        };
+      },
+      resolveModelAsync: async ref => store.resolveModel(ref)
+    };
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'prov_stream::gpt-6.2-sol',
+      externalPermission: 'workspace-exec'
+    }), 'utf8');
+
+    // 1. No 120s hard cap on per-turn timeoutMs + automatic transient retry (502 -> TIMEOUT -> success)
+    const seenRequests = [];
+    let attemptCount = 0;
+    const service = createExternalAgentService({
+      dataDir,
+      providerStore: store,
+      completeAgentTurnFn: async req => {
+        seenRequests.push({ timeoutMs: req.timeoutMs, idleTimeoutMs: req.idleTimeoutMs, stream: req.stream });
+        attemptCount += 1;
+        if (attemptCount === 1) {
+          return { ok: false, code: 'http-error', status: 502, error: 'HTTP 502: Bad Gateway' };
+        }
+        if (attemptCount === 2) {
+          return { ok: false, code: 'TIMEOUT', error: 'Request timed out after 120000ms of inactivity' };
+        }
+        req.onThinkingDelta?.('Analyzing ', 'Analyzing ');
+        req.onDelta?.('Recovered ', 'Recovered ');
+        return {
+          ok: true,
+          thinking: 'Analyzing carefully',
+          text: 'Recovered cleanly after transient errors.',
+          toolCalls: [],
+          usage: { inputTokens: 100, outputTokens: 25, cachedInputTokens: 50 }
+        };
+      }
+    });
+
+    const res = await service.runWorker({
+      prompt: 'Write large module',
+      cwd: workspaceDir,
+      timeoutMs: 480_000
+    });
+    assert.equal(res.ok, true);
+    assert.equal(attemptCount, 3);
+    assert.equal(res.text, 'Recovered cleanly after transient errors.');
+    assert.ok(seenRequests[0].timeoutMs > 400_000, `Expected full remaining timeout (>400s), got ${seenRequests[0].timeoutMs}`);
+    assert.equal(seenRequests[0].idleTimeoutMs, 120_000);
+    assert.equal(seenRequests[0].stream, true);
+
+    // 2. Non-retryable 400 fails immediately on first attempt without wasting retries
+    let badReqAttempts = 0;
+    const badService = createExternalAgentService({
+      dataDir,
+      providerStore: store,
+      completeAgentTurnFn: async () => {
+        badReqAttempts += 1;
+        return { ok: false, code: 'http-error', status: 400, error: 'HTTP 400: invalid schema' };
+      }
+    });
+    const badRes = await badService.runWorker({ prompt: 'Trigger 400', cwd: workspaceDir, timeoutMs: 300_000 });
+    assert.equal(badRes.ok, false);
+    assert.equal(badReqAttempts, 1);
+
+    // 3. Aborting mid-tool leaves no dangling assistant.toolCalls in persisted messages
+    const abortCtrl = new AbortController();
+    let abortCall = 0;
+    const abortService = createExternalAgentService({
+      dataDir,
+      providerStore: store,
+      completeAgentTurnFn: async () => {
+        abortCall += 1;
+        if (abortCall === 1) {
+          setTimeout(() => abortCtrl.abort(new Error('Stop now')), 5);
+          return {
+            ok: true,
+            text: '',
+            toolCalls: [{ id: 'tc_abort_1', name: 'run_command', arguments: { command: process.execPath, args: ['-e', 'setTimeout(() => {}, 5000)'] } }]
+          };
+        }
+        return { ok: true, text: 'Resumed safely without 400.' };
+      }
+    });
+    const aborted = await abortService.runWorker({
+      prompt: 'Run slow command',
+      cwd: workspaceDir,
+      permission: 'workspace-exec',
+      signal: abortCtrl.signal
+    });
+    assert.equal(aborted.ok, false);
+    const diskRec = JSON.parse(readFileSync(join(dataDir, 'external-workers', 'sessions', `${aborted.sessionId}.json`), 'utf8'));
+    const hasDangling = diskRec.messages.some((m, idx) =>
+      m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0
+      && diskRec.messages[idx + 1]?.role !== 'tool'
+    );
+    assert.equal(hasDangling, false, 'Aborted session must not retain dangling assistant.toolCalls');
+  } finally {
+    tmp.clean();
+  }
+});
+
 test('cleanup invariants: deleted files gone, zero-hook hooks.json, clean mcp_config key, zero middle dots, zero shell-true, zero local paths', () => {
   for (const deleted of [
     'lib/chatgpt-siwc.mjs',
