@@ -1132,3 +1132,92 @@ test('sidebar monitor extends unified hover card with reply preview to native .a
   assert.equal(docListeners.get('pointerover')?.size || 0, 0);
 });
 
+test('sidebar monitor retains opened unread item in-place until switched away, freezes removals while pointer is in group, and flushes on pointer leave', () => {
+  const { document } = createMiniDom();
+  let stateSlot = false;
+  const context = vm.createContext({
+    document,
+    setTimeout,
+    clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useSyncExternalStore: (_, getSnap) => getSnap(),
+      useState: init => [stateSlot, next => { stateSlot = typeof next === 'function' ? next(stateSlot) : next; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  let activeId = 'c-other';
+  let runningList = [];
+  let unreadList = [
+    { id: 'c-u1', title: 'Unread 1', projectId: 'p1', projectName: 'Alpha', status: 'unread', activeSubagents: 0, stepCount: 10, updatedAtMs: 200 },
+    { id: 'c-u2', title: 'Unread 2', projectId: 'p1', projectName: 'Alpha', status: 'unread', activeSubagents: 0, stepCount: 8, updatedAtMs: 100 }
+  ];
+  const monitor = context.__agySidebarMonitor({
+    document,
+    adapter: {
+      runningConversations: () => runningList,
+      unreadConversations: () => unreadList.filter(it => it.id !== activeId),
+      conversationDirectory: () => ({ byId: {} })
+    },
+    options: () => ({ enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningBeam: false }),
+    currentId: () => activeId,
+    navigateToConversation: id => { activeId = id; }
+  });
+
+  monitor.sync(true);
+  let tree = monitor.RunningGroup();
+  let nodes = collectNodes(tree);
+  assert.equal(collectText(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-count')), '2');
+
+  // Pointer enters group and user clicks c-u1: c-u1 stays in-place as current read (no jump, badge drops to 1)
+  tree.props.onPointerEnter();
+  let items = nodes.filter(n => n.props?.['data-testid'] === 'agy-sidebar-running-item');
+  items[0].props.onClick({ button: 0, preventDefault() {} });
+  monitor.sync(true);
+  tree = monitor.RunningGroup();
+  nodes = collectNodes(tree);
+  items = nodes.filter(n => n.props?.['data-testid'] === 'agy-sidebar-running-item');
+  assert.deepEqual(items.map(i => i.props['data-conversation-id']), ['c-u1', 'c-u2']);
+  assert.equal(items[0].props['data-status'], 'read');
+  assert.equal(items[0].props['aria-current'], 'page');
+  assert.equal(collectNodes(items[0]).find(n => n.props?.['data-testid'] === 'agy-run-badge-unread'), undefined);
+  assert.equal(collectText(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-count')), '1');
+
+  // While pointer stays inside group, user clicks c-u2: c-u1 remains frozen in place (zero shift!)
+  items[1].props.onClick({ button: 0, preventDefault() {} });
+  unreadList = [];
+  monitor.sync(true);
+  tree = monitor.RunningGroup();
+  nodes = collectNodes(tree);
+  items = nodes.filter(n => n.props?.['data-testid'] === 'agy-sidebar-running-item');
+  assert.deepEqual(items.map(i => i.props['data-conversation-id']), ['c-u1', 'c-u2']);
+  assert.equal(items[0].props['data-status'], 'read');
+  assert.equal(items[0].props['aria-current'], undefined);
+  assert.equal(items[1].props['data-status'], 'read');
+  assert.equal(items[1].props['aria-current'], 'page');
+  assert.equal(collectText(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-count')), '0');
+
+  // Pointer leaves group: non-current c-u1 flushes out, while current c-u2 stays pinned!
+  tree.props.onPointerLeave();
+  tree = monitor.RunningGroup();
+  nodes = collectNodes(tree);
+  items = nodes.filter(n => n.props?.['data-testid'] === 'agy-sidebar-running-item');
+  assert.deepEqual(items.map(i => i.props['data-conversation-id']), ['c-u2']);
+  assert.equal(items[0].props['aria-current'], 'page');
+
+  // Sending a reply in c-u2 smoothly transitions it back to running in-place
+  runningList = [{ id: 'c-u2', title: 'Unread 2', projectId: 'p1', projectName: 'Alpha', status: 'running', activeSubagents: 0, stepCount: 9, updatedAtMs: 300 }];
+  monitor.sync(true);
+  tree = monitor.RunningGroup();
+  items = collectNodes(tree).filter(n => n.props?.['data-testid'] === 'agy-sidebar-running-item');
+  assert.equal(items[0].props['data-status'], 'running');
+
+  // When c-u2 finishes and user switches away to c-other, group hides cleanly
+  runningList = [];
+  activeId = 'c-other';
+  monitor.sync(true);
+  assert.equal(monitor.RunningGroup(), null);
+  monitor.dispose();
+});
+
