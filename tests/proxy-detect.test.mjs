@@ -26,6 +26,10 @@ function listenTcp(onConnection) {
     const server = net.createServer(socket => {
       sockets.add(socket);
       socket.once('close', () => sockets.delete(socket));
+      socket.on('error', error => {
+        // Probes can abandon a connection while the fixture is still replying.
+        if (error.code !== 'ECONNRESET') throw error;
+      });
       onConnection(socket);
     });
     server.once('error', reject);
