@@ -25,7 +25,7 @@ function variant(version){const copy=structuredClone(original);copy.version=vers
   const bytes=Buffer.from(text);file.data=bytes.toString('base64');file.sha256=sha256(bytes);
 }return validatePackage(copy);}
 const older=variant('2.11.0'),newer=variant('2.14.0');
-function sandbox(){const root=mkdtempSync(join(tmpdir(),'agy-lifecycle-')),home=join(root,'home'),paths=installationPaths(home);mkdirSync(join(paths.root,'config'),{recursive:true});atomicJson(paths.config,{plugins:{other:{enabled:true}},userSettings:{language:'zh-CN'},sidecars:{'other/tool':{keep:true}}});return{root,home,paths,clean:()=>rmSync(root,{recursive:true,force:true})};}
+function sandbox(){const root=mkdtempSync(join(realpathSync(tmpdir()),'agy-lifecycle-')),home=join(root,'home'),paths=installationPaths(home);mkdirSync(join(paths.root,'config'),{recursive:true});atomicJson(paths.config,{plugins:{other:{enabled:true}},userSettings:{language:'zh-CN'},sidecars:{'other/tool':{keep:true}}});return{root,home,paths,clean:()=>rmSync(root,{recursive:true,force:true})};}
 
 test('install replaces obsolete files, preserves settings and other plugins, and records a usable backup',async()=>{
   const s=sandbox();try{
@@ -658,10 +658,71 @@ test('validatePackage accepts future top-level files/dirs while rejecting unsafe
   );
   assert.doesNotThrow(() => validatePackage(futureBundle, newer.version));
 
-  for (const unsafe of ['.hidden', '.git/config', '/etc/passwd', '../escape.js', 'future_dir/../escape.js', 'future_dir/NUL.txt', 'future_dir/bad.', 'future_dir/bad ']) {
+  for (const unsafe of ['.hidden', '.git/config', '/etc/passwd', '../escape.js', 'future_dir/../escape.js', 'future_dir/NUL.txt', 'future_dir/COM\u00b9.txt', 'future_dir/bad.', 'future_dir/bad ']) {
     const bad = structuredClone(newer);
     const data = Buffer.from('x');
     bad.files.push({ path: unsafe, sha256: sha256(data), data: data.toString('base64') });
     assert.throws(() => validatePackage(bad, newer.version), /路径/, `Expected unsafe path to be rejected: ${unsafe}`);
+  }
+});
+
+function withExtraFiles(...paths) {
+  const bytes = Buffer.from('hello\n');
+  const sha = sha256(bytes), data = bytes.toString('base64');
+  return { ...newer, files: [...newer.files, ...paths.map(path => ({ path, sha256: sha, data }))] };
+}
+
+test('validatePackage rejects case and Unicode equivalent paths', () => {
+  for (const paths of [['extra/hello.txt', 'EXTRA/HELLO.txt'], ['extra/caf\u00e9.txt', 'extra/cafe\u0301.txt']]) {
+    assert.throws(() => validatePackage(withExtraFiles(...paths)), /重复路径/);
+  }
+});
+
+test('writePackage rejects file and directory prefix conflicts before creating the stage', () => {
+  const s = sandbox();
+  try {
+    const stage = join(s.root, 'stage');
+    for (const paths of [['extra', 'extra/a.txt'], ['EXTRA/nested/a.txt', 'extra']]) {
+      const bundle = withExtraFiles(...paths);
+      assert.throws(() => validatePackage(bundle), /文件与目录路径冲突/);
+      assert.throws(() => writePackage(bundle, stage), /文件与目录路径冲突/);
+      assert.equal(existsSync(stage), false);
+    }
+  } finally {
+    s.clean();
+  }
+});
+
+test('writePackage extracts a future top-level directory into a real stage', () => {
+  const s = sandbox();
+  try {
+    const stage = join(s.root, 'staging', 'future');
+    const bundle = withExtraFiles('extra/hello.txt');
+    const receipt = writePackage(decodePackage(encodePackage(bundle), newer.version), stage);
+    assert.equal(readFileSync(join(stage, 'extra', 'hello.txt'), 'utf8'), 'hello\n');
+    assert.equal(receipt.version, newer.version);
+    assert.ok(receipt.files.some(file => file.path === 'extra/hello.txt' && file.sha256 === sha256(Buffer.from('hello\n'))));
+  } finally {
+    s.clean();
+  }
+});
+
+test('writePackage rejects symlinks above and within the stage before writing any files', () => {
+  const s = sandbox();
+  try {
+    const external = join(s.root, 'external'), link = join(s.root, 'link'), stage = join(s.root, 'stage');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const bundle = withExtraFiles('extra/hello.txt');
+    mkdirSync(external);
+    symlinkSync(external, link, linkType);
+    assert.throws(() => writePackage(bundle, link), /符号链接/);
+    assert.throws(() => writePackage(bundle, join(link, 'stage')), /符号链接/);
+    mkdirSync(stage);
+    symlinkSync(external, join(stage, 'extra'), linkType);
+    assert.throws(() => writePackage(bundle, stage), /符号链接/);
+    assert.deepEqual(readdirSync(stage), ['extra']);
+    assert.deepEqual(readdirSync(external), []);
+  } finally {
+    s.clean();
   }
 });
