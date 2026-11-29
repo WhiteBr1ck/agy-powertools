@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createExternalAgentService } from '../lib/external-agent.mjs';
 
@@ -74,7 +74,7 @@ const TOOLS = [
   },
   {
     name: 'external_worker_run',
-    description: 'Delegate a local-codebase task (reading, searching, editing, refactoring, testing, or code review) to an autonomous Direct-API or Native OpenAI Codex external subagent (子智能体 (Powertools)). Pass sessionId to continue an existing session with full history (auto-routes Direct-API vs Codex exec resume). Permission is strictly clamped to the user configured ceiling, and returns a disabled notice when external subagents are turned off in Settings.',
+    description: 'Delegate a local-codebase task (reading, searching, editing, refactoring, testing, or code review) to an autonomous Direct-API or Native OpenAI Codex external subagent (子智能体 (Powertools)). Pass sessionId to continue an existing session with full history (auto-routes Direct-API vs Codex exec resume). Set async: true for heavy/long-running tasks (to avoid ~180s MCP host call timeouts) or to launch multiple workers truly in parallel, then check/wait with external_worker_status. Always pass explicit cwd for your target project so it does not default to the plugin install directory. Permission is strictly clamped to the user configured ceiling, and returns a disabled notice when external subagents are turned off in Settings.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -96,7 +96,7 @@ const TOOLS = [
         },
         cwd: {
           type: 'string',
-          description: 'Workspace root directory path.'
+          description: 'Workspace root directory path. Strongly recommended to pass explicitly so the worker targets your workspace instead of the plugin install directory.'
         },
         permission: {
           type: 'string',
@@ -113,10 +113,46 @@ const TOOLS = [
         },
         timeoutMs: {
           type: 'integer',
-          description: 'Optional timeout in milliseconds.'
+          description: 'Optional worker timeout in milliseconds (default 300000ms sync, 600000ms async). Note: MCP clients commonly enforce a ~180s per-call hard timeout on synchronous calls; use async: true for long tasks.'
+        },
+        async: {
+          type: 'boolean',
+          description: 'When true, launch the worker in the background and return immediately with sessionId, runId, and status "running". Use external_worker_status to poll or wait for one or more async workers without hitting MCP call timeouts.'
         }
       },
       required: ['prompt'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'external_worker_status',
+    description: 'Inspect live progress or wait (bounded up to 120000ms per call) for one or more background workers launched via external_worker_run(async: true). Supports batch sessionIds, waitFor ("all" or "any"), and returns full final text, diffs, and telemetry once workers complete.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'Single sessionId (or runId) to inspect or wait for.'
+        },
+        sessionIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Multiple sessionIds (or runIds) to inspect or wait for in a single batch call.'
+        },
+        waitMs: {
+          type: 'integer',
+          description: 'Optional maximum milliseconds to wait for completion before returning current status (0 = instant check, capped at 120000ms to stay safely below MCP host call timeouts).'
+        },
+        waitFor: {
+          type: 'string',
+          enum: ['all', 'any'],
+          description: 'When waiting with waitMs > 0 on multiple workers: "all" waits until all finish; "any" returns as soon as at least one finishes (default "all").'
+        },
+        includeResult: {
+          type: 'boolean',
+          description: 'Include full final text and execution results for finished workers (default true).'
+        }
+      },
       additionalProperties: false
     }
   }
@@ -192,6 +228,7 @@ async function handleToolCall(params, signal) {
         signal
       });
     } else if (name === 'external_worker_run') {
+      const explicitCwd = typeof args.cwd === 'string' && args.cwd.trim();
       payload = await service.runWorker({
         target: args.target,
         prompt: args.prompt,
@@ -202,6 +239,23 @@ async function handleToolCall(params, signal) {
         reasoningEffort: args.reasoningEffort,
         maxSteps: args.maxSteps,
         timeoutMs: args.timeoutMs,
+        async: Boolean(args.async),
+        signal,
+        onProgress
+      });
+      if (payload?.ok && !explicitCwd && !args.sessionId && resolve(process.cwd()) === resolve(PLUGIN_ROOT)) {
+        payload = {
+          ...payload,
+          cwdWarning: 'cwd was omitted and defaulted to the plugin install directory; pass cwd explicitly to target your workspace.'
+        };
+      }
+    } else if (name === 'external_worker_status') {
+      payload = await service.waitForWorkers({
+        sessionId: args.sessionId,
+        sessionIds: args.sessionIds,
+        waitMs: args.waitMs,
+        waitFor: args.waitFor,
+        includeResult: args.includeResult !== false,
         signal,
         onProgress
       });
@@ -323,11 +377,20 @@ process.stdin.on('data', chunk => {
 
 process.stdin.on('end', () => {
   const trailing = buffer.trim();
-  if (!trailing) return;
-  try {
-    const parsed = JSON.parse(trailing);
-    dispatchMessage(parsed).catch(() => {});
-  } catch {
-    sendError(null, -32700, 'Parse error');
+  if (trailing) {
+    try {
+      const parsed = JSON.parse(trailing);
+      dispatchMessage(parsed).catch(() => {});
+    } catch {
+      sendError(null, -32700, 'Parse error');
+    }
   }
+  service.abortAllActive('MCP client disconnected');
 });
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    service.abortAllActive(`Received ${sig}`);
+    process.exit(0);
+  });
+}

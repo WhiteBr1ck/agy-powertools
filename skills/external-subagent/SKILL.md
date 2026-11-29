@@ -18,7 +18,7 @@ Use this skill to delegate local-codebase subtasks or second-opinion reviews dir
 
 ## 2. Available MCP Tools (`agy-powertools_external`)
 
-Call these 3 tools directly with `call_mcp_tool`:
+Call these 4 tools directly with `call_mcp_tool`:
 
 1. `external_list_workers`
    - Checks whether external subagents are enabled (`enabled: true/false`), inspects the user's configured default target and permission ceiling, reports local OpenAI Codex availability plus its dynamic `codex.models` catalog (with exact case-sensitive slugs and per-model `supportedReasoningEfforts`), lists Direct-API providers, and returns live `activeWorkers` and `recentWorkers` (with context window occupancy and output speed telemetry).
@@ -28,7 +28,11 @@ Call these 3 tools directly with `call_mcp_tool`:
    - Arguments: `prompt` (required), plus optional `target`, `systemPrompt`, `reasoningEffort` (for Codex targets), `timeoutMs`.
 3. `external_worker_run`
    - Full autonomous workspace subagent with live session persistence, diff tracking, and context window / tok/s telemetry.
-   - Arguments: `prompt` (required), plus optional `target`, `sessionId` (to continue an existing Direct-API or Codex session with full history), `role`, `cwd`, `permission`, `reasoningEffort` (for Codex targets), `maxSteps`, `timeoutMs`.
+   - Arguments: `prompt` (required), plus optional `target`, `sessionId` (to continue an existing Direct-API or Codex session with full history), `role`, `cwd` (**always pass the explicit target workspace path** so it does not default to the plugin install directory), `permission`, `reasoningEffort` (for Codex targets), `maxSteps`, `timeoutMs`, `async` (boolean).
+   - **Important (MCP ~180s host timeout and parallel serialization)**: MCP clients commonly enforce a ~180s per-call hard timeout and serialize concurrent blocking calls to the same MCP server. For heavy/long-running tasks or multi-worker parallel fan-out, pass `async: true` so each launch returns immediately with `sessionId` and `runId` while workers execute truly in parallel in the background.
+4. `external_worker_status`
+   - Inspect live progress or wait (bounded up to `120000` ms per call) for one or more async workers launched via `external_worker_run({ async: true })`.
+   - Arguments: `sessionId` (string) or `sessionIds` (string array for batch waiting), `waitMs` (0 for instant snapshot, up to 120000ms), `waitFor` (`"all"` or `"any"`, default `"all"`), `includeResult` (boolean, default `true`, returns full final `text`, `touchedFiles`, and telemetry once finished).
 
 ## 3. Target Formats and Exact Model Slugs
 
@@ -38,11 +42,14 @@ Call these 3 tools directly with `call_mcp_tool`:
   - `codex::<exact_slug>` targets a specific Codex model. Always preserve the **exact case-sensitive slug** returned by `external_list_workers` (for example `codex::cpa/gpt-6.2-astra` or `codex::cpa/GPT-6.2-Astra`); never lowercase or rewrite model IDs.
   - Pass `reasoningEffort` only with an effort value listed in that model's `supportedReasoningEfforts` (for example `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`). Omit it to use the user's configured `externalCodexEffort` or the model default.
 
-## 4. Parallel Tasks and Multi-Turn Follow-Ups
+## 4. Async Parallel Tasks, Batch Waiting, and Multi-Turn Follow-Ups
 
-- **Fresh task**: call `external_worker_run({ prompt, cwd, role, permission })` (omit `target` to use the user's configured default target).
-- **Parallel tasks**: issue multiple `call_mcp_tool` calls to `external_worker_run` or `external_ask` in the same turn to run independent workers concurrently.
-- **Follow-up on an existing session**: pass the returned `sessionId` back into `external_worker_run({ sessionId, prompt })` to continue that session automatically (Direct-API replays persisted messages; Native Codex runs `codex exec resume` on the stored thread ID).
+- **Always pass `cwd`**: Explicitly pass the user's target workspace directory as `cwd` on every fresh `external_worker_run` call.
+- **Short single task**: call `external_worker_run({ prompt, cwd, role, permission })` synchronously (keep under ~2 minutes), or use `external_ask` for quick single-turn questions.
+- **Heavy tasks or parallel multi-worker fan-out (Recommended)**:
+  1. Launch each worker with `external_worker_run({ async: true, cwd, role, permission, prompt })` (each call returns immediately with `sessionId` and `runId`, avoiding host call serialization and ~180s timeouts).
+  2. Wait and collect results in one call via `external_worker_status({ sessionIds: [id1, id2, id3], waitMs: 90000, waitFor: "all" })` (or `waitFor: "any"` to handle results as soon as each worker completes). If `timedOut: true`, report live progress to the user and call `external_worker_status` again until `done: true`.
+- **Follow-up on an existing session**: pass the returned `sessionId` back into `external_worker_run({ sessionId, prompt, async: true })` (or synchronous `async: false`) to continue that session automatically (Direct-API replays persisted messages; Native Codex runs `codex exec resume` on the stored thread ID).
 
 ## 5. Permission Ceiling and Disabled State
 

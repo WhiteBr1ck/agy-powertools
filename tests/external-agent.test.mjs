@@ -607,7 +607,7 @@ test('ask supports ignoreDisabled for tests, rejects CLI targets, and enforces 6
   }
 });
 
-test('scripts/external-agent-mcp.mjs exposes exact 3 clean Direct-API tools and enforces disabled state over stdio JSON-RPC', async () => {
+test('scripts/external-agent-mcp.mjs exposes exact 4 clean Direct-API/async tools and enforces disabled state over stdio JSON-RPC', async () => {
   const tmp = makeTempDir('agy-mcp-');
   try {
     writeFileSync(join(tmp.dir, 'settings.json'), JSON.stringify({
@@ -669,15 +669,27 @@ test('scripts/external-agent-mcp.mjs exposes exact 3 clean Direct-API tools and 
 
       const listToolsRes = await sendRpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
       const toolNames = listToolsRes.result.tools.map(t => t.name);
-      assert.deepEqual(toolNames, ['external_list_workers', 'external_ask', 'external_worker_run']);
+      assert.deepEqual(toolNames, [
+        'external_list_workers',
+        'external_ask',
+        'external_worker_run',
+        'external_worker_status'
+      ]);
       const listTool = listToolsRes.result.tools.find(t => t.name === 'external_list_workers');
       const askTool = listToolsRes.result.tools.find(t => t.name === 'external_ask');
       const runTool = listToolsRes.result.tools.find(t => t.name === 'external_worker_run');
+      const statusTool = listToolsRes.result.tools.find(t => t.name === 'external_worker_status');
       assert.equal(Object.hasOwn(listTool.inputSchema.properties, 'forceCliDetect'), false);
       assert.ok(listTool.inputSchema.properties.forceCodexCatalog);
       assert.ok(askTool.inputSchema.properties.reasoningEffort);
       assert.ok(runTool.inputSchema.properties.reasoningEffort);
       assert.ok(runTool.inputSchema.properties.sessionId);
+      assert.ok(runTool.inputSchema.properties.async);
+      assert.ok(statusTool.inputSchema.properties.sessionId);
+      assert.ok(statusTool.inputSchema.properties.sessionIds);
+      assert.ok(statusTool.inputSchema.properties.waitMs);
+      assert.ok(statusTool.inputSchema.properties.waitFor);
+      assert.ok(statusTool.inputSchema.properties.includeResult);
 
       // When disabled in Settings: list reports enabled=false, ask & worker_run return clean disabled notice
       const listCallDisabled = await sendRpc({
@@ -724,6 +736,27 @@ test('scripts/external-agent-mcp.mjs exposes exact 3 clean Direct-API tools and 
       assert.ok(enabledPayload.codex && typeof enabledPayload.codex === 'object');
       assert.ok(Array.isArray(enabledPayload.activeWorkers));
       assert.ok(Array.isArray(enabledPayload.recentWorkers));
+
+      // external_worker_status overview and missing sessionId handling over JSON-RPC
+      const statusOverview = await sendRpc({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: { name: 'external_worker_status', arguments: {} }
+      });
+      assert.equal(statusOverview.result.isError, false);
+      const overviewPayload = JSON.parse(statusOverview.result.content[0].text);
+      assert.equal(overviewPayload.ok, true);
+      assert.equal(overviewPayload.done, true);
+
+      const statusMissing = await sendRpc({
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'tools/call',
+        params: { name: 'external_worker_status', arguments: { sessionId: 'ext_does_not_exist' } }
+      });
+      assert.equal(statusMissing.result.isError, true);
+      assert.equal(JSON.parse(statusMissing.result.content[0].text).code, 'session-not-found');
     } finally {
       child.stdin.end();
       child.kill();
@@ -732,6 +765,201 @@ test('scripts/external-agent-mcp.mjs exposes exact 3 clean Direct-API tools and 
     tmp.clean();
   }
 });
+
+test('async worker launch runs truly in parallel, supports batch waitFor any/all, async resume, timeout, abort, and cold disk result read', async () => {
+  const tmp = makeTempDir('agy-ext-async-');
+  const ws = makeTempDir('agy-ext-async-ws-');
+  try {
+    writeFileSync(join(tmp.dir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'prov_fast::mock-model',
+      externalPermission: 'workspace-write'
+    }), 'utf8');
+
+    const providerStore = {
+      list: () => [{ id: 'prov_fast', name: 'FastMock', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', models: ['mock-model'] }],
+      get: id => (id === 'prov_fast' ? { id: 'prov_fast', name: 'FastMock', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', models: ['mock-model'] } : null),
+      resolveModel: ref => {
+        const [pid, model] = ref.split('::');
+        if (pid !== 'prov_fast') return { ok: false, code: 'provider-not-found', error: 'Not found' };
+        return {
+          ok: true,
+          provider: { id: 'prov_fast', name: 'FastMock', protocol: 'openai' },
+          protocol: 'openai',
+          baseUrl: 'https://api.example.com/v1',
+          apiKey: 'sk-test',
+          model
+        };
+      },
+      resolveModelAsync: async ref => providerStore.resolveModel(ref)
+    };
+
+    const gates = new Map();
+    const mkGate = key => {
+      let resolveFn;
+      const promise = new Promise(r => { resolveFn = r; });
+      gates.set(key, { promise, resolve: resolveFn });
+      return gates.get(key);
+    };
+    const g1 = mkGate('task-1');
+    const g2 = mkGate('task-2');
+    const g3 = mkGate('task-3');
+    const gResume = mkGate('resume-1');
+
+    let inFlight = 0;
+    let peakConcurrency = 0;
+
+    const completeAgentTurnFn = async ({ messages, signal }) => {
+      inFlight += 1;
+      peakConcurrency = Math.max(peakConcurrency, inFlight);
+      const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content || '';
+      const key = String(lastUser).trim();
+      const gate = gates.get(key);
+      try {
+        if (gate) {
+          await new Promise((resolveWait, rejectWait) => {
+            if (signal?.aborted) {
+              const e = new Error('Aborted');
+              e.name = 'AbortError';
+              rejectWait(e);
+              return;
+            }
+            const onAbort = () => {
+              const e = new Error('Aborted');
+              e.name = 'AbortError';
+              rejectWait(e);
+            };
+            signal?.addEventListener('abort', onAbort, { once: true });
+            gate.promise.then(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolveWait();
+            });
+          });
+        }
+        return {
+          text: `done:${key}`,
+          thinking: '',
+          toolCalls: [],
+          usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 0, totalTokens: 150 },
+          durationMs: 25
+        };
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    const svc = createExternalAgentService({
+      dataDir: tmp.dir,
+      providerStore,
+      completeAgentTurnFn
+    });
+
+    // Launch 3 async workers sequentially — each returns immediately (<100ms) and executes concurrently
+    const r1 = await svc.runWorker({ prompt: 'task-1', cwd: ws.dir, role: 'W1', async: true });
+    const r2 = await svc.runWorker({ prompt: 'task-2', cwd: ws.dir, role: 'W2', async: true });
+    const r3 = await svc.runWorker({ prompt: 'task-3', cwd: ws.dir, role: 'W3', async: true });
+
+    for (const r of [r1, r2, r3]) {
+      assert.equal(r.ok, true);
+      assert.equal(r.async, true);
+      assert.equal(r.status, 'running');
+      assert.ok(r.sessionId);
+      assert.ok(r.runId);
+    }
+
+    // Immediate non-blocking status check reports all 3 pending
+    const instant = await svc.waitForWorkers({
+      sessionIds: [r1.sessionId, r2.sessionId, r3.sessionId],
+      waitMs: 0
+    });
+    assert.equal(instant.ok, true);
+    assert.equal(instant.done, false);
+    assert.equal(instant.timedOut, false);
+    assert.equal(instant.pendingSessionIds.length, 3);
+    assert.equal(peakConcurrency, 3, 'All 3 async workers should run truly concurrently');
+
+    // Trying to resume a running async session is rejected with session-busy
+    const busyRes = await svc.runWorker({ sessionId: r1.sessionId, prompt: 'too-soon', async: true });
+    assert.equal(busyRes.ok, false);
+    assert.equal(busyRes.code, 'session-busy');
+
+    // Short bounded wait expires cleanly with timedOut: true while still running
+    const shortTimeout = await svc.waitForWorkers({
+      sessionIds: [r1.sessionId, r2.sessionId],
+      waitMs: 40,
+      waitFor: 'any'
+    });
+    assert.equal(shortTimeout.ok, true);
+    assert.equal(shortTimeout.done, false);
+    assert.equal(shortTimeout.timedOut, true);
+
+    // waitFor: 'any' wakes immediately as soon as worker 2 finishes
+    const waitAnyPromise = svc.waitForWorkers({
+      sessionIds: [r1.sessionId, r2.sessionId, r3.sessionId],
+      waitMs: 5000,
+      waitFor: 'any'
+    });
+    setTimeout(() => g2.resolve(), 25);
+    const anyRes = await waitAnyPromise;
+    assert.equal(anyRes.ok, true);
+    assert.equal(anyRes.timedOut, false);
+    assert.equal(anyRes.done, false);
+    assert.deepEqual(anyRes.completedSessionIds, [r2.sessionId]);
+    assert.equal(anyRes.pendingSessionIds.length, 2);
+    const w2 = anyRes.workers.find(w => w.sessionId === r2.sessionId);
+    assert.equal(w2.text, 'done:task-2');
+
+    // Abort worker 3 while letting worker 1 complete; waitFor: 'all' collects both terminal states
+    const waitAllPromise = svc.waitForWorkers({
+      sessionIds: [r1.sessionId, r2.sessionId, r3.sessionId],
+      waitMs: 5000,
+      waitFor: 'all'
+    });
+    setTimeout(() => {
+      g1.resolve();
+      svc.abortWorker({ sessionId: r3.sessionId });
+    }, 25);
+    const allRes = await waitAllPromise;
+    assert.equal(allRes.ok, true);
+    assert.equal(allRes.done, true);
+    assert.equal(allRes.timedOut, false);
+    assert.deepEqual(allRes.completedSessionIds.sort(), [r1.sessionId, r2.sessionId].sort());
+    assert.deepEqual(allRes.failedSessionIds, [r3.sessionId]);
+    assert.equal(allRes.workers.find(w => w.sessionId === r1.sessionId).text, 'done:task-1');
+    assert.equal(allRes.workers.find(w => w.sessionId === r3.sessionId).status, 'aborted');
+
+    // Async follow-up resume on completed session r1
+    const resumed = await svc.runWorker({
+      sessionId: r1.sessionId,
+      prompt: 'resume-1',
+      async: true
+    });
+    assert.equal(resumed.ok, true);
+    assert.equal(resumed.async, true);
+    assert.equal(resumed.sessionId, r1.sessionId);
+    setTimeout(() => gResume.resolve(), 20);
+    const resumedDone = await svc.waitForWorkers({
+      sessionId: r1.sessionId,
+      waitMs: 5000
+    });
+    assert.equal(resumedDone.ok, true);
+    assert.equal(resumedDone.done, true);
+    assert.equal(resumedDone.worker.text, 'done:resume-1');
+
+    // Fresh service instance (cold in-memory cache) reads full persisted result text from disk
+    const coldSvc = createExternalAgentService({ dataDir: tmp.dir, providerStore });
+    const coldCheck = await coldSvc.waitForWorkers({ sessionId: r1.sessionId, includeResult: true });
+    assert.equal(coldCheck.ok, true);
+    assert.equal(coldCheck.done, true);
+    assert.equal(coldCheck.worker.status, 'completed');
+    assert.equal(coldCheck.worker.text, 'done:resume-1');
+  } finally {
+    tmp.clean();
+    ws.clean();
+  }
+});
+
 
 test('Native Codex target routing, case-sensitive slugs, continueWorker auto-routing, and contextWindow/speedTps telemetry', async () => {
   assert.equal(estimateModelContextWindow('gemini-2.5-pro'), 1_000_000);
