@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createExternalAgentService } from '../lib/external-agent.mjs';
+import { createExternalAgentService, MAX_WORKER_STATUS_BATCH } from '../lib/external-agent.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -136,6 +136,7 @@ const TOOLS = [
         },
         sessionIds: {
           type: 'array',
+          maxItems: MAX_WORKER_STATUS_BATCH,
           items: { type: 'string' },
           description: 'Multiple sessionIds (or runIds) to inspect or wait for in a single batch call.'
         },
@@ -163,6 +164,7 @@ const service = createExternalAgentService({
 });
 
 const inFlightRequests = new Map();
+let closing = false;
 
 function writeMessage(msg) {
   try {
@@ -228,7 +230,6 @@ async function handleToolCall(params, signal) {
         signal
       });
     } else if (name === 'external_worker_run') {
-      const explicitCwd = typeof args.cwd === 'string' && args.cwd.trim();
       payload = await service.runWorker({
         target: args.target,
         prompt: args.prompt,
@@ -239,16 +240,11 @@ async function handleToolCall(params, signal) {
         reasoningEffort: args.reasoningEffort,
         maxSteps: args.maxSteps,
         timeoutMs: args.timeoutMs,
-        async: Boolean(args.async),
+        async: args.async === true,
+        requireExplicitCwdAt: PLUGIN_ROOT,
         signal,
         onProgress
       });
-      if (payload?.ok && !explicitCwd && !args.sessionId && resolve(process.cwd()) === resolve(PLUGIN_ROOT)) {
-        payload = {
-          ...payload,
-          cwdWarning: 'cwd was omitted and defaulted to the plugin install directory; pass cwd explicitly to target your workspace.'
-        };
-      }
     } else if (name === 'external_worker_status') {
       payload = await service.waitForWorkers({
         sessionId: args.sessionId,
@@ -332,6 +328,10 @@ async function dispatchMessage(msg) {
   }
 
   if (method === 'tools/call') {
+    if (closing) {
+      sendError(id, -32000, 'MCP server is closing', { code: 'SERVER_CLOSING' });
+      return;
+    }
     const controller = new AbortController();
     inFlightRequests.set(id, controller);
     try {
@@ -375,7 +375,25 @@ process.stdin.on('data', chunk => {
   }
 });
 
+async function shutdown(reason) {
+  if (closing) return;
+  closing = true;
+  const settled = service.abortAllActive(reason);
+  for (const controller of inFlightRequests.values()) controller.abort(new Error(reason));
+  let timer;
+  try {
+    await Promise.race([
+      settled,
+      new Promise(resolveTimeout => { timer = setTimeout(resolveTimeout, 2500); })
+    ]);
+  } finally {
+    clearTimeout(timer);
+    process.exit(0);
+  }
+}
+
 process.stdin.on('end', () => {
+  void shutdown('MCP client disconnected');
   const trailing = buffer.trim();
   if (trailing) {
     try {
@@ -385,12 +403,8 @@ process.stdin.on('end', () => {
       sendError(null, -32700, 'Parse error');
     }
   }
-  service.abortAllActive('MCP client disconnected');
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
-    service.abortAllActive(`Received ${sig}`);
-    process.exit(0);
-  });
+  process.on(sig, () => { void shutdown(`Received ${sig}`); });
 }
