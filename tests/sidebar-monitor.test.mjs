@@ -760,11 +760,13 @@ test('sidebar monitor keeps unread chats in RunningGroup when sidebarRunningGrou
   const rowUnread = makeRow('c-unread');
 
   let runningList = [
-    { id: 'c-run', title: '运行中会话', projectId: 'p1', projectName: 'Alpha', status: 'running', activeSubagents: 0, stepCount: 5 }
+    { id: 'c-run', title: '运行中会话', projectId: 'p1', projectName: 'Alpha', status: 'running', activeSubagents: 0, stepCount: 5, updatedAtMs: 500 },
+    { id: 'c-stop', title: '停止中会话', projectId: 'p1', projectName: 'Alpha', status: 'stopping', activeSubagents: 0, stepCount: 4, updatedAtMs: 600 },
+    { id: 'c-wait', title: '待确认会话', projectId: 'p1', projectName: 'Alpha', status: 'waiting', activeSubagents: 0, stepCount: 3, updatedAtMs: 100 }
   ];
   let unreadList = [
-    { id: 'c-run', title: '运行中会话', projectId: 'p1', projectName: 'Alpha', status: 'unread', activeSubagents: 0, stepCount: 5 },
-    { id: 'c-unread', title: '后台已完成未读', projectId: 'p2', projectName: 'Beta', status: 'unread', activeSubagents: 0, stepCount: 9 }
+    { id: 'c-run', title: '运行中会话', projectId: 'p1', projectName: 'Alpha', status: 'unread', activeSubagents: 0, stepCount: 5, updatedAtMs: 500 },
+    { id: 'c-unread', title: '后台已完成未读', projectId: 'p2', projectName: 'Beta', status: 'unread', activeSubagents: 0, stepCount: 9, updatedAtMs: 300 }
   ];
   let opts = {
     enabled: true,
@@ -804,15 +806,19 @@ test('sidebar monitor keeps unread chats in RunningGroup when sidebarRunningGrou
     navigateToConversation: (id, proj) => navigated.push({ id, proj })
   });
 
-  // Disabled by default: unread chats are NOT shown
+  // Disabled by default: unread chats are NOT shown, order is waiting -> stopping -> running
   monitor.sync(true);
   let tree = monitor.RunningGroup();
   let nodes = collectNodes(tree);
-  assert.equal(nodes.filter(n => n.props?.['data-testid'] === 'agy-sidebar-running-item').length, 1);
+  assert.deepEqual(
+    nodes.filter(n => n.props?.['data-testid'] === 'agy-sidebar-running-item').map(i => i.props['data-conversation-id']),
+    ['c-wait', 'c-stop', 'c-run']
+  );
   assert.equal(collectText(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-toggle')).includes('进行中'), true);
   assert.equal(collectText(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-toggle')).includes('未读'), false);
 
-  // Enabled: running + unread coexist (deduplicated by id), header shows 进行中 / 未读, unread has badge and NO running beam
+  // Enabled: priority order is waiting -> unread -> stopping -> running (deduplicated by id)
+  // Header shows 未读 / 进行中; unread uses dot indicator without text; running uses 4-dot spinner
   opts = { ...opts, sidebarRunningGroupKeepUnread: true };
   monitor.sync(true);
   assert.equal(rowRun.dataset.agySbRunning, 'true');
@@ -821,14 +827,21 @@ test('sidebar monitor keeps unread chats in RunningGroup when sidebarRunningGrou
   nodes = collectNodes(tree);
   assert.equal(collectText(tree).includes('\u00b7'), false);
   const toggleText = collectText(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-toggle'));
-  assert.equal(toggleText.includes('进行中 / 未读'), true);
-  assert.equal(collectText(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-count')), '2');
+  assert.equal(toggleText.includes('未读 / 进行中'), true);
+  assert.equal(collectText(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-count')), '4');
   const items = nodes.filter(n => n.props?.['data-testid'] === 'agy-sidebar-running-item');
-  assert.deepEqual(items.map(i => i.props['data-conversation-id']), ['c-run', 'c-unread']);
-  assert.equal(items[0].props['data-agy-sb-running'], 'true');
+  assert.deepEqual(items.map(i => i.props['data-conversation-id']), ['c-wait', 'c-unread', 'c-stop', 'c-run']);
   assert.equal(items[1].props['data-agy-sb-running'], undefined);
   assert.equal(items[1].props['data-status'], 'unread');
-  assert.ok(collectNodes(items[1]).find(n => n.props?.['data-testid'] === 'agy-run-badge-unread'));
+  const unreadDot = collectNodes(items[1]).find(n => n.props?.['data-testid'] === 'agy-run-badge-unread');
+  assert.ok(unreadDot);
+  assert.equal(unreadDot.props.className, 'pt-run-unread-dot');
+  assert.equal(collectText(unreadDot), '');
+  assert.equal(unreadDot.props['aria-label'], '未读');
+  assert.equal(items[3].props['data-agy-sb-running'], 'true');
+  const runSpinner = collectNodes(items[3]).find(n => n.props?.['data-testid'] === 'agy-run-indicator-running');
+  assert.ok(runSpinner);
+  assert.equal(runSpinner.children.length, 4);
 
   // Clicking unread item triggers open + navigation
   items[1].props.onClick({ button: 0, preventDefault() {} });
