@@ -22,7 +22,7 @@ import {
   maybeAutoRelaunchMac,
   recordDebugPortReady,
   scheduleRelaunchWithDebugPort,
-  hotSwitchWindowsLanguageServer,
+  verifyRelaunchStarted,
   isRemoteSshEnvironment,
   resolveLocalFilePath,
   resolveVerifiedLocalFilePath,
@@ -205,6 +205,7 @@ test('executable discovery, post-update prompt guards, and relaunch scheduling p
       dataDir,
       home: root,
       platform: 'win32',
+      useExplorerCmd: false,
       env: { ANTIGRAVITY_AGENTAPI_EXE: lsExe, ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:5000', ELECTRON_RUN_AS_NODE: '1' },
       spawnProcess(cmd, args, opts) { spawned.push({ cmd, args, opts }); return { unref() {} }; }
     });
@@ -1247,7 +1248,7 @@ test('Windows relaunch uses AV-clean static explorer-cmd / node-worker architect
     assert.equal(cmdFallbackRes.launchMethod, 'explorer-cmd');
     assert.ok(cmdFallbackSpawned[0].args[0].endsWith('relaunch-antigravity.cmd'));
 
-    // 2. Custom dataDir -> spawns static scripts/relaunch-worker.mjs directly via node-worker (still zero PowerShell/.lnk)
+    // 2. Custom dataDir -> explicit wscript with a direct Node fallback (no PowerShell/.lnk)
     const customDataDir = join(root, 'custom-data');
     mkdirSync(customDataDir, { recursive: true });
     const customSpawned = [];
@@ -1258,10 +1259,16 @@ test('Windows relaunch uses AV-clean static explorer-cmd / node-worker architect
       env: { LOCALAPPDATA: join(root, 'AppData', 'Local') },
       spawnProcess(cmd, args, opts) { customSpawned.push({ cmd, args, opts }); return { unref() {} }; }
     });
-    assert.equal(customRes.launchMethod, 'node-worker');
-    assert.equal(customSpawned[0].cmd, process.execPath);
-    assert.ok(customSpawned[0].args[0].endsWith('relaunch-worker.mjs'));
-    assert.equal(customSpawned[0].args[1], customRes.jobPath);
+    assert.equal(customRes.launchMethod, 'wscript-worker');
+    assert.match(customSpawned[0].cmd, /wscript\.exe$/i);
+    assert.deepEqual(customSpawned[0].args.slice(0, 2), ['//B', '//NoLogo']);
+    assert.ok(customSpawned[0].args[2].endsWith('relaunch-antigravity.vbs'));
+    assert.equal(customSpawned[0].args[3], process.execPath);
+    assert.equal(customSpawned[0].args[4], customRes.jobPath);
+    assert.equal(customRes.retryLaunch(), 'node-worker');
+    assert.equal(customSpawned[1].cmd, process.execPath);
+    assert.ok(customSpawned[1].args[0].endsWith('relaunch-worker.mjs'));
+    assert.equal(customSpawned[1].args[1], customRes.jobPath);
     assert.equal(customSpawned[0].opts.env.ELECTRON_RUN_AS_NODE, '1');
     assert.equal(/powershell/i.test(customSpawned[0].cmd), false);
 
@@ -1531,7 +1538,9 @@ test('shouldAutoRelaunchProxy handles unmanaged external proxy conflicts, ready 
 
     // Issue #97: scheduleRelaunchWithDebugPort writes sanitized credentialSwitch & clearScopePath into relaunch-job.json
     const winExe = fakeWinExe;
-    const scopePath = join(root, 'AppData', 'Roaming', 'Antigravity', 'credential-user-scope');
+    const scopeProfile = join(root, 'AppData', 'Roaming', 'Antigravity');
+    mkdirSync(scopeProfile, { recursive: true });
+    const scopePath = join(scopeProfile, 'credential-user-scope');
     const res = scheduleRelaunchWithDebugPort({
       dataDir,
       home: root,
@@ -1543,7 +1552,7 @@ test('shouldAutoRelaunchProxy handles unmanaged external proxy conflicts, ready 
     });
     const job = JSON.parse(readFileSync(res.jobPath, 'utf8'));
     assert.deepEqual(job.credentialSwitch, { accountId: 'acct-b', expectedEmail: 'beta@example.com' });
-    assert.equal(job.clearScopePath, scopePath);
+    assert.equal(job.clearScopePath, join(realpathSync.native(scopeProfile), 'credential-user-scope'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1989,7 +1998,7 @@ test('verifyRelaunchStarted fails immediately on ack.state === "failed" or ack.o
 
     // 1. ack.state === 'failed' with explicit reason fails immediately, deletes stale job, clears lastRelaunchAt without setting lastRelaunchBlockedAt
     writeFileSync(stateFile, JSON.stringify({ lastRelaunchAt: 1_760_000_000_000, keepField: 'ok' }));
-    writeFileSync(jobPath, '{"format":1}');
+    writeFileSync(jobPath, JSON.stringify({ format: 1, nonce: nonce1 }));
     writeFileSync(ackPath, JSON.stringify({ nonce: nonce1, pid: 77111, state: 'failed', reason: 'switch-cancelled', at: Date.now() }));
     const res1 = await verifyRelaunchStarted(
       { scheduled: true, jobPath, ackPath, nonce: nonce1, target: 'C:\\Antigravity.exe' },
@@ -2009,7 +2018,7 @@ test('verifyRelaunchStarted fails immediately on ack.state === "failed" or ack.o
     // 2. ack.ok === false (e.g. elevated-process-running) also fails immediately
     const nonce2 = 'bbbb2222-cccc-3333-dddd-4444eeee5555';
     writeFileSync(stateFile, JSON.stringify({ lastRelaunchAt: 1_760_000_100_000 }));
-    writeFileSync(jobPath, '{"format":1}');
+    writeFileSync(jobPath, JSON.stringify({ format: 1, nonce: nonce2 }));
     writeFileSync(ackPath, JSON.stringify({ nonce: nonce2, pid: 77222, state: 'launched', ok: false, reason: 'elevated-process-running', at: Date.now() }));
     const res2 = await verifyRelaunchStarted(
       { scheduled: true, jobPath, ackPath, nonce: nonce2, target: 'C:\\Antigravity.exe' },
@@ -2024,7 +2033,7 @@ test('verifyRelaunchStarted fails immediately on ack.state === "failed" or ack.o
 
     // 3. ack.state === 'failed' without reason defaults to 'relaunch-failed'
     const nonce3 = 'cccc3333-dddd-4444-eeee-5555ffff6666';
-    writeFileSync(jobPath, '{"format":1}');
+    writeFileSync(jobPath, JSON.stringify({ format: 1, nonce: nonce3 }));
     writeFileSync(ackPath, JSON.stringify({ nonce: nonce3, pid: 77333, state: 'failed', at: Date.now() }));
     const res3 = await verifyRelaunchStarted(
       { scheduled: true, jobPath, ackPath, nonce: nonce3, target: 'C:\\Antigravity.exe' },
@@ -2105,22 +2114,14 @@ test('scheduleRelaunchWithDebugPort forwards expectedHash, switchId, and canonic
     assert.equal(job2.onboardingSync.appStoragePath, join(canonicalProfile, 'app_storage.json'));
     assert.deepEqual(validateRelaunchJob(job2, { jobPath: res2.jobPath }), { valid: true });
 
-    // Invalid expectedHash or switchId fails closed (omits credentialSwitch instead of downgrading checks)
-    const resBad = scheduleRelaunchWithDebugPort({
-      dataDir,
-      home: root,
-      platform: 'win32',
-      env: { LOCALAPPDATA: join(root, 'AppData', 'Local'), APPDATA: join(root, 'AppData', 'Roaming') },
-      credentialSwitch: {
-        accountId: 'acct-bob',
-        expectedEmail: 'bob@example.com',
-        expectedHash: 'not-valid-hash!',
-        switchId: 'bad-uuid'
-      },
-      spawnProcess() { return { unref() {} }; }
-    });
-    const jobBad = JSON.parse(readFileSync(resBad.jobPath, 'utf8'));
-    assert.equal(jobBad.credentialSwitch, undefined);
+    // An invalid switch must not become a credential-free relaunch.
+    for (const invalid of [{ expectedHash: 'not-valid-hash' }, { expectedHash: '' }, { switchId: 'bad-uuid' }]) {
+      assert.throws(() => scheduleRelaunchWithDebugPort({
+        dataDir, home: root, platform: 'win32', execPath: winExe, profileDir,
+        credentialSwitch: { accountId: 'acct-bob', expectedEmail: 'bob@example.com', expectedHash, switchId, ...invalid },
+        spawnProcess() { assert.fail('invalid switch reached the launcher'); }
+      }), /invalid-credential-switch/);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -2452,119 +2453,65 @@ test('Issue #151: startSidecarWebUi maps RATE_LIMITED to HTTP 429 and renderAuxP
   }
 });
 
-test('Issue #188: hotSwitchWindowsLanguageServer stops Hub LS before restoring credentials, cleans scope, syncs app_storage, writes ACK, and fails closed on elevated LS or rate limit', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'agy-hot-switch-'));
+test('Windows relaunch pairs physical profile and plugin data paths with their Junction aliases', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-junction-relaunch-'));
   try {
-    const dataDir = join(root, 'data');
-    const profileDir = join(root, 'Antigravity');
+    const gemini = join(root, 'moved-gemini');
+    const dataDir = join(gemini, 'antigravity', 'plugin_data', 'agy-powertools');
+    const profileDir = join(root, 'profile');
+    const alias = join(root, 'profile-alias');
     mkdirSync(dataDir, { recursive: true });
-    mkdirSync(profileDir, { recursive: true });
-    const scopePath = join(profileDir, 'credential-user-scope');
-    const storagePath = join(profileDir, 'app_storage.json');
-    writeFileSync(scopePath, 'old-scope');
-    writeFileSync(storagePath, JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'old@example.com', 'agy.onboarding.lastLoginIsGcpTos': 'false' }));
-
-    const events = [];
-    const alive = new Set([4242]);
-    let activeCred = { exists: true, email: 'old@example.com', hash: 'aaaaaaaaaaaa' };
-    const fakeVault = {
-      backend: 'win32-credman',
-      restoreToActive(accountId, opts) {
-        events.push(`restore:${accountId}:${opts.expectedEmail}`);
-        activeCred = { exists: true, email: opts.expectedEmail, hash: opts.expectedHash || 'bbbbbbbbbbbb' };
-        return { ok: true, hash: activeCred.hash };
-      },
-      inspectActive() {
-        return activeCred;
+    mkdirSync(profileDir);
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    symlinkSync(gemini, join(root, '.gemini'), linkType);
+    symlinkSync(profileDir, alias, linkType);
+    const exe = join(root, 'Antigravity.exe');
+    const agentDir = join(root, 'resources', 'app', 'bin', 'arm64');
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(exe, '');
+    const env = { ANTIGRAVITY_AGENTAPI_EXE: join(agentDir, 'language_server_windows_arm64.exe') };
+    const launches = [];
+    const opts = {
+      platform: 'win32', dataDir, home: root, env, execPath: process.execPath, profileDir,
+      credentialSwitch: { accountId: 'acct-target', expectedEmail: 'target@example.test', expectedHash: 'ABCDEF123456', switchId: '11111111-2222-4333-8444-555555555555' },
+      clearScopePath: join(alias, 'credential-user-scope'),
+      spawnProcess(cmd, args, opts) {
+        const child = new EventEmitter();
+        child.unref = () => {};
+        launches.push({ cmd, args, opts, child });
+        return child;
       }
     };
-
-    const switchId = '11111111-2222-4333-8444-555555555555';
-    const okRes = await hotSwitchWindowsLanguageServer({
+    const scheduled = scheduleRelaunchWithDebugPort(opts);
+    assert.equal(scheduled.target, exe);
+    assert.equal(scheduled.launchMethod, 'explorer-vbs');
+    const job = JSON.parse(readFileSync(scheduled.jobPath, 'utf8'));
+    assert.equal(job.clearScopePath, join(realpathSync.native(profileDir), 'credential-user-scope'));
+    assert.equal(job.ackPath, join(realpathSync.native(dataDir), 'relaunch-ack.json'));
+    assert.throws(() => scheduleRelaunchWithDebugPort({ ...opts, clearScopePath: join(root, 'credential-user-scope') }), /invalid-switch/);
+    assert.equal(launches.length, 1);
+    launches[0].child.emit('error', Object.assign(new Error('not found'), { code: 'ENOENT' }));
+    let attempts = 0;
+    const verified = await verifyRelaunchStarted(scheduled, {
       dataDir,
-      platform: 'win32',
-      wsl: false,
-      profileDir,
-      clearScopePath: scopePath,
-      credentialSwitch: {
-        accountId: 'acct-target',
-        expectedEmail: 'target@example.com',
-        expectedHash: 'bbbbbbbbbbbb',
-        switchId
-      },
-      onboardingSync: { email: 'target@example.com', isGcpTos: true },
-      vault: fakeVault,
-      listHubLsPids: () => [4242],
-      killPid: pid => { events.push(`kill:${pid}`); alive.delete(pid); },
-      isPidAlive: pid => alive.has(pid),
-      sleepMs: async () => {},
-      verifyDelayMs: 0,
-      now: () => 1700000000000
+      waitForAck: ({ nonce }) => {
+        assert.equal(nonce, scheduled.nonce);
+        assert.equal(JSON.parse(readFileSync(scheduled.jobPath, 'utf8')).nonce, nonce);
+        return ++attempts === 3 ? { nonce, state: 'ready' } : null;
+      }
     });
-
-    assert.equal(okRes.scheduled, true);
-    assert.equal(okRes.hotRestart, true);
-    assert.equal(okRes.launchMethod, 'win32-hot-switch');
-    assert.deepEqual(events, ['kill:4242', 'restore:acct-target:target@example.com']);
-    assert.equal(existsSync(scopePath), false, 'credential-user-scope should be cleared');
-    const syncedStorage = JSON.parse(readFileSync(storagePath, 'utf8'));
-    assert.equal(syncedStorage['agy.onboarding.lastLoginUsername'], 'target@example.com');
-    assert.equal(syncedStorage['agy.onboarding.lastLoginIsGcpTos'], 'true');
-    const ack = JSON.parse(readFileSync(join(dataDir, 'relaunch-ack.json'), 'utf8'));
-    assert.equal(ack.appliedSwitchId, switchId);
-    assert.equal(ack.hotRestart, true);
-    assert.equal(ack.state, 'restored');
-
-    // Fail-closed when elevated Hub LS cannot exit: never calls restoreToActive
-    let elevatedRestores = 0;
-    const elevatedRes = await hotSwitchWindowsLanguageServer({
-      dataDir,
-      platform: 'win32',
-      wsl: false,
-      profileDir,
-      credentialSwitch: {
-        accountId: 'acct-target',
-        expectedEmail: 'target@example.com',
-        expectedHash: 'bbbbbbbbbbbb',
-        switchId
-      },
-      vault: {
-        backend: 'win32-credman',
-        restoreToActive() { elevatedRestores++; return { ok: true }; },
-        inspectActive() { return activeCred; }
-      },
-      listHubLsPids: () => [9999],
-      killPid: () => {},
-      isPidAlive: () => true,
-      sleepMs: async () => {},
-      exitTimeoutMs: 200,
-      now: () => 1700000005000
-    });
-    assert.equal(elevatedRes.fallbackToFull, true);
-    assert.equal(elevatedRes.fallbackReason, 'elevated-ls-running');
-    assert.equal(elevatedRestores, 0);
-
-    // Rate limit fallback after 3 hot switches within 65s
-    writeFileSync(join(dataDir, 'relaunch-state.json'), JSON.stringify({
-      hotRestartTimes: [1700000001000, 1700000002000, 1700000003000]
-    }));
-    const rateRes = await hotSwitchWindowsLanguageServer({
-      dataDir,
-      platform: 'win32',
-      wsl: false,
-      profileDir,
-      credentialSwitch: {
-        accountId: 'acct-target',
-        expectedEmail: 'target@example.com',
-        expectedHash: 'bbbbbbbbbbbb',
-        switchId
-      },
-      vault: fakeVault,
-      listHubLsPids: () => [4242],
-      now: () => 1700000010000
-    });
-    assert.equal(rateRes.fallbackToFull, true);
-    assert.equal(rateRes.fallbackReason, 'hot-restart-rate-limit');
+    assert.equal(verified.scheduled, true);
+    assert.equal(verified.launchMethod, 'node-worker');
+    assert.equal(launches.length, 3);
+    assert.match(launches[1].cmd, /wscript\.exe$/i);
+    assert.equal(launches[1].args.at(-1), scheduled.jobPath);
+    assert.equal(launches[2].args.at(-1), scheduled.jobPath);
+    writeFileSync(join(dataDir, 'accounts.json'), JSON.stringify({ pendingSwitch: { switchId: job.credentialSwitch.switchId, atMs: Date.now() } }));
+    writeFileSync(job.ackPath, JSON.stringify({ appliedSwitchId: job.credentialSwitch.switchId }));
+    const blockedProxy = scheduleRelaunchWithDebugPort({ ...opts, credentialSwitch: null, clearScopePath: '' });
+    assert.equal(blockedProxy.reason, 'account-switch-pending');
+    assert.equal(launches.length, 3);
+    assert.equal(JSON.parse(readFileSync(job.ackPath, 'utf8')).appliedSwitchId, job.credentialSwitch.switchId);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

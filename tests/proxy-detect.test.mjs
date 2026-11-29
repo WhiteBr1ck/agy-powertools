@@ -25,6 +25,8 @@ function listenTcp(onConnection) {
     const sockets = new Set();
     const server = net.createServer(socket => {
       sockets.add(socket);
+      // Intentional protocol probes can reset a mock server connection on Windows.
+      socket.on('error', err => { if (!['ECONNRESET', 'EPIPE'].includes(err.code)) throw err; });
       socket.once('close', () => sockets.delete(socket));
       onConnection(socket);
     });

@@ -198,6 +198,8 @@ test('package excludes docs/images screenshots, bootstrap copies all worker impo
     if (mod.startsWith('lib/') && mod.endsWith('.mjs')) {
       const name = mod.slice(4, -4);
       assert.ok(umSrc.includes(`'${name}'`), `Missing lib/${name}.mjs in update-manager bootstrap copy list`);
+    } else if (/^scripts\/.*\.mjs$/.test(mod)) {
+      assert.ok(umSrc.includes(`'${mod}'`), `Missing ${mod} in update-manager bootstrap copy list`);
     }
   }
 
