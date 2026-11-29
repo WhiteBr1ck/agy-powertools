@@ -1268,3 +1268,75 @@ test('cleanup invariants: deleted files gone, zero-hook hooks.json, clean mcp_co
     }
   }
 });
+
+test('Direct-API external workers and ask omit hardcoded maxTokens cap and fail loudly on empty reasoning exhaustion', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-ext-maxtok-'));
+  try {
+    const dataDir = join(root, 'data');
+    const ws = join(root, 'ws');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(ws, { recursive: true });
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'prov_r::gpt-6.2-sol',
+      externalPermission: 'read-only'
+    }), 'utf8');
+
+    const providerStore = {
+      list: () => [{ id: 'prov_r', name: 'Responses', protocol: 'openai-responses', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', models: ['gpt-6.2-sol'] }],
+      get: id => (id === 'prov_r' ? { id: 'prov_r', name: 'Responses', protocol: 'openai-responses', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', models: ['gpt-6.2-sol'] } : null),
+      resolveModel: ref => ({
+        ok: true,
+        provider: { id: 'prov_r', name: 'Responses', protocol: 'openai-responses' },
+        protocol: 'openai-responses',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-test',
+        model: ref.split('::')[1]
+      }),
+      resolveModelAsync: async ref => providerStore.resolveModel(ref)
+    };
+
+    const seenMaxTokens = [];
+    let mode = 'normal';
+    const service = createExternalAgentService({
+      dataDir,
+      providerStore,
+      completeAgentTurnFn: async opts => {
+        seenMaxTokens.push(opts.maxTokens);
+        if (mode === 'empty-reasoning') {
+          return {
+            ok: true,
+            text: '',
+            thinking: 'Deep reasoning consumed entire budget without emitting answer.',
+            toolCalls: [],
+            usage: { inputTokens: 1000, outputTokens: 4096, cachedInputTokens: 0 }
+          };
+        }
+        return {
+          ok: true,
+          text: 'Complete untruncated response.',
+          thinking: 'Short check.',
+          toolCalls: [],
+          usage: { inputTokens: 100, outputTokens: 5000, cachedInputTokens: 0 }
+        };
+      }
+    });
+
+    const askRes = await service.ask({ prompt: 'Explain architecture' });
+    assert.equal(askRes.ok, true);
+    assert.equal(seenMaxTokens[0], undefined, 'external_ask must not hardcode maxTokens');
+
+    const runRes = await service.runWorker({ prompt: 'Audit repo', cwd: ws });
+    assert.equal(runRes.ok, true);
+    assert.equal(seenMaxTokens[1], undefined, 'external_worker_run must not hardcode maxTokens');
+
+    mode = 'empty-reasoning';
+    const emptyRes = await service.runWorker({ prompt: 'Audit repo', cwd: ws });
+    assert.equal(emptyRes.ok, false);
+    assert.equal(emptyRes.code, 'EMPTY_RESPONSE');
+    assert.equal(emptyRes.status, 'failed');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
