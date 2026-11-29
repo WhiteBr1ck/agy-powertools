@@ -958,3 +958,87 @@ test('sidebar monitor supports drag-resizing, keyboard resizing, double-click re
   mon2.dispose();
 });
 
+test('sidebar monitor renders native right-side hover card with metadata and async latest turn reply preview, and cleans up on leave/dispose', async () => {
+  const { document, body } = createMiniDom();
+  const win = { innerWidth: 1280, innerHeight: 800 };
+  let stateSlot = false;
+  const context = vm.createContext({
+    document,
+    window: win,
+    setTimeout: fn => { fn(); return 1; },
+    clearTimeout() {},
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useSyncExternalStore: (_, getSnap) => getSnap(),
+      useState: init => [stateSlot, next => { stateSlot = typeof next === 'function' ? next(stateSlot) : next; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const now = Date.now();
+  let loadCalls = 0;
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window: win,
+    adapter: {
+      runningConversations: () => [],
+      unreadConversations: () => [
+        { id: 'c-unread', title: 'Chat2DB Local Bug', projectId: 'p1', projectName: 'chat2db', status: 'unread', activeSubagents: 0, stepCount: 42, updatedAtMs: now }
+      ],
+      conversationDirectory: () => ({ byId: {} })
+    },
+    options: () => ({ enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningBeam: false }),
+    currentId: () => '',
+    loadConversationPreview: async id => {
+      loadCalls++;
+      return {
+        turnCount: 6,
+        turnNumber: 6,
+        prompt: 'Fix the **timeout** in `pool.js`',
+        assistantPreview: '### Done\nUpdated [pool.js](file:///pool.js) to release idle handles cleanly.',
+        timeMs: now
+      };
+    }
+  });
+
+  monitor.sync(true);
+  const nodes = collectNodes(monitor.RunningGroup());
+  const itemNode = nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-item');
+  assert.equal(itemNode.props['data-pt-tip'], undefined);
+
+  const fakeAnchor = {
+    getBoundingClientRect: () => ({ left: 8, right: 240, top: 300, width: 232, height: 42 }),
+    closest: () => ({ getBoundingClientRect: () => ({ left: 0, right: 252, top: 120, width: 252, height: 300 }) })
+  };
+  itemNode.props.onPointerEnter({ currentTarget: fakeAnchor });
+  await new Promise(resolve => setImmediate(resolve));
+
+  const card = body.children.find(el => el.getAttribute?.('data-testid') === 'agy-sidebar-hover-card');
+  assert.ok(card);
+  assert.equal(card.getAttribute('data-open'), 'true');
+  // Positioned cleanly to the RIGHT of the sidebar (252 + 10 = 262px)
+  assert.equal(card.style.left, '262px');
+  const collectDomText = el => `${el?.textContent || ''} ${(el?.children || []).map(collectDomText).join(' ')}`;
+  const cardText = collectDomText(card);
+  assert.equal(cardText.includes('Chat2DB Local Bug'), true);
+  assert.equal(cardText.includes('chat2db'), true);
+  assert.equal(cardText.includes('Updated '), true);
+  assert.equal(cardText.includes('Unread'), true);
+  assert.equal(cardText.includes('Fix the timeout in pool.js'), true);
+  assert.equal(cardText.includes('Done Updated pool.js to release idle handles cleanly.'), true);
+  assert.equal(cardText.includes('6 / 6'), true);
+  assert.equal(loadCalls, 1);
+
+  // Leaving hides the card; re-hovering uses previewCache without re-fetching
+  itemNode.props.onPointerLeave();
+  assert.equal(card.getAttribute('data-open'), null);
+  itemNode.props.onPointerEnter({ currentTarget: fakeAnchor });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(card.getAttribute('data-open'), 'true');
+  assert.equal(loadCalls, 1);
+
+  // Dispose removes hover card from document.body
+  monitor.dispose();
+  assert.equal(body.children.some(el => el.getAttribute?.('data-testid') === 'agy-sidebar-hover-card'), false);
+});
+
