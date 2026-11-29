@@ -343,6 +343,44 @@ test('unreadCount tracks idle completed background chats and unfocused active ch
   assert.equal(context.__agyNativeAdapter.unreadCount('active-chat', false), 3); // + active-chat when unfocused
 });
 
+test('unreadConversations returns idle unread and manually marked-unread top-level chats, respects focus and extraIds, and excludes running/archived/subagents', () => {
+  const summaries = {
+    'active-chat': { status: 1, summary: '当前会话', stepCount: 6, lastModifiedTime: { seconds: 200 }, annotations: { lastUserViewTime: { seconds: 150 } }, notFullyIdle: false, trajectoryMetadata: { projectId: 'p1' } },
+    'bg-done': { status: 1, summary: '后台已完成', stepCount: 12, lastModifiedTime: { seconds: 300 }, annotations: { lastUserViewTime: { seconds: 100 } }, notFullyIdle: false, trajectoryMetadata: { projectId: 'p1' } },
+    'bg-running': { status: 2, summary: '运行中', lastModifiedTime: { seconds: 400 }, annotations: { lastUserViewTime: { seconds: 100 } }, notFullyIdle: true },
+    'bg-busy': { status: 4, summary: '忙碌中', lastModifiedTime: { seconds: 420 }, annotations: { lastUserViewTime: { seconds: 100 } }, notFullyIdle: false },
+    'subagent-1': { status: 1, lastModifiedTime: { seconds: 400 }, annotations: { lastUserViewTime: { seconds: 100 } }, parentConversationId: 'active-chat', nestingDepth: 1 },
+    'archived-1': { status: 1, lastModifiedTime: { seconds: 400 }, annotations: { lastUserViewTime: { seconds: 100 }, archived: true } },
+    'killed-1': { status: 1, killed: true, lastModifiedTime: { seconds: 400 }, annotations: { lastUserViewTime: { seconds: 100 } } },
+    'old-unviewed': { status: 1, lastModifiedTime: { seconds: 400 }, annotations: {} },
+    'manual-unread': { status: 1, summary: '手动未读', stepCount: 3, lastModifiedTime: { seconds: 50 }, annotations: { markedAsUnread: true }, trajectoryMetadata: { projectId: 'p2' } },
+    'unfocused-same-ts': { status: 1, summary: '失焦完成', stepCount: 4, lastModifiedTime: { seconds: 250 }, annotations: { lastUserViewTime: { seconds: 250 } }, trajectoryMetadata: { projectId: 'p2' } }
+  };
+  const reduxStore = {
+    getState: () => ({
+      trajectorySummaries: { summaries },
+      projects: { projects: { p1: { name: 'Alpha' }, p2: { name: 'Beta' } } },
+      conversation: { localLastViewedTimes: { 'bg-done': 120 } }
+    }),
+    dispatch() {}
+  };
+  const element = { '__reactFiber$fixture': { tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } }, return: null } };
+  const context = vm.createContext({ document: { querySelector: () => element } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+
+  const focusedItems = JSON.parse(JSON.stringify(context.__agyNativeAdapter.unreadConversations('active-chat', true)));
+  assert.deepEqual(focusedItems.map(it => it.id), ['bg-done', 'manual-unread']);
+  assert.equal(focusedItems[0].status, 'unread');
+  assert.equal(focusedItems[0].projectName, 'Alpha');
+  assert.equal(focusedItems[0].stepCount, 12);
+  assert.equal(focusedItems[1].markedAsUnread, true);
+  assert.equal(focusedItems[1].projectName, 'Beta');
+
+  const unfocusedItems = JSON.parse(JSON.stringify(context.__agyNativeAdapter.unreadConversations('active-chat', false, ['unfocused-same-ts'])));
+  assert.deepEqual(unfocusedItems.map(it => it.id), ['bg-done', 'unfocused-same-ts', 'active-chat', 'manual-unread']);
+  assert.equal(unfocusedItems.find(it => it.id === 'active-chat')?.isCurrent, true);
+});
+
 test('message editing rewinds conversation only and preserves attachment and reference data', async () => {
   const calls = [];
   const scope = { chunk: { case: 'item', value: { file: 'reference.md' } } };
