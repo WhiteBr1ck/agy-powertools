@@ -25,6 +25,10 @@ function listenTcp(onConnection) {
     const sockets = new Set();
     const server = net.createServer(socket => {
       sockets.add(socket);
+      // A rejected probe can reset its test-server connection before the response drains.
+      socket.on('error', error => {
+        if (error.code !== 'ECONNRESET') throw error;
+      });
       socket.once('close', () => sockets.delete(socket));
       onConnection(socket);
     });

@@ -1739,6 +1739,24 @@ test('Overview and EventTable do not hide remote SSH or unattributed requests be
   const localOv = ui.renderOverview(localUnattributed);
   assert.ok(ui.find(localOv, 'agy-overview-account-filter'));
   assert.ok(ui.collectText(localOv).includes('2 成功'));
+
+  // Remote SSH dashboard WITH verified remote account displays account badges and remote-only filter while defaulting to 'all'
+  const verifiedRemoteDash = {
+    isRemoteSsh: true,
+    activeAccountEmail: 'remote@example.com',
+    accountEmails: ['remote@example.com'],
+    requests: [
+      { id: 'r-new', model: 'Gemini 4 Hydrogen (Low)', status: 'success', timestampMs: now - 10000, inputTokens: 13800, cacheReadTokens: 0, outputTokens: 42, costUsd: 0.02, accountEmail: 'remote@example.com' },
+      { id: 'r-old', model: 'Gemini 4 Hydrogen (Low)', status: 'success', timestampMs: now - 86400000, inputTokens: 5000, cacheReadTokens: 0, outputTokens: 20, costUsd: 0.01, accountEmail: '' }
+    ],
+    errors: []
+  };
+  const verifiedOv = ui.renderOverview(verifiedRemoteDash);
+  assert.ok(ui.find(verifiedOv, 'agy-overview-account-filter'));
+  assert.ok(ui.collectText(verifiedOv).includes('2 成功'));
+  const verifiedReq = ui.renderEventTable(verifiedRemoteDash, false);
+  const remoteBadges = ui.findAll(verifiedReq, n => n.props?.['data-testid'] === 'agy-request-account').map(n => ui.collectText(n));
+  assert.deepEqual(remoteBadges, ['remote', '未归属']);
 });
 
 
@@ -1876,20 +1894,76 @@ test('AddAccountModal exposes copyable OAuth login link while sign-in is active 
   assert.equal(cancelled, 1);
 });
 
-test('AccountSwitcher and Quotas isolate SSH remote windows and prefer live capabilities email over stale activeId (Issue #57)', () => {
-  // 1. SSH remote store: AccountSwitcher returns null, Quotas shows SSH notice and hides local accounts list
-  const sshUi = createPanelHarness(
-    { isRemoteSsh: true, activeId: '', accounts: [], vaultSupported: false },
+test('AccountSwitcher and Quotas support Scheme B SSH multi-account management, degrade cleanly to Scheme A on non-file hosts, and prefer live capabilities email', () => {
+  // 1. Scheme A read-only SSH remote store (e.g. macOS Keychain): AccountSwitcher renders current remote card + live quota, hides Add Account; Quotas shows SSH notice and hides overview
+  const sshReadOnlyUi = createPanelHarness(
+    {
+      isRemoteSsh: true,
+      sshHost: 'mac-mini',
+      sshManaged: false,
+      activeId: 'live-current',
+      accounts: [{ id: 'live-current', email: 'remote@example.com', name: 'Remote Dev', tier: { id: 'g1-pro-tier', name: 'Google AI Pro' }, groups: [] }],
+      vaultSupported: false,
+      vaultReason: '远端主机为 macOS（使用系统钥匙串），暂不支持远端切号，当前仅展示实时账号与额度'
+    },
     { enabled: true, multiAccount: true, accountSwitcher: true, language: 'zh-CN' },
     { capabilities: { email: 'remote@example.com', name: 'Remote Dev', plan: 'Google AI Pro', planId: 'g1-pro-tier' } }
   );
-  assert.equal(sshUi.renderSwitcher(), null);
-  const sshQuotas = sshUi.renderQuotas();
-  assert.ok(sshUi.find(sshQuotas, 'agy-accounts-ssh-notice'));
-  assert.equal(sshUi.find(sshQuotas, 'agy-accounts-overview'), null);
-  assert.ok(sshUi.collectText(sshQuotas).includes('remote@example.com'));
+  let roSwitcher = sshReadOnlyUi.renderSwitcher();
+  assert.ok(roSwitcher, 'Scheme A SSH window should still render bottom-left account card');
+  const roTrigger = sshReadOnlyUi.find(roSwitcher, 'agy-account-switcher-trigger');
+  assert.ok(sshReadOnlyUi.collectText(roTrigger).includes('remote@example.com'));
+  roTrigger.props.onClick();
+  roSwitcher = sshReadOnlyUi.renderSwitcher();
+  assert.ok(sshReadOnlyUi.find(roSwitcher, 'agy-popover-ssh-badge'));
+  assert.ok(sshReadOnlyUi.find(roSwitcher, 'agy-popover-ssh-readonly'));
+  assert.equal(sshReadOnlyUi.find(roSwitcher, 'agy-account-add-quick'), null);
+  assert.ok(sshReadOnlyUi.find(roSwitcher, 'agy-account-open-settings'));
+  const sshQuotas = sshReadOnlyUi.renderQuotas();
+  assert.ok(sshReadOnlyUi.find(sshQuotas, 'agy-accounts-ssh-notice'));
+  assert.equal(sshReadOnlyUi.find(sshQuotas, 'agy-accounts-overview'), null);
+  assert.ok(sshReadOnlyUi.collectText(sshQuotas).includes('remote@example.com'));
 
-  // 2. Local store: AccountSwitcher prefers live cap.email when store.activeId lags behind
+  // 2. Scheme B managed SSH remote store: full AccountSwitcher + Add Account + Switch modal + Quotas management with SSH host badge
+  const sshManagedUi = createPanelHarness(
+    {
+      isRemoteSsh: true,
+      sshHost: 'myserver',
+      sshManaged: true,
+      activeId: 'ssh-a',
+      accounts: [
+        { id: 'ssh-a', email: 'primary@example.com', name: 'Remote Primary', tier: { id: 'g1-pro-tier', name: 'Google AI Pro' }, hasCredential: true, groups: [] },
+        { id: 'ssh-b', email: 'backup@example.com', name: 'Remote Backup', tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' }, hasCredential: true, groups: [] }
+      ],
+      vaultSupported: true
+    },
+    { enabled: true, multiAccount: true, accountSwitcher: true, language: 'zh-CN' },
+    { capabilities: { email: 'primary@example.com', name: 'Remote Primary', plan: 'Google AI Pro', planId: 'g1-pro-tier' } }
+  );
+  let bSwitcher = sshManagedUi.renderSwitcher();
+  sshManagedUi.find(bSwitcher, 'agy-account-switcher-trigger').props.onClick();
+  bSwitcher = sshManagedUi.renderSwitcher();
+  assert.equal(sshManagedUi.collectText(sshManagedUi.find(bSwitcher, 'agy-popover-ssh-badge')), 'SSH: myserver');
+  assert.ok(sshManagedUi.find(bSwitcher, 'agy-account-add-quick'));
+  assert.ok(sshManagedUi.find(bSwitcher, 'agy-account-row-ssh-b'));
+  // Click second account to open SwitchConfirmModal with SSH-specific language_server & reconnect copy (zero middle dots)
+  sshManagedUi.find(bSwitcher, 'agy-account-row-ssh-b').props.onClick();
+  bSwitcher = sshManagedUi.renderSwitcher();
+  const switchDlg = sshManagedUi.find(bSwitcher, 'agy-account-switch-dialog');
+  assert.ok(switchDlg);
+  const switchDlgText = sshManagedUi.collectText(switchDlg);
+  assert.ok(switchDlgText.includes('language_server'));
+  assert.ok(switchDlgText.includes('myserver'));
+  for (const forbidden of ['\u00b7', '\u2022', '\u2027', '\u30fb']) {
+    assert.equal(switchDlgText.includes(forbidden), false);
+  }
+
+  const managedQuotas = sshManagedUi.renderQuotas();
+  assert.equal(sshManagedUi.find(managedQuotas, 'agy-accounts-ssh-notice'), null);
+  assert.ok(sshManagedUi.find(managedQuotas, 'agy-accounts-overview'));
+  assert.equal(sshManagedUi.collectText(sshManagedUi.find(managedQuotas, 'agy-accounts-ssh-badge')), 'SSH: myserver');
+
+  // 3. Local store: AccountSwitcher prefers live cap.email when store.activeId lags behind
   const localUi = createPanelHarness(
     {
       activeId: 'acct-old',

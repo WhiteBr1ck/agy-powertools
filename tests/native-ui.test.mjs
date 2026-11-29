@@ -2340,11 +2340,13 @@ test('long-conversation polling skips ring re-renders, completed response fiber 
   p.context.__agyPowertools.dispose();
 });
 
-test('SSH remote window hides local AccountSwitcher, preserves native settings button, and skips accounts.syncActive (Issue #57)', async () => {
+test('SSH remote window mounts remote AccountSwitcher, syncs per-host accounts, and triggers SSH reconnect on switch', async () => {
   const p = page(true);
   p.context.sshRemote = { kind: 'ssh', host: 'devbox' };
   const calls = [];
+  const reconnectCalls = [];
   let mountedSwitcher = 0;
+  let capturedEnv = null;
   const settingsParent = { children: [], insertBefore(n) { n.isConnected = true; this.children.push(n); } };
   const settingsBtn = { isConnected: true, parentElement: settingsParent, nextSibling: null };
   p.document.querySelector = sel => sel === '[data-testid="settings-button"]' ? settingsBtn : null;
@@ -2356,9 +2358,16 @@ test('SSH remote window hides local AccountSwitcher, preserves native settings b
       };
     }
   };
-  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, AccountSwitcher: () => null, dispose() {} });
+  p.context.__agyPanels = env => {
+    capturedEnv = env;
+    return { Page: () => null, Sidebar: () => null, AccountSwitcher: () => null, dispose() {} };
+  };
   p.context.__agyNativeAdapter.installPage = () => true;
   p.context.__agyNativeAdapter.capabilities = () => ({ email: 'remote@example.com', name: 'Remote User' });
+  p.context.__agyNativeAdapter.reconnectSshWindow = async host => {
+    reconnectCalls.push(host);
+    return { reconnected: false, manualReconnectRequired: true };
+  };
   p.context.__agyNativeAdapter.service = () => ({
     retrieveUserQuotaSummary: async () => ({ response: { groups: [] } })
   });
@@ -2367,17 +2376,52 @@ test('SSH remote window hides local AccountSwitcher, preserves native settings b
     calls.push(req.method);
     queueMicrotask(() => {
       if (req.method === 'settings.get') p.context.__agyPowertoolsReceive(req.id, { enabled: true, multiAccount: true, accountSwitcher: true });
-      else p.context.__agyPowertoolsReceive(req.id, { ok: true, estimates: [] });
+      else if (req.method === 'accounts.list' || req.method === 'accounts.syncActive') {
+        p.context.__agyPowertoolsReceive(req.id, {
+          isRemoteSsh: true,
+          sshHost: 'devbox',
+          sshManaged: true,
+          vaultSupported: true,
+          activeId: 'ssh-1',
+          accounts: [
+            { id: 'ssh-1', email: 'remote@example.com', name: 'Remote User', hasCredential: true, groups: [] },
+            { id: 'ssh-2', email: 'remote2@example.com', name: 'Remote Two', hasCredential: true, groups: [] }
+          ]
+        });
+      } else if (req.method === 'accounts.switch') {
+        p.context.__agyPowertoolsReceive(req.id, {
+          ok: true,
+          isRemoteSsh: true,
+          sshHost: 'devbox',
+          sshManaged: true,
+          sshReconnectRequired: true,
+          relaunching: false,
+          account: { id: 'ssh-2', email: 'remote2@example.com', name: 'Remote Two' },
+          activeId: 'ssh-2',
+          accounts: [
+            { id: 'ssh-1', email: 'remote@example.com', name: 'Remote User', hasCredential: true, groups: [] },
+            { id: 'ssh-2', email: 'remote2@example.com', name: 'Remote Two', hasCredential: true, groups: [] }
+          ],
+          vaultSupported: true
+        });
+      } else p.context.__agyPowertoolsReceive(req.id, { ok: true, estimates: [] });
     });
   };
   p.context.__agyInitialSettings = { enabled: true, multiAccount: true, accountSwitcher: true };
   vm.runInContext(source, p.context);
-  await new Promise(r => setTimeout(r, 25));
+  await new Promise(r => setTimeout(r, 35));
 
-  assert.equal(p.document.documentElement.hasAttribute('data-agy-account-switcher'), false);
-  assert.equal(mountedSwitcher, 0);
-  assert.equal(calls.includes('accounts.syncActive'), false);
-  assert.equal(calls.includes('accounts.list'), false);
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-account-switcher'), true);
+  assert.ok(mountedSwitcher >= 1);
+  assert.equal(calls.includes('accounts.list'), true);
+  assert.equal(calls.includes('accounts.syncActive'), true);
+  assert.equal(p.context.__agyPowertools.accounts?.sshHost, 'devbox');
+  assert.equal(p.context.__agyPowertools.accounts?.sshManaged, true);
+
+  const switchRes = await capturedEnv.switchAccount('ssh-2');
+  assert.equal(switchRes.sshReconnectRequired, true);
+  assert.equal(switchRes.manualReconnectRequired, true);
+  assert.deepEqual(reconnectCalls, ['devbox']);
   p.context.__agyPowertools.dispose();
 });
 

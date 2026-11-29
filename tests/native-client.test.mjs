@@ -14,6 +14,22 @@ test('execution snapshot reads native lifecycle only for the requested conversat
   snapshot={...snapshot,turns:[]};assert.equal(context.__agyNativeAdapter.executionState('current'),null);
 });
 
+test('SSH reconnect continues after explicit failures and requests manual reconnect when exhausted', async () => {
+  const calls = [];
+  const sshRemote = {
+    reconnect() { calls.push('reconnect'); return false; },
+    restart() { calls.push('restart'); return { ok: false }; },
+    connect() { calls.push('connect'); return { ok: false }; }
+  };
+  const context = vm.createContext({ sshRemote, document: { querySelector: () => null } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  assert.equal((await adapter.reconnectSshWindow('dev')).manualReconnectRequired, true);
+  assert.deepEqual(calls, ['reconnect', 'restart', 'connect']);
+  sshRemote.restart = () => ({ ok: true });
+  assert.equal((await adapter.reconnectSshWindow('dev')).method, 'sshRemote.restart');
+});
+
 test('executionState surfaces SYSTEM_MESSAGE wakeup origin, notFullyIdle, and active subagents',()=>{
   const summaries={
     main:{notFullyIdle:true},
