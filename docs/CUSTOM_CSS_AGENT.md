@@ -36,22 +36,13 @@ Agy Powertools supports persistent, hot-reloaded user CSS stored outside the plu
 ### 1. Hide sidebar hover Archive button (keep it in the `...` menu)
 
 ```css
-/* Hide quick Archive button on sidebar conversation hover (Issue #184) */
+/* 隐藏侧栏会话行悬停时的快捷归档按钮（Issue #184） */
 .agy-row-actions [data-testid="conversation-archive-button"] {
   display: none !important;
 }
 ```
 
-### 2. Hide standalone `New` pill badges in the model selector menu (without affecting effort dropdown icons)
-
-```css
-/* Hide text-only pill badges inside model selector items while preserving effort dropdown icons */
-[data-testid="model-selector-panel"] [role="menuitem"] div.rounded-full:not(:has(svg, .google-symbols)) {
-  display: none !important;
-}
-```
-
-### 3. Softer composer card border and radius
+### 2. Softer composer card border and radius
 
 ```css
 /* Slightly rounder composer input card */

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import vm from 'node:vm';
 import {
   CUSTOM_CSS_MAX_BYTES,
   loadCustomCss,
@@ -14,7 +14,7 @@ import {
 import { createSettingsStore, DEFAULT_SETTINGS, exportSettingsPayload, sanitizeImportedSettings } from '../lib/settings.mjs';
 
 function makeTempDir(prefix = 'agy-custom-css-') {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = mkdtempSync(resolve(prefix));
   return {
     dir,
     clean: () => rmSync(dir, { recursive: true, force: true })
@@ -39,8 +39,10 @@ test('loadCustomCss and saveCustomCss persist UTF-8 CSS safely, enforce 256 KB c
     assert.throws(() => saveCustomCss(tmp.dir, 'a'.repeat(CUSTOM_CSS_MAX_BYTES + 1)), /256 KB/);
     assert.equal(loadCustomCss(tmp.dir), saved.css, 'Failed oversized save must not corrupt existing custom.css');
 
-    // Oversized file written externally on disk is silently ignored on load
-    writeFileSync(join(tmp.dir, 'custom.css'), 'x'.repeat(CUSTOM_CSS_MAX_BYTES + 10), 'utf8');
+    const limit = 'x'.repeat(CUSTOM_CSS_MAX_BYTES);
+    writeFileSync(join(tmp.dir, 'custom.css'), limit, 'utf8');
+    assert.equal(loadCustomCss(tmp.dir), limit);
+    writeFileSync(join(tmp.dir, 'custom.css'), `${limit}x`, 'utf8');
     assert.equal(loadCustomCss(tmp.dir), '');
 
     // Clearing via empty string works cleanly
@@ -50,6 +52,69 @@ test('loadCustomCss and saveCustomCss persist UTF-8 CSS safely, enforce 256 KB c
     assert.equal(loadCustomCss(tmp.dir), '');
   } finally {
     tmp.clean();
+  }
+});
+
+test('custom.css symlink is rejected without modifying the target', t => {
+  const tmp = makeTempDir();
+  try {
+    const target = join(tmp.dir, 'other.css');
+    const path = join(tmp.dir, 'custom.css');
+    const css = '.target { color: red; }';
+    writeFileSync(target, css);
+    try {
+      symlinkSync(target, path, 'file');
+    } catch (error) {
+      if (process.platform === 'win32' && error.code === 'EPERM') {
+        t.skip('Windows requires permission to create file symlinks');
+        return;
+      }
+      throw error;
+    }
+    assert.equal(loadCustomCss(tmp.dir), '');
+    assert.throws(() => saveCustomCss(tmp.dir, ''), /symbolic link/);
+    assert.equal(readFileSync(target, 'utf8'), css);
+  } finally {
+    tmp.clean();
+  }
+});
+
+test('Hub applies an explicit false immediately and retains it for CSS-only updates', () => {
+  const nodes = [];
+  const element = () => ({
+    dataset: {}, setAttribute() {}, addEventListener() {},
+    append(child) { child.parentNode = this; },
+    remove() { this.parentNode = null; }
+  });
+  const head = element();
+  const document = {
+    readyState: 'complete', head, body: element(),
+    documentElement: { toggleAttribute() {}, removeAttribute() {} },
+    createElement() { const node = element(); nodes.push(node); return node; },
+    getElementById(id) { return nodes.find(node => node.id === id && node.parentNode); },
+    addEventListener() {}, querySelectorAll: () => [], querySelector: () => null
+  };
+  const ctx = vm.createContext({
+    document, location: { pathname: '/' }, AbortController,
+    React: { createElement() { return {}; } }, ReactDOM: { createRoot() {} }, HC() {},
+    __agyNativeAdapter: { wrap() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8'), ctx);
+  try {
+    const css = '.test { color: red; }';
+    const id = 'agy-powertools-custom-css';
+    ctx.__agyApplyCustomCss(css, true, 7);
+    assert.equal(document.getElementById(id)?.textContent, css);
+    ctx.__agyApplyCustomCss(css, false);
+    assert.equal(document.getElementById(id), undefined);
+    assert.equal(ctx.__agyCustomCssAppliedRev, 7);
+    assert.equal(ctx.__agyCustomCssAppliedActive, false);
+    ctx.__agyApplyCustomCss('.test { color: blue; }');
+    assert.equal(document.getElementById(id), undefined);
+  } finally {
+    ctx.__agyPowertools.dispose();
   }
 });
 
@@ -100,6 +165,7 @@ test('native-host customCss.get/set RPCs work even when disabled and hot-reload 
   const hubEvals = [];
   const swarmEvals = [];
   let bindingHandler = null;
+  let hubCssState = { cssReady: true, cssRev: 0, cssActive: false };
   const origFetch = globalThis.fetch;
 
   globalThis.fetch = async () => ({
@@ -142,7 +208,7 @@ test('native-host customCss.get/set RPCs work even when disabled and hot-reload 
             return { result: { value: { ready: true, lang: 'zh-CN', cssRev: 0 } } };
           }
           if (params.expression.includes('__agyPowertoolsPending')) {
-            return { result: { value: false } };
+            return { result: { value: hubCssState } };
           }
           return { result: { value: true } };
         }
@@ -203,6 +269,20 @@ test('native-host customCss.get/set RPCs work even when disabled and hot-reload 
     assert.equal(readFileSync(join(tmp.dir, 'custom.css'), 'utf8'), rule1);
     assert.ok(hubEvals.some(e => e.includes('__agyApplyCustomCss?.(') && e.includes(JSON.stringify(rule1))));
     assert.ok(swarmEvals.some(e => e.includes('__agyApplyCustomCss?.(') && e.includes(JSON.stringify(rule1))));
+
+    for (const [index, css] of [undefined, null, 123, {}, false].entries()) {
+      const invalid = await invokeRpc(10 + index, { method: 'customCss.set', css });
+      assert.equal(invalid.error, 'Custom CSS must be a string');
+      assert.equal(readFileSync(join(tmp.dir, 'custom.css'), 'utf8'), rule1);
+    }
+
+    const missedBroadcast = hubEvals.length;
+    await host.check();
+    assert.ok(hubEvals.slice(missedBroadcast).includes(`globalThis.__agyApplyCustomCss?.(${JSON.stringify(rule1)},false,1);`));
+    hubCssState = { cssReady: true, cssRev: 1, cssActive: true };
+    const wrongActive = hubEvals.length;
+    await host.check();
+    assert.ok(hubEvals.slice(wrongActive).includes(`globalThis.__agyApplyCustomCss?.(${JSON.stringify(rule1)},false,1);`));
 
     // 2. External file modification on disk triggers hot-reload broadcast on next poll
     const rule2 = '.surface-composer-card { border-radius: 16px !important; }\n';
