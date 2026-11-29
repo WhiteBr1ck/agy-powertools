@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { annotateCacheAnomalies, dateRange, isBufferedTailFlush, modelIdentity, resolveRequestSpeed, resolveWeeklyQuotaWindow, robustPeakTps, summarizeRequests, subscriptionIdentity, distributionModels, timestampToMs } from '../lib/dashboard.mjs';
+import { annotateCacheAnomalies, dateRange, isBufferedTailFlush, modelIdentity, projectIdentity, resolveRequestSpeed, resolveWeeklyQuotaWindow, robustPeakTps, summarizeProjects, summarizeRequests, subscriptionIdentity, distributionModels, timestampToMs } from '../lib/dashboard.mjs';
 test('calendar ranges use local midnight and a Monday week boundary',()=>{
  const now=+new Date(2026,10,13,12,30),midnight=+new Date(2026,10,13);
  assert.deepEqual(dateRange('today',now),{start:midnight,end:now});
@@ -419,4 +419,31 @@ test('robustPeakTps filters short-stream inflation and isolated buffered spikes 
   const expectedOut = neonRows.reduce((s, r) => s + r.outputTokens, 0) + 1707;
   const expectedDur = neonRows.reduce((s, r) => s + r.tpsDurationMs, 0) + 18492;
   assert.ok(Math.abs(neon.avgTps - expectedOut * 1000 / expectedDur) < 1e-9);
+});
+
+test('summarizeProjects aggregates usage by project, sorts descending, disambiguates duplicate names, and groups unassigned requests', () => {
+  const base = Date.UTC(2026, 10, 15, 10, 0, 0);
+  const projects = summarizeProjects([
+    { conversationId: 'c1', projectName: 'app', projectPath: '/work/team-a/app', timestampMs: base, inputTokens: 100, cacheReadTokens: 300, outputTokens: 50, costUsd: 0.2 },
+    { conversationId: 'c2', projectName: 'app', projectPath: '/work/team-a/app', timestampMs: base + 1000, inputTokens: 100, cacheReadTokens: 0, outputTokens: 50, costUsd: 0.1 },
+    { conversationId: 'c3', projectName: 'app', projectPath: '/work/team-b/app', timestampMs: base + 2000, inputTokens: 1000, cacheReadTokens: 500, outputTokens: 200, costUsd: 0.8 },
+    { conversationId: 'c4', projectName: 'powertools', projectPath: '/work/powertools/', timestampMs: base + 3000, inputTokens: 5000, cacheReadTokens: 5000, outputTokens: 1000, costUsd: null },
+    { conversationId: 'c5', projectName: '', projectPath: '', timestampMs: base + 4000, inputTokens: 50, cacheReadTokens: 0, outputTokens: 10 }
+  ]);
+  assert.equal(projects.length, 4);
+  assert.equal(projects[0].name, 'powertools');
+  assert.equal(projects[0].tokens, 11000);
+  assert.equal(projects[0].cost, null);
+  assert.equal(projects[0].cacheHitPercent, 50);
+
+  assert.equal(projects[1].displayName, 'team-b/app');
+  assert.equal(projects[1].tokens, 1700);
+  assert.equal(projects[2].displayName, 'team-a/app');
+  assert.equal(projects[2].conversations, 2);
+  assert.equal(projects[2].requests, 2);
+  assert.equal(projects[2].cacheHitPercent, 60);
+
+  assert.equal(projects[3].unassigned, true);
+  assert.equal(projects[3].id, '__unassigned__');
+  assert.equal(projectIdentity({ projectPath: 'C:\\Users\\Dev\\Repo\\' }).id, 'c:/users/dev/repo');
 });

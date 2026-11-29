@@ -485,7 +485,7 @@ test('usageDashboard persists db-events-cache incrementally, purges deleted DBs,
     const dbCachePath = join(profile, 'plugin_data', 'agy-powertools', 'db-events-cache.json');
     assert.equal(existsSync(dbCachePath), true);
     const savedInitial = JSON.parse(readFileSync(dbCachePath, 'utf8'));
-    assert.equal(savedInitial.version, 2);
+    assert.equal(savedInitial.version, 3);
     assert.deepEqual(Object.keys(savedInitial.files).sort(), ['conv-a.db', 'conv-b.db']);
 
     // Same size & same pinned mtime: maxAgeMs:0 skips 30s summary cache but reuses unchanged DB cache
@@ -532,7 +532,7 @@ test('usageDashboard hydrates from valid db-events-cache across cold key switche
     const dbCachePath = join(pluginDataDir, 'db-events-cache.json');
 
     writeFileSync(dbCachePath, JSON.stringify({
-      version: 2,
+      version: 3,
       files: {
         'conv-cold.db': {
           stamp,
@@ -594,7 +594,7 @@ test('usageDashboard hardens db-events-cache against unsafe keys, malformed even
 
     // 1. Unsafe path-traversal key (../evil.db), malformed event missing retryErrors, and stale buffered-tail speed
     writeFileSync(dbCachePath, JSON.stringify({
-      version: 2,
+      version: 3,
       files: {
         '../evil.db': {
           stamp: '1:1|',
@@ -994,6 +994,47 @@ test('CHECKPOINT (step_type=23) compaction classification, enum resolution, fork
     ]);
     assert.equal(nonCompactAnomalies.has('title-cp'), false, 'non-compaction checkpoint is not flagged itself');
     assert.equal(nonCompactAnomalies.get('real-drop')?.kind, 'cleared', 'non-compaction checkpoint must not reset conversation cache baseline');
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('usageDashboard extracts workspace projectName and projectPath from trajectory_metadata_blob', async () => {
+  const { parseWorkspaceUri, decodeWorkspaceMetadata } = await import('../lib/database.mjs');
+  assert.deepEqual(parseWorkspaceUri('file:///Users/hanke/Project/my/agy-powertools'), {
+    name: 'agy-powertools',
+    path: '/Users/hanke/Project/my/agy-powertools'
+  });
+  assert.deepEqual(parseWorkspaceUri('file:///C:/Users/dev/my%20app/'), {
+    name: 'my app',
+    path: 'C:/Users/dev/my app'
+  });
+  assert.equal(parseWorkspaceUri(''), null);
+
+  const encodeStr = (fieldNum, str) => {
+    const bytes = Buffer.from(str, 'utf8');
+    return Buffer.concat([Buffer.from([(fieldNum << 3) | 2, bytes.length]), bytes]);
+  };
+  const wsMsg = encodeStr(1, 'file:///Users/hanke/Project/my/demo-repo');
+  const rootMsg = Buffer.concat([Buffer.from([(1 << 3) | 2, wsMsg.length]), wsMsg]);
+  assert.deepEqual(decodeWorkspaceMetadata(rootMsg), {
+    name: 'demo-repo',
+    path: '/Users/hanke/Project/my/demo-repo'
+  });
+
+  const profile = mkdtempSync(join(tmpdir(), 'agy-proj-meta-'));
+  try {
+    const sec = Math.floor(Date.now() / 1000) - 600;
+    const dbPath = writeSyntheticConversationDb(profile, 'conv-proj', { requestId: 'req-proj-1', inTok: 120, sec });
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY DEFAULT "main", data BLOB)');
+    db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run('main', rootMsg);
+    db.close();
+
+    const dash = usageDashboard(profile, { includeCli: false, force: true });
+    assert.equal(dash.requests.length, 1);
+    assert.equal(dash.requests[0].projectName, 'demo-repo');
+    assert.equal(dash.requests[0].projectPath, '/Users/hanke/Project/my/demo-repo');
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }

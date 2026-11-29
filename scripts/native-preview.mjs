@@ -1,4 +1,4 @@
 import { startNativeIntegration } from '../lib/native-host.mjs';
 import { parseSessionData } from '../sidecars/inspector/main.mjs';
-const stop = startNativeIntegration({ parseSessionData });
+const stop = startNativeIntegration({ parseSessionData, forceReload: true });
 for (const event of ['SIGINT', 'SIGTERM']) process.on(event, async () => { await stop(); process.exit(0); });

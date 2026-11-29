@@ -300,7 +300,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     mT: 'select-menu',
     nT: 'select-item'
   });
-  vm.runInContext(`(() => { ${dashboardCode}\n${helperCode}\nglobalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels }; globalThis.__agyAccounts = { quotaGroupMeta, accountBucketStatus, summarizeAccountQuota, formatRelativeTime, formatResetCountdown, formatCompactCountdown, accountInitials, selectAutoSwitchCandidate }; })();`, context);
+  vm.runInContext(`(() => { ${dashboardCode}\n${helperCode}\nglobalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels, projectIdentity, summarizeProjects }; globalThis.__agyAccounts = { quotaGroupMeta, accountBucketStatus, summarizeAccountQuota, formatRelativeTime, formatResetCountdown, formatCompactCountdown, accountInitials, selectAutoSwitchCandidate }; })();`, context);
   vm.runInContext(panelsCode, context);
   const currentOpts = { enabled: true, language: 'zh-CN', overviewRange: 'weeklyQuota', titlebarQuickPanel: true, multiAccount: true, accountSwitcher: true, accountViewMode: 'list', accountQuotaWindow: '5h', autoSwitchAccount: false, proxyEnabled: false, ...opts };
   const panels = context.__agyPanels({
@@ -3450,4 +3450,29 @@ test('Issue #135 Settings renders pasteCollapse toggle and subordinate threshold
   enTree = enUi.renderSettings();
   assert.ok(enUi.find(enTree, 'agy-setting-row-pasteCollapse'));
   assert.ok(enUi.find(enTree, 'agy-setting-pasteCollapseThreshold'));
+});
+
+test('Overview renders ProjectUsage with donut chart on left and usage-sorted project heatmap list on right', () => {
+  const ui = createPanelHarness(null, { overviewRange: 'today', language: 'zh-CN' });
+  const now = Date.now();
+  const dash = {
+    requests: [
+      { id: 'r1', conversationId: 'c1', projectName: 'alpha', projectPath: '/work/alpha', timestampMs: now - 60000, model: 'Gemini 4 Neon (High)', inputTokens: 100, cacheReadTokens: 0, outputTokens: 50, costUsd: 0.05, status: 'success' },
+      { id: 'r2', conversationId: 'c2', projectName: 'gamma', projectPath: '/work/gamma', timestampMs: now - 30000, model: 'Gemini 4 Neon (High)', inputTokens: 8000, cacheReadTokens: 2000, outputTokens: 500, costUsd: 0.5, status: 'success' },
+      { id: 'r3', conversationId: 'c3', projectName: 'beta', projectPath: '/work/beta', timestampMs: now - 10000, model: 'Gemini 4 Neon (High)', inputTokens: 2000, cacheReadTokens: 0, outputTokens: 100, costUsd: 0.1, status: 'success' }
+    ]
+  };
+  let tree = ui.renderOverview(dash);
+  assert.ok(ui.find(tree, 'agy-project-donut'));
+  assert.ok(ui.find(tree, 'agy-project-heatmap-list'));
+  assert.equal(ui.find(tree, 'agy-project-row-0').props['data-project-id'], '/work/gamma');
+  assert.equal(ui.find(tree, 'agy-project-row-1').props['data-project-id'], '/work/beta');
+  assert.equal(ui.find(tree, 'agy-project-row-2').props['data-project-id'], '/work/alpha');
+
+  // Clicking a project row highlights it on the donut chart
+  ui.find(tree, 'agy-project-row-1').props.onClick();
+  tree = ui.renderOverview(dash);
+  assert.equal(ui.find(tree, 'agy-project-row-1').props['data-selected'], 'true');
+  assert.ok(ui.find(tree, 'agy-project-donut-chip'));
+  assert.ok(ui.collectText(ui.find(tree, 'agy-project-donut-chip')).includes('beta'));
 });
