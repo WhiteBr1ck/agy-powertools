@@ -960,3 +960,52 @@ test('PR #155 native-host proxy.detect RPC returns detected proxies locally and 
   assert.deepEqual(sshRes.reply, { ok: false, code: 'SSH_UNSUPPORTED' });
   assert.equal(/[\u4e00-\u9fff]/.test(JSON.stringify(sshRes.reply)), false);
 });
+
+test('autoAllow settings validate cleanly and keep autoAllow non-portable on export/import', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-autoallow-'));
+  try {
+    const store = createSettingsStore(dir);
+    assert.equal(DEFAULT_SETTINGS.autoAllow, false);
+    assert.equal(DEFAULT_SETTINGS.autoAllowTurboOnly, true);
+    assert.equal(DEFAULT_SETTINGS.autoAllowScope, 'once');
+
+    store.set({ autoAllow: true, autoAllowTurboOnly: false, autoAllowScope: 'session' });
+    const saved = createSettingsStore(dir).get();
+    assert.equal(saved.autoAllow, true);
+    assert.equal(saved.autoAllowTurboOnly, false);
+    assert.equal(saved.autoAllowScope, 'session');
+
+    const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+    for (const bad of [
+      { autoAllow: 'yes' },
+      { autoAllowTurboOnly: 1 },
+      { autoAllowScope: 'global' },
+      { autoAllowScope: 'always' }
+    ]) {
+      assert.throws(() => store.set(bad), /设置/, `expected throw for ${JSON.stringify(bad)}`);
+    }
+    assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+    const exported = exportSettingsPayload({ ...saved, autoAllow: true }, { pluginVersion: '2.17.3' });
+    assert.equal(Object.hasOwn(exported.settings, 'autoAllow'), false);
+    assert.equal(exported.settings.autoAllowTurboOnly, false);
+    assert.equal(exported.settings.autoAllowScope, 'session');
+
+    const imported = sanitizeImportedSettings({
+      format: SETTINGS_EXPORT_FORMAT,
+      schemaVersion: 1,
+      settings: {
+        autoAllow: true,
+        autoAllowTurboOnly: false,
+        autoAllowScope: 'session'
+      }
+    });
+    assert.deepEqual(imported.patch, {
+      autoAllowTurboOnly: false,
+      autoAllowScope: 'session'
+    });
+    assert.deepEqual(imported.skippedKeys, ['autoAllow']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
