@@ -4621,3 +4621,82 @@ test('Docked Subagent Pane, Native Markdown/ErrorBoundary fallback, Native k0 Co
   assert.ok(errUi.findAll(fallbackMd, n => n.type === 'code').length >= 1, 'Safe React fallback renders inline code');
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(errUi.collectText(fallbackTree)), false);
 });
+
+test('Issue #188: createAccountsStore prefers Windows hotSwitch without full relaunch, preserves pendingSwitch safety, and falls back to full relaunch when requested', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acct-hotswitch-'));
+  const profileDir = join(dir, 'profile');
+  mkdirSync(profileDir, { recursive: true });
+  try {
+    let active = { exists: true, email: 'alpha@example.com', hash: 'aaaaaaaaaaaa', refreshHash: '111111111111' };
+    const saved = new Map([
+      ['acct-a', { exists: true, email: 'alpha@example.com', hash: 'aaaaaaaaaaaa', refreshHash: '111111111111' }],
+      ['acct-b', { exists: true, email: 'beta@example.com', hash: 'bbbbbbbbbbbb', refreshHash: '222222222222' }]
+    ]);
+    const fakeVault = {
+      supported: true,
+      strictIdentity: true,
+      backend: 'win32-credman',
+      capability: () => ({ supported: true, backend: 'win32-credman', strictIdentity: true }),
+      inspectActive: () => active,
+      inspectSaved: id => saved.get(id) || { exists: false, email: '', hash: '', refreshHash: '' },
+      hasSaved: id => Boolean(saved.get(id)?.exists),
+      saveActiveTo: id => { saved.set(id, { ...active }); return { ok: true, hash: active.hash, refreshHash: active.refreshHash }; },
+      restoreToActive: id => { active = { ...saved.get(id) }; return { ok: true, hash: active.hash, refreshHash: active.refreshHash }; }
+    };
+    writeFileSync(join(dir, 'accounts.json'), JSON.stringify({
+      version: 1,
+      activeId: 'acct-a',
+      accounts: [
+        { id: 'acct-a', email: 'alpha@example.com', name: 'Alpha', hasCredential: true, credHash: 'aaaaaaaaaaaa', refreshHash: '111111111111', disabled: false, groups: [] },
+        { id: 'acct-b', email: 'beta@example.com', name: 'Beta', hasCredential: true, credHash: 'bbbbbbbbbbbb', refreshHash: '222222222222', disabled: false, groups: [] }
+      ]
+    }));
+
+    let fullRelaunchCalls = 0;
+    let hotMode = 'ok';
+    const store = createAccountsStore(dir, {
+      platform: 'win32',
+      userDataDir: profileDir,
+      lsAddress: '127.0.0.1:12345',
+      vault: fakeVault,
+      relaunch: () => { fullRelaunchCalls++; return { scheduled: true }; },
+      hotSwitch: async opts => {
+        if (hotMode === 'fallback') return { fallbackToFull: true, fallbackReason: 'hub-ls-not-found' };
+        active = { ...saved.get(opts.credentialSwitch.accountId) };
+        writeFileSync(join(dir, 'relaunch-ack.json'), JSON.stringify({
+          state: 'restored',
+          hotRestart: true,
+          appliedSwitchId: opts.credentialSwitch.switchId
+        }));
+        return { scheduled: true, confirmed: true, hotRestart: true };
+      }
+    });
+
+    // 1. Hot switch succeeds without invoking full relaunch
+    const hotRes = await store.switchAccount('acct-b');
+    assert.equal(hotRes.ok, true);
+    assert.equal(hotRes.relaunching, true);
+    assert.equal(hotRes.hotRestart, true);
+    assert.equal(fullRelaunchCalls, 0);
+
+    // Stale UI event from old account on same LS is ignored without quarantining target
+    const staleSync = store.syncActive({ email: 'alpha@example.com', name: 'Alpha', groups: [] });
+    assert.equal(staleSync.pendingSwitchIgnored, true);
+    assert.equal(Boolean(staleSync.accounts.find(a => a.id === 'acct-b').quarantined), false);
+
+    // New LS reports target account -> pendingSwitch completes cleanly
+    const doneSync = store.syncActive({ email: 'beta@example.com', name: 'Beta', groups: [] });
+    assert.equal(doneSync.activeId, 'acct-b');
+    assert.equal(doneSync.pendingSwitchIgnored, undefined);
+
+    // 2. When hotSwitch requests fallback, seamlessly falls back to full relaunch
+    hotMode = 'fallback';
+    const fbRes = await store.switchAccount('acct-a');
+    assert.equal(fbRes.ok, true);
+    assert.equal(fbRes.relaunching, true);
+    assert.equal(fbRes.hotRestart, undefined);
+    assert.equal(fullRelaunchCalls, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

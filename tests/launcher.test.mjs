@@ -22,6 +22,7 @@ import {
   maybeAutoRelaunchMac,
   recordDebugPortReady,
   scheduleRelaunchWithDebugPort,
+  hotSwitchWindowsLanguageServer,
   isRemoteSshEnvironment,
   resolveLocalFilePath,
   resolveVerifiedLocalFilePath,
@@ -1192,7 +1193,7 @@ test('Windows relaunch uses AV-clean static explorer-cmd / node-worker architect
     mkdirSync(join(root, 'AppData', 'Roaming', 'Antigravity'), { recursive: true });
     writeFileSync(appStoragePath, JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'old@example.com', 'agy.onboarding.lastLoginIsGcpTos': 'false' }));
 
-    // 1. Standard plugin_data dir -> explorer.exe launches static shipped scripts/relaunch-antigravity.cmd (Job Object escape, zero PowerShell/.lnk)
+    // 1. Standard plugin_data dir -> explorer.exe launches hidden scripts/relaunch-antigravity.vbs (Job Object escape, zero console flash)
     const stdSpawned = [];
     const stdRes = scheduleRelaunchWithDebugPort({
       dataDir: stdDataDir,
@@ -1205,11 +1206,11 @@ test('Windows relaunch uses AV-clean static explorer-cmd / node-worker architect
     });
     assert.equal(stdRes.scheduled, true);
     assert.equal(stdRes.proxyActive, true);
-    assert.equal(stdRes.launchMethod, 'explorer-cmd');
+    assert.equal(stdRes.launchMethod, 'explorer-vbs');
     assert.ok(stdRes.nonce && stdRes.ackPath && stdRes.jobPath);
     assert.equal(stdSpawned.length, 1);
     assert.match(stdSpawned[0].cmd, /explorer\.exe$/i);
-    assert.ok(stdSpawned[0].args[0].endsWith('relaunch-antigravity.cmd'));
+    assert.ok(stdSpawned[0].args[0].endsWith('relaunch-antigravity.vbs'));
     assert.equal(existsSync(join(stdDataDir, 'relaunch-antigravity.ps1')), false);
     assert.equal(existsSync(join(stdDataDir, 'relaunch-antigravity.lnk')), false);
     assert.equal(existsSync(join(stdDataDir, 'relaunch-antigravity.ack')), false);
@@ -1232,6 +1233,19 @@ test('Windows relaunch uses AV-clean static explorer-cmd / node-worker architect
       isGcpTos: true,
       appStoragePath
     });
+
+    // 1b. Explicit useHiddenVbs: false falls back cleanly to static scripts/relaunch-antigravity.cmd
+    const cmdFallbackSpawned = [];
+    const cmdFallbackRes = scheduleRelaunchWithDebugPort({
+      dataDir: stdDataDir,
+      home: root,
+      platform: 'win32',
+      useHiddenVbs: false,
+      env: { LOCALAPPDATA: join(root, 'AppData', 'Local') },
+      spawnProcess(cmd, args, opts) { cmdFallbackSpawned.push({ cmd, args, opts }); return { unref() {} }; }
+    });
+    assert.equal(cmdFallbackRes.launchMethod, 'explorer-cmd');
+    assert.ok(cmdFallbackSpawned[0].args[0].endsWith('relaunch-antigravity.cmd'));
 
     // 2. Custom dataDir -> spawns static scripts/relaunch-worker.mjs directly via node-worker (still zero PowerShell/.lnk)
     const customDataDir = join(root, 'custom-data');
@@ -2435,5 +2449,123 @@ test('Issue #151: startSidecarWebUi maps RATE_LIMITED to HTTP 429 and renderAuxP
     assert.ok(html.includes('updateFeedback.textContent = t.rateLimited;'));
   } finally {
     await close();
+  }
+});
+
+test('Issue #188: hotSwitchWindowsLanguageServer stops Hub LS before restoring credentials, cleans scope, syncs app_storage, writes ACK, and fails closed on elevated LS or rate limit', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-hot-switch-'));
+  try {
+    const dataDir = join(root, 'data');
+    const profileDir = join(root, 'Antigravity');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(profileDir, { recursive: true });
+    const scopePath = join(profileDir, 'credential-user-scope');
+    const storagePath = join(profileDir, 'app_storage.json');
+    writeFileSync(scopePath, 'old-scope');
+    writeFileSync(storagePath, JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'old@example.com', 'agy.onboarding.lastLoginIsGcpTos': 'false' }));
+
+    const events = [];
+    const alive = new Set([4242]);
+    let activeCred = { exists: true, email: 'old@example.com', hash: 'aaaaaaaaaaaa' };
+    const fakeVault = {
+      backend: 'win32-credman',
+      restoreToActive(accountId, opts) {
+        events.push(`restore:${accountId}:${opts.expectedEmail}`);
+        activeCred = { exists: true, email: opts.expectedEmail, hash: opts.expectedHash || 'bbbbbbbbbbbb' };
+        return { ok: true, hash: activeCred.hash };
+      },
+      inspectActive() {
+        return activeCred;
+      }
+    };
+
+    const switchId = '11111111-2222-4333-8444-555555555555';
+    const okRes = await hotSwitchWindowsLanguageServer({
+      dataDir,
+      platform: 'win32',
+      wsl: false,
+      profileDir,
+      clearScopePath: scopePath,
+      credentialSwitch: {
+        accountId: 'acct-target',
+        expectedEmail: 'target@example.com',
+        expectedHash: 'bbbbbbbbbbbb',
+        switchId
+      },
+      onboardingSync: { email: 'target@example.com', isGcpTos: true },
+      vault: fakeVault,
+      listHubLsPids: () => [4242],
+      killPid: pid => { events.push(`kill:${pid}`); alive.delete(pid); },
+      isPidAlive: pid => alive.has(pid),
+      sleepMs: async () => {},
+      verifyDelayMs: 0,
+      now: () => 1700000000000
+    });
+
+    assert.equal(okRes.scheduled, true);
+    assert.equal(okRes.hotRestart, true);
+    assert.equal(okRes.launchMethod, 'win32-hot-switch');
+    assert.deepEqual(events, ['kill:4242', 'restore:acct-target:target@example.com']);
+    assert.equal(existsSync(scopePath), false, 'credential-user-scope should be cleared');
+    const syncedStorage = JSON.parse(readFileSync(storagePath, 'utf8'));
+    assert.equal(syncedStorage['agy.onboarding.lastLoginUsername'], 'target@example.com');
+    assert.equal(syncedStorage['agy.onboarding.lastLoginIsGcpTos'], 'true');
+    const ack = JSON.parse(readFileSync(join(dataDir, 'relaunch-ack.json'), 'utf8'));
+    assert.equal(ack.appliedSwitchId, switchId);
+    assert.equal(ack.hotRestart, true);
+    assert.equal(ack.state, 'restored');
+
+    // Fail-closed when elevated Hub LS cannot exit: never calls restoreToActive
+    let elevatedRestores = 0;
+    const elevatedRes = await hotSwitchWindowsLanguageServer({
+      dataDir,
+      platform: 'win32',
+      wsl: false,
+      profileDir,
+      credentialSwitch: {
+        accountId: 'acct-target',
+        expectedEmail: 'target@example.com',
+        expectedHash: 'bbbbbbbbbbbb',
+        switchId
+      },
+      vault: {
+        backend: 'win32-credman',
+        restoreToActive() { elevatedRestores++; return { ok: true }; },
+        inspectActive() { return activeCred; }
+      },
+      listHubLsPids: () => [9999],
+      killPid: () => {},
+      isPidAlive: () => true,
+      sleepMs: async () => {},
+      exitTimeoutMs: 200,
+      now: () => 1700000005000
+    });
+    assert.equal(elevatedRes.fallbackToFull, true);
+    assert.equal(elevatedRes.fallbackReason, 'elevated-ls-running');
+    assert.equal(elevatedRestores, 0);
+
+    // Rate limit fallback after 3 hot switches within 65s
+    writeFileSync(join(dataDir, 'relaunch-state.json'), JSON.stringify({
+      hotRestartTimes: [1700000001000, 1700000002000, 1700000003000]
+    }));
+    const rateRes = await hotSwitchWindowsLanguageServer({
+      dataDir,
+      platform: 'win32',
+      wsl: false,
+      profileDir,
+      credentialSwitch: {
+        accountId: 'acct-target',
+        expectedEmail: 'target@example.com',
+        expectedHash: 'bbbbbbbbbbbb',
+        switchId
+      },
+      vault: fakeVault,
+      listHubLsPids: () => [4242],
+      now: () => 1700000010000
+    });
+    assert.equal(rateRes.fallbackToFull, true);
+    assert.equal(rateRes.fallbackReason, 'hot-restart-rate-limit');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
