@@ -379,6 +379,13 @@ test('unreadConversations returns idle unread and manually marked-unread top-lev
   const unfocusedItems = JSON.parse(JSON.stringify(context.__agyNativeAdapter.unreadConversations('active-chat', false, ['unfocused-same-ts'])));
   assert.deepEqual(unfocusedItems.map(it => it.id), ['bg-done', 'unfocused-same-ts', 'active-chat', 'manual-unread']);
   assert.equal(unfocusedItems.find(it => it.id === 'active-chat')?.isCurrent, true);
+
+  // conversationSummary resolves running, unread, and idle conversations uniformly
+  assert.equal(context.__agyNativeAdapter.conversationSummary('bg-running', 'active-chat', true)?.status, 'running');
+  assert.equal(context.__agyNativeAdapter.conversationSummary('bg-done', 'active-chat', true)?.status, 'unread');
+  const idleSummary = context.__agyNativeAdapter.conversationSummary('old-unviewed', 'active-chat', true);
+  assert.equal(idleSummary?.status, 'idle');
+  assert.equal(idleSummary?.id, 'old-unviewed');
 });
 
 test('message editing rewinds conversation only and preserves attachment and reference data', async () => {

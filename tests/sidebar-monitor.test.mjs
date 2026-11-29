@@ -1042,3 +1042,93 @@ test('sidebar monitor renders native right-side hover card with metadata and asy
   assert.equal(body.children.some(el => el.getAttribute?.('data-testid') === 'agy-sidebar-hover-card'), false);
 });
 
+test('sidebar monitor extends unified hover card with reply preview to native .agy-sidebar-row items, suppresses duplicate native tooltip, and ignores row buttons', async () => {
+  const { document, makeEl, body } = createMiniDom();
+  const docListeners = new Map();
+  document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  document.removeEventListener = (type, fn) => {
+    docListeners.get(type)?.delete(fn);
+  };
+  const emitDoc = (type, evt) => {
+    for (const fn of [...(docListeners.get(type) || [])]) fn(evt);
+  };
+
+  const row = makeEl('DIV', { className: 'agy-sidebar-row', rect: { left: 8, right: 244, top: 360, width: 236, height: 32 } });
+  const link = makeEl('A', { attrs: { href: '/c/c-native-idle' }, textContent: 'Ottermind Revenue' });
+  const pinBtn = makeEl('BUTTON', { attrs: { 'aria-label': 'Pin' } });
+  row.append(link);
+  row.append(pinBtn);
+  body.append(row);
+
+  const nativeTip = makeEl('DIV', {
+    attrs: { role: 'tooltip' },
+    textContent: 'Ottermind Revenue OtterMind Updated 17:14 Unread',
+    rect: { left: 254, right: 470, top: 356, width: 216, height: 96 }
+  });
+  body.append(nativeTip);
+
+  let stateSlot = false;
+  const context = vm.createContext({
+    document,
+    window: { innerWidth: 1280, innerHeight: 800 },
+    setTimeout: fn => { fn(); return 1; },
+    clearTimeout() {},
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useSyncExternalStore: (_, getSnap) => getSnap(),
+      useState: init => [stateSlot, next => { stateSlot = typeof next === 'function' ? next(stateSlot) : next; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const now = Date.now();
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window: { innerWidth: 1280, innerHeight: 800 },
+    adapter: {
+      runningConversations: () => [],
+      unreadConversations: () => [],
+      conversationSummary: id => id === 'c-native-idle'
+        ? { id, title: 'Ottermind Revenue', projectId: 'p1', projectName: 'OtterMind', status: 'idle', activeSubagents: 0, stepCount: 211, updatedAtMs: now }
+        : null,
+      conversationDirectory: () => ({ byId: {} })
+    },
+    options: () => ({ enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningBeam: false }),
+    currentId: () => '',
+    loadConversationPreview: async () => ({
+      turnCount: 4,
+      turnNumber: 4,
+      prompt: 'Check revenue query',
+      assistantPreview: 'Verified SQL aggregation against March cohort.',
+      timeMs: now
+    })
+  });
+
+  monitor.sync(true);
+  emitDoc('pointerover', { target: link });
+  await new Promise(resolve => setImmediate(resolve));
+
+  const card = body.children.find(el => el.getAttribute?.('data-testid') === 'agy-sidebar-hover-card');
+  assert.ok(card);
+  assert.equal(card.getAttribute('data-open'), 'true');
+  assert.equal(nativeTip.getAttribute('data-agy-native-hc-suppressed'), 'true');
+  const collectDomText = el => `${el?.textContent || ''} ${(el?.children || []).map(collectDomText).join(' ')}`;
+  const txt = collectDomText(card);
+  assert.equal(txt.includes('Ottermind Revenue'), true);
+  assert.equal(txt.includes('OtterMind'), true);
+  assert.equal(txt.includes('Check revenue query'), true);
+  assert.equal(txt.includes('Verified SQL aggregation against March cohort.'), true);
+  assert.equal(txt.includes('Unread'), false); // idle chat does not show Unread
+
+  // Hovering Pin button inside the native row hides conversation hover card and restores native tooltips
+  emitDoc('pointerover', { target: pinBtn });
+  assert.equal(card.getAttribute('data-open'), null);
+  assert.equal(nativeTip.getAttribute('data-agy-native-hc-suppressed'), null);
+
+  monitor.dispose();
+  assert.equal(docListeners.get('pointerover')?.size || 0, 0);
+});
+
