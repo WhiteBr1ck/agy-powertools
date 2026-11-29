@@ -647,3 +647,21 @@ test('startUpdate reports RATE_LIMITED explicitly and succeeds via web fallback 
     s.clean();
   }
 });
+
+test('validatePackage accepts future top-level files/dirs while rejecting unsafe paths, dotfiles, and traversal', () => {
+  const futureBundle = structuredClone(newer);
+  const extraA = Buffer.from('{"future":true}\n');
+  const extraB = Buffer.from('export const ok = true;\n');
+  futureBundle.files.push(
+    { path: 'future_manifest.json', sha256: sha256(extraA), data: extraA.toString('base64') },
+    { path: 'future_dir/module.mjs', sha256: sha256(extraB), data: extraB.toString('base64') }
+  );
+  assert.doesNotThrow(() => validatePackage(futureBundle, newer.version));
+
+  for (const unsafe of ['.hidden', '.git/config', '/etc/passwd', '../escape.js', 'future_dir/../escape.js', 'future_dir/NUL.txt', 'future_dir/bad.', 'future_dir/bad ']) {
+    const bad = structuredClone(newer);
+    const data = Buffer.from('x');
+    bad.files.push({ path: unsafe, sha256: sha256(data), data: data.toString('base64') });
+    assert.throws(() => validatePackage(bad, newer.version), /路径/, `Expected unsafe path to be rejected: ${unsafe}`);
+  }
+});
