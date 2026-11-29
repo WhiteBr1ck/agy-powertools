@@ -25,10 +25,12 @@ Call these 4 tools directly with `call_mcp_tool`:
    - Optional argument: `forceCodexCatalog` (boolean, bypasses the 60s Codex catalog cache).
 2. `external_ask`
    - Fast single-turn question, architecture check, or second-opinion request across Direct-API or Native Codex targets.
-   - Arguments: `prompt` (required), plus optional `target`, `systemPrompt`, `reasoningEffort` (for Codex targets), `timeoutMs`.
+   - Arguments: `prompt` (required), plus optional `target`, `systemPrompt`, `reasoningEffort` (for Codex targets), `timeoutMs` (default `300000` ms).
 3. `external_worker_run`
    - Full autonomous workspace subagent with live session persistence, diff tracking, and context window / tok/s telemetry.
-   - Arguments: `prompt` (required), plus optional `target`, `sessionId` (to continue an existing Direct-API or Codex session with full history), `role`, `cwd` (**always pass the explicit target workspace path** so it does not default to the plugin install directory), `permission`, `reasoningEffort` (for Codex targets), `maxSteps`, `timeoutMs`, `async` (boolean).
+   - Arguments: `prompt` (required), plus optional `target`, `sessionId` (to continue an existing Direct-API or Codex session with full history), `role`, `cwd` (pass the explicit target workspace on fresh runs; follow-ups inherit the saved workspace unless overridden), `permission`, `reasoningEffort` (for Codex targets), `maxSteps`, `timeoutMs`, `async` (boolean).
+   - Direct-API `maxSteps` defaults to `0` (unlimited). Pass a positive integer to cap the number of steps. For both backends, `timeoutMs` defaults to `0` (no total deadline) in sync and async mode. Pass a positive integer in milliseconds to enforce a total budget.
+   - Without a total deadline, Direct-API streaming still times out after 5 minutes waiting for the first byte or 3 minutes of inactivity (reset by each chunk or heartbeat). Workspace commands retain their individual timeouts, and workers can still be actively stopped.
    - **Important (MCP ~180s host timeout and parallel serialization)**: MCP clients commonly enforce a ~180s per-call hard timeout and serialize concurrent blocking calls to the same MCP server. For heavy/long-running tasks or multi-worker parallel fan-out, pass `async: true` so each launch returns immediately with `sessionId` and `runId` while workers execute truly in parallel in the background.
 4. `external_worker_status`
    - Inspect live progress or wait (bounded up to `120000` ms per call) for one or more async workers launched via `external_worker_run({ async: true })`.

@@ -4696,10 +4696,8 @@ test('SubagentWorkspaceView merges consecutive silent tool steps into native k0 
     {
       bindings: { k0: MockK0 },
       k0: MockK0,
-      externalWorkers: () => ({
-        active: currentSession.status === 'running' ? [currentSession] : [],
-        recent: currentSession.status === 'running' ? [] : [currentSession]
-      }),
+      // Simulate the status list lagging behind the detail response.
+      externalWorkers: () => ({ active: [{ ...currentSession, status: 'running' }], recent: [] }),
       externalWorkerDetail: () => currentSession
     }
   );
@@ -4725,8 +4723,7 @@ test('SubagentWorkspaceView merges consecutive silent tool steps into native k0 
     phase: 'completed',
     turns: [{
       ...currentSession.turns[0],
-      status: 'completed',
-      finalText: 'All checks finished.'
+      status: 'completed'
     }]
   };
   ui.unmountComponent('subagent-workspace');
@@ -4738,4 +4735,171 @@ test('SubagentWorkspaceView merges consecutive silent tool steps into native k0 
   assert.ok(doneFullText.includes('探索文件，运行命令，编辑文件'), `Expected Y_c combined label, got: ${doneFullText}`);
   assert.ok(doneFullText.includes('1 项失败'), `Expected failure badge on collapsed group, got: ${doneFullText}`);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(doneFullText), false);
+});
+
+test('Subagent drawer keeps its in-flight detail across a status flip and restores cached sessions on switch', async t => {
+  const a = { sessionId: 'sub_cache_a', role: 'A', status: 'running', phase: 'thinking' };
+  const b = { sessionId: 'sub_cache_b', role: 'B', status: 'completed' };
+  const requests = [];
+  let finishStatus, detailSeed = null;
+  const freshStatus = new Promise(resolve => { finishStatus = resolve; });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  // Commit effects by dependency so a cadence change runs only the timer's cleanup.
+  const effects = [];
+  const intervals = new Set();
+  let queued = [];
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: (effect, deps) => queued.push({ effect, deps }),
+    setInterval(fn, delay) { const timer = { fn, delay }; intervals.add(timer); return timer; },
+    clearInterval: timer => intervals.delete(timer),
+    externalWorkers: () => ({ active: [], recent: [{ ...a, status: 'completed', durationMs: 900_000 }, b] }),
+    externalWorkerDetail: () => detailSeed,
+    getExternalWorkerStatus: () => freshStatus,
+    getExternalWorkerDetail: sid => new Promise(resolve => { requests.push({ sid, resolve }); })
+  });
+  const unmount = () => {
+    for (const entry of effects.splice(0)) entry.cleanup?.();
+    ui.unmountComponent('subagent-workspace');
+  };
+  t.after(unmount);
+  const render = (initialSessionId = a.sessionId) => {
+    queued = [];
+    const tree = ui.renderSubagentWorkspace({ initialSessionId });
+    queued.forEach(({ effect, deps }, i) => {
+      const prev = effects[i];
+      if (deps && prev?.deps?.length === deps.length && deps.every((dep, j) => Object.is(dep, prev.deps[j]))) return;
+      prev?.cleanup?.();
+      effects[i] = { deps, cleanup: effect() };
+    });
+    return tree;
+  };
+  let tree = render();
+  assert.equal(ui.collectText(ui.find(tree, 'agy-subws-loading')), '正在加载对话记录…');
+  assert.deepEqual(requests.map(req => req.sid), [a.sessionId]);
+  assert.deepEqual([...intervals].map(timer => timer.delay), [8000]);
+
+  finishStatus({ ok: true, active: [a], recent: [b] });
+  await settle();
+  tree = render();
+  assert.match(ui.collectText(tree), /停止/, 'new status takes effect while detail is pending');
+  assert.deepEqual([...intervals].map(timer => timer.delay), [1200, 1000]);
+  assert.deepEqual(requests.map(req => req.sid), [a.sessionId], 'the running cadence must not restart detail');
+
+  const detailFor = row => ({
+    ...row,
+    role: `${row.role} conversation title`,
+    turns: [{ prompt: `Prompt ${row.role}`, steps: [{ text: `Step ${row.role}` }] }]
+  });
+  requests[0].resolve({ ok: true, session: detailFor(a) });
+  await settle();
+  tree = render();
+  assert.equal(ui.find(tree, 'agy-subws-loading'), null);
+  assert.match(ui.collectText(tree), /A conversation title/);
+  assert.equal(ui.collectText(ui.find(tree, 'agy-subws-prompt-0')), 'Prompt A');
+  assert.equal(ui.collectText(ui.find(tree, 'agy-subws-step-text-0-0')), 'Step A');
+
+  tree = render(b.sessionId);
+  assert.doesNotMatch(ui.collectText(tree), /A conversation title|Prompt A|Step A/, 'the first render for B cannot show conversation A');
+  assert.ok(ui.find(tree, 'agy-subws-loading'));
+  assert.equal(requests[1].sid, b.sessionId);
+  requests[1].resolve({ ok: true, session: detailFor(b) });
+  await settle();
+  tree = render(b.sessionId);
+  assert.equal(ui.collectText(ui.find(tree, 'agy-subws-prompt-0')), 'Prompt B');
+
+  tree = render();
+  assert.equal(ui.collectText(ui.find(tree, 'agy-subws-prompt-0')), 'Prompt A', 'the cached detail renders before its new request resolves');
+  assert.equal(ui.collectText(ui.find(tree, 'agy-subws-step-text-0-0')), 'Step A');
+
+  unmount();
+  detailSeed = detailFor({ ...a, role: 'Stale snapshot', status: 'completed' });
+  tree = render();
+  assert.equal(ui.collectText(ui.find(tree, 'agy-subws-prompt-0')), 'Prompt A', 'reopening prefers the cached detail to the stale seed');
+
+  assert.deepEqual(requests.slice(2).map(req => req.sid), [a.sessionId, a.sessionId]);
+  const [slow, fast] = requests.slice(2); // The slow request started before unmount.
+  fast.resolve({ ok: true, session: detailFor({ ...a, role: 'New snapshot' }) });
+  await settle();
+  slow.resolve({ ok: true, session: detailSeed });
+  await settle();
+
+  unmount();
+  tree = render();
+  assert.equal(ui.collectText(ui.find(tree, 'agy-subws-prompt-0')), 'Prompt New snapshot', 'the unmounted drawer cannot replace newer cached detail');
+});
+
+test('Subagent drawer shows loading on the first frame for a known session without list or detail', () => {
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: () => {},
+    externalWorkers: () => ({ active: [], recent: [] }),
+    externalWorkerDetail: () => null
+  });
+  const tree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_pending' });
+  assert.equal(ui.find(tree, 'agy-subws-empty'), null);
+  assert.equal(ui.collectText(ui.find(tree, 'agy-subws-loading')), '正在加载对话记录…');
+
+  ui.unmountComponent('subagent-workspace');
+  const empty = ui.renderSubagentWorkspace({});
+  assert.ok(ui.find(empty, 'agy-subws-empty'));
+  assert.equal(ui.find(empty, 'agy-subws-loading'), null);
+});
+
+test('Subagent drawer isolates manual tool groups across sessions with NativeK0 and details', () => {
+  for (const native of [true, false]) {
+    const a = { sessionId: 'sub_ui_a', role: 'Worker A', status: 'running' };
+    const b = { sessionId: 'sub_ui_b', role: 'Worker B', status: 'running' };
+    const nativeGroups = new Map();
+    const MockK0 = ({ key, dataTestId, defaultExpanded, isActive, trigger, children }) => {
+      let group = nativeGroups.get(dataTestId);
+      if (!group || group.key !== key) {
+        group = { key, open: defaultExpanded };
+        nativeGroups.set(dataTestId, group);
+      }
+      return {
+        type: 'native-k0',
+        props: { 'data-testid': dataTestId, 'aria-expanded': group.open, isActive, onClick: () => { group.open = !group.open; } },
+        children: [trigger(group.open), group.open && children]
+      };
+    };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      ...(native ? { bindings: { k0: MockK0 }, k0: MockK0 } : {}),
+      externalWorkers: () => ({ active: [a, b], recent: [] }),
+      externalWorkerDetail: sid => ({ ...(sid === a.sessionId ? a : b), turns: [{
+        id: 'same-turn', status: 'running', steps: [
+          { toolCalls: [{ name: 'run_command', status: 'running', ok: null }, { name: 'read_file', ok: false }] },
+          { thinking: 'Streaming the next step' }
+        ]
+      }] })
+    });
+    const render = () => ui.renderSubagentWorkspace({ initialSessionId: a.sessionId });
+    const toggle = tree => ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+    const click = node => node.props.onClick({ preventDefault() {} });
+    const switchTo = (tree, role) => {
+      const sidebar = ui.find(tree, 'agy-subws-sidebar');
+      return click(ui.findAll(sidebar, n => typeof n.props?.onClick === 'function' && ui.collectText(n).includes(role))[0]);
+    };
+
+    let tree = render();
+    assert.equal(toggle(tree).props['aria-expanded'], true);
+    const list = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+    assert.ok(ui.find(list, 'agy-subws-thinking-toggle-0-1'), 'streaming thinking stays in the active tool group');
+    const row = ui.find(list, 'agy-subws-tool-0-0-0');
+    assert.notEqual(row.props['data-ok'], 'false');
+    const icons = ui.findAll(row, n => n.type === 'icon');
+    assert.deepEqual(icons.map(n => n.props.name), ['progress_activity']);
+    assert.equal(icons[0].props.style.color, 'var(--muted-foreground)');
+    const failed = ui.find(list, 'agy-subws-tool-0-0-1');
+    assert.equal(failed.props['data-ok'], 'false');
+    assert.equal(ui.findAll(failed, n => n.type === 'icon')[0].props.name, 'error');
+
+    click(toggle(tree));
+    tree = render();
+    assert.equal(toggle(tree).props['aria-expanded'], false, 'manual collapse in A takes effect');
+    switchTo(tree, b.role);
+    tree = render();
+    assert.equal(toggle(tree).props['aria-expanded'], true, `A must not collapse B (${native ? 'NativeK0' : 'details'})`);
+    switchTo(tree, a.role);
+    assert.equal(toggle(render()).props['aria-expanded'], true, 'A also starts fresh when reselected');
+    ui.unmountComponent('subagent-workspace');
+  }
 });

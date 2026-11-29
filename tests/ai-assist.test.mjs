@@ -339,7 +339,7 @@ test('testConnection verifies connectivity across all 4 protocols with maxTokens
       const body = JSON.parse(init.body);
       assert.equal(body.model, 'gpt-4.1-mini');
       assert.equal(body.max_output_tokens, 16);
-      return makeJsonResponse({ output_text: 'OK' });
+      return makeJsonResponse({ status: 'completed', output_text: 'OK' });
     }
   });
   assert.equal(responsesRes.ok, true);
@@ -442,7 +442,7 @@ test('completeText handles all 4 protocols and filters thinking / reasoning bloc
       assert.equal(payload.max_output_tokens, 64);
       assert.equal(payload.temperature, 0.1);
       assert.equal(payload.stream, false);
-      return makeJsonResponse({ output_text: '你好' });
+      return makeJsonResponse({ status: 'completed', output_text: '你好' });
     }
   });
   assert.equal(respDirect, '你好');
@@ -457,6 +457,7 @@ test('completeText handles all 4 protocols and filters thinking / reasoning bloc
       const payload = JSON.parse(init.body);
       assert.equal(Object.hasOwn(payload, 'instructions'), false);
       return makeJsonResponse({
+        status: 'completed',
         output: [
           { type: 'reasoning', summary: [{ type: 'summary_text', text: 'hidden chain of thought' }] },
           {
@@ -719,6 +720,25 @@ test('streamText streams OpenAI, OpenAI Responses, Anthropic, Gemini SSE (filter
     err => err.name === 'AbortError'
   );
   assert.deepEqual(seenBeforeAbort, ['chunk1']);
+});
+
+test('streamText rejects cancellation from the JSON or SSE tail callback', async () => {
+  for (const fetcher of [
+    async () => makeJsonResponse({ choices: [{ message: { content: 'last' } }] }),
+    async () => makeWebStreamResponse(['data: {"choices":[{"delta":{"content":"last"}}]}'])
+  ]) {
+    const ac = new AbortController();
+    const deltas = [];
+    await assert.rejects(streamText({
+      protocol: 'openai', model: 'relay', apiKey: 'sk-regression', prompt: 'Hello',
+      fetcher, signal: ac.signal,
+      onDelta: piece => {
+        deltas.push(piece);
+        ac.abort('cancelled at tail');
+      }
+    }), { name: 'AbortError', message: 'cancelled at tail' });
+    assert.deepEqual(deltas, ['last']);
+  }
 });
 
 // ============================================================================
@@ -1506,6 +1526,7 @@ test('createIntentPredictor is strictly memory-only, caches by full key, dedupli
       assert.equal(body.temperature, 0.25);
       if (fetchCalls === 1) await firstGate;
       return makeJsonResponse({
+        status: 'completed',
         output_text: `"Next action #${fetchCalls}"`
       });
     };
@@ -1735,7 +1756,7 @@ test('Issue #152: completeText/streamText make temperature optional across all 4
   // 1. All 4 protocols omit temperature when omitted or non-finite, and include 0 when explicitly passed
   const protoCases = [
     { protocol: 'openai', okBody: { choices: [{ message: { content: 'OK' } }] }, hasTemp: p => Object.hasOwn(p, 'temperature'), getTemp: p => p.temperature },
-    { protocol: 'openai-responses', okBody: { output_text: 'OK' }, hasTemp: p => Object.hasOwn(p, 'temperature'), getTemp: p => p.temperature },
+    { protocol: 'openai-responses', okBody: { status: 'completed', output_text: 'OK' }, hasTemp: p => Object.hasOwn(p, 'temperature'), getTemp: p => p.temperature },
     { protocol: 'anthropic', okBody: { content: [{ type: 'text', text: 'OK' }] }, hasTemp: p => Object.hasOwn(p, 'temperature'), getTemp: p => p.temperature },
     { protocol: 'gemini', okBody: { candidates: [{ content: { parts: [{ text: 'OK' }] } }] }, hasTemp: p => Object.hasOwn(p.generationConfig, 'temperature'), getTemp: p => p.generationConfig.temperature }
   ];
@@ -1951,6 +1972,7 @@ test('completeAgentTurn works across all 4 protocols, extracts thinking separate
       respPayload = JSON.parse(init.body);
       return makeJsonResponse({
         id: 'resp_think_1',
+        status: 'completed',
         output: [
           { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Plan: read the file.' }] },
           { type: 'message', content: [{ type: 'output_text', text: 'Inspecting workspace.' }] },
@@ -1985,7 +2007,7 @@ test('completeAgentTurn works across all 4 protocols, extracts thinking separate
           { type: 'text', text: 'Let me inspect the file.' },
           { type: 'tool_use', id: 'toolu_1', name: 'read_file', input: { path: 'README.md' } }
         ],
-        usage: { input_tokens: 75, output_tokens: 30, cache_read_input_tokens: 15 }
+        usage: { input_tokens: 75, output_tokens: 30, cache_creation_input_tokens: 5, cache_read_input_tokens: 15 }
       });
     }
   });
@@ -1995,7 +2017,7 @@ test('completeAgentTurn works across all 4 protocols, extracts thinking separate
   assert.equal(antTurn.thinking, 'Checking edge cases in parser.');
   assert.equal(antTurn.text, 'Let me inspect the file.');
   assert.deepEqual(antTurn.toolCalls, [{ id: 'toolu_1', name: 'read_file', arguments: { path: 'README.md' } }]);
-  assert.deepEqual(antTurn.usage, { inputTokens: 75, outputTokens: 30, cachedInputTokens: 15 });
+  assert.deepEqual(antTurn.usage, { inputTokens: 95, outputTokens: 30, cachedInputTokens: 15 });
 
   // 4. Gemini: extracts part.thought === true separately from text + functionCall, sends no thinkingConfig
   let gemPayload = null;
@@ -2068,6 +2090,7 @@ test('completeAgentTurn attaches provider-native web search across all 4 protoco
         respPayload = JSON.parse(init.body);
         return makeJsonResponse({
           id: 'resp_ws_1',
+          status: 'completed',
           output: [
             {
               id: 'ws_call_1',
@@ -2134,6 +2157,7 @@ test('completeAgentTurn attaches provider-native web search across all 4 protoco
         respSoloPayload = JSON.parse(init.body);
         return makeJsonResponse({
           id: 'resp_ws_2',
+          status: 'completed',
           output: [{
             type: 'message',
             content: [{
@@ -2380,7 +2404,7 @@ test('completeAgentTurn falls back automatically on HTTP 400/422/501 or payload 
       if (body.tools?.some(t => t.type === 'web_search_preview')) {
         return makeJsonResponse({ error: { message: 'Unsupported tool type web_search_preview' } }, { status: 400 });
       }
-      return makeJsonResponse({ id: 'resp_ok', output_text: 'Fallback succeeded' });
+      return makeJsonResponse({ id: 'resp_ok', status: 'completed', output_text: 'Fallback succeeded' });
     };
 
     const first = await completeAgentTurn({
@@ -2428,7 +2452,7 @@ test('completeAgentTurn falls back automatically on HTTP 400/422/501 or payload 
       fetcher: async (_url, init) => {
         const body = JSON.parse(init.body);
         otherModelSawWebSearch = body.tools.some(t => t.type === 'web_search_preview');
-        return makeJsonResponse({ output_text: 'OK' });
+        return makeJsonResponse({ status: 'completed', output_text: 'OK' });
       }
     });
     assert.equal(otherModelSawWebSearch, true);
@@ -2446,7 +2470,7 @@ test('completeAgentTurn falls back automatically on HTTP 400/422/501 or payload 
       fetcher: async (_url, init) => {
         const body = JSON.parse(init.body);
         sawAfterClear = body.tools?.some(t => t.type === 'web_search_preview') === true;
-        return makeJsonResponse({ output_text: 'Restored' });
+        return makeJsonResponse({ status: 'completed', output_text: 'Restored' });
       }
     });
     assert.equal(sawAfterClear, true);
@@ -3006,7 +3030,7 @@ test('completeAgentTurn streams SSE across all 4 protocols, resets idle timeout 
   assert.equal(antTurn.thinking, 'Check docs');
   assert.equal(antTurn.text, 'Opening README.');
   assert.deepEqual(antTurn.toolCalls, [{ id: 'toolu_s1', name: 'read_file', arguments: { path: 'README.md' } }]);
-  assert.deepEqual(antTurn.usage, { inputTokens: 90, outputTokens: 44, cachedInputTokens: 20 });
+  assert.deepEqual(antTurn.usage, { inputTokens: 110, outputTokens: 44, cachedInputTokens: 20 });
 
   // 4. Gemini SSE: uses :streamGenerateContent?alt=sse and NEVER attaches stream field in body
   let gemStreamUrl = '';
@@ -3022,7 +3046,7 @@ test('completeAgentTurn streams SSE across all 4 protocols, resets idle timeout 
       gemStreamBody = JSON.parse(init.body);
       return makeDelayedSseResponse([
         'data: {"responseId":"gem_s1","candidates":[{"content":{"parts":[{"text":"Checking hooks","thought":true}]}}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":10}}\n\n',
-        'data: {"responseId":"gem_s1","candidates":[{"content":{"parts":[{"text":"Reading hooks."},{"functionCall":{"id":"gc_1","name":"read_file","args":{"path":"hooks.json"}}}]}}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":25,"cachedContentTokenCount":12}}\n\n'
+        'data: {"responseId":"gem_s1","candidates":[{"content":{"parts":[{"text":"Reading hooks."},{"functionCall":{"id":"gc_1","name":"read_file","args":{"path":"hooks.json"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":25,"cachedContentTokenCount":12}}\n\n'
       ]);
     }
   });
@@ -3079,7 +3103,7 @@ test('completeAgentTurn streams SSE across all 4 protocols, resets idle timeout 
   assert.equal(stallTurn.code, 'TIMEOUT');
   assert.ok(/inactivity/i.test(stallTurn.error));
 
-  // 7. Stream rejection (HTTP 400 mentioning stream) falls back automatically to stream: false
+  // 7. HTTP 400 拒绝流式字段时，重试必须完全省略该字段。
   const streamModes = [];
   const fallbackTurn = await completeAgentTurn({
     protocol: 'openai',
@@ -3104,8 +3128,1001 @@ test('completeAgentTurn streams SSE across all 4 protocols, resets idle timeout 
     }
   });
   assert.equal(fallbackTurn.ok, true);
-  assert.deepEqual(streamModes, [true, false]);
+  assert.deepEqual(streamModes, [true, undefined]);
   assert.equal(fallbackTurn.text, 'Fallback ok');
+});
+
+function makeAgentSseResponse(events, options) {
+  return makeWebStreamResponse(events.map(event => `data: ${event === '[DONE]' ? event : JSON.stringify(event)}\n\n`), options);
+}
+
+function runAgentRegression(protocol, fetcher, options = {}) {
+  return completeAgentTurn({
+    protocol,
+    model: 'relay-search-model',
+    apiKey: 'sk-regression',
+    messages: [{ role: 'user', content: 'Check the workspace' }],
+    fetcher,
+    ...options
+  });
+}
+
+function assertAgentStreamFailure(turn, code) {
+  assert.equal(turn.ok, false, JSON.stringify(turn));
+  assert.equal(turn.code, code, turn.error);
+  assert.equal(turn.text, '');
+  assert.deepEqual(turn.toolCalls, []);
+  assert.deepEqual(turn.serverToolCalls, []);
+  assert.equal(turn.rawAssistantMessage, null);
+}
+
+test('completeAgentTurn requires protocol-specific SSE termination and strict tool arguments', async t => {
+  const matrix = [
+    {
+      protocol: 'openai',
+      frames: args => [{ choices: [{ delta: { tool_calls: [{ id: 'chat', function: { name: 'lookup', arguments: args } }] } }] }],
+      end: { choices: [{ finish_reason: 'tool_calls', delta: {} }] }
+    },
+    {
+      protocol: 'openai-responses',
+      frames: args => [{
+        type: 'response.output_item.done',
+        item: { type: 'function_call', id: 'item', call_id: 'response-call', name: 'lookup', arguments: args }
+      }],
+      end: { type: 'response.completed', response: { output: [] } }
+    },
+    {
+      protocol: 'anthropic',
+      frames: args => [
+        { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'ant', name: 'lookup', input: {} } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: args } },
+        { type: 'content_block_stop', index: 0 }
+      ],
+      end: { type: 'message_delta', delta: { stop_reason: 'tool_use' } }
+    },
+    {
+      protocol: 'gemini',
+      frames: args => [{ candidates: [{ content: { parts: [{ functionCall: { id: 'gem', name: 'lookup', args } }] } }] }],
+      end: { candidates: [{ finishReason: 'STOP' }] }
+    }
+  ];
+  for (const { protocol, frames, end } of matrix) {
+    await t.test(protocol, async () => {
+      const valid = frames('{"q":1}');
+      const send = events => runAgentRegression(protocol, async () => makeAgentSseResponse(events));
+      const wrongEnd = protocol === 'anthropic' || protocol === 'openai-responses' ? ['[DONE]'] : [];
+      assertAgentStreamFailure(await send([...valid, ...wrongEnd]), 'stream-truncated');
+      for (const invalid of ['{"q":', '[]', 'null', '7', [], null]) {
+        // Anthropic 的非字符串参数通过 tool_use 的 input 字段传输。
+        const bad = protocol === 'anthropic' && typeof invalid !== 'string'
+          ? [{ ...valid[0], content_block: { ...valid[0].content_block, input: invalid } }, valid[2]]
+          : frames(invalid);
+        assertAgentStreamFailure(await send([...bad, end]), 'stream-truncated');
+      }
+      const malformed = await runAgentRegression(protocol, async () => makeWebStreamResponse([
+        ...valid.map(event => `data: ${JSON.stringify(event)}\n\n`),
+        'data: {"cut":\n\ndata: not-json\n\n',
+        `data: ${JSON.stringify(end)}\n\n`
+      ]));
+      assertAgentStreamFailure(malformed, 'stream-truncated');
+      assert.equal(malformed.malformedFrames, 2);
+      const completed = await send([...valid, end]);
+      assert.equal(completed.ok, true, completed.error);
+      assert.equal(completed.toolCalls.length, 1);
+      assert.deepEqual(completed.toolCalls[0].arguments, { q: 1 });
+      if (protocol === 'anthropic') {
+        for (const stop of [end, { type: 'message_stop' }]) {
+          assertAgentStreamFailure(await send([...valid.slice(0, -1), stop]), 'stream-truncated');
+        }
+      }
+    });
+  }
+});
+
+test('explicit token limits take precedence over invalid tool arguments in JSON and SSE', async t => {
+  const partial = '{"q":';
+  const chatTool = { id: 'chat', function: { name: 'lookup', arguments: partial } };
+  const antTool = { type: 'tool_use', id: 'ant', name: 'lookup', input: {} };
+  const antOpen = [
+    { type: 'content_block_start', index: 0, content_block: antTool },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: partial } }
+  ];
+  const antEnd = { type: 'message_delta', delta: { stop_reason: 'max_tokens' } };
+  const gemContent = { parts: [{ functionCall: { id: 'gem', name: 'lookup', args: [] } }] };
+  const cases = [
+    {
+      protocol: 'openai', reason: 'length',
+      json: { choices: [{ finish_reason: 'length', message: { tool_calls: [chatTool] } }] },
+      streams: [[
+        { choices: [{ delta: { tool_calls: [chatTool] } }] },
+        { choices: [{ finish_reason: 'length' }] }
+      ]]
+    },
+    {
+      protocol: 'anthropic', reason: 'max_tokens',
+      json: { stop_reason: 'max_tokens', content: [{ ...antTool, input: partial }] },
+      streams: [[...antOpen, antEnd], [...antOpen, { type: 'content_block_stop', index: 0 }, antEnd]]
+    },
+    {
+      protocol: 'gemini', reason: 'MAX_TOKENS',
+      json: { candidates: [{ finishReason: 'MAX_TOKENS', content: gemContent }] },
+      streams: [[{ candidates: [{ content: gemContent }] }, { candidates: [{ finishReason: 'MAX_TOKENS' }] }]]
+    }
+  ];
+  for (const { protocol, reason, json, streams } of cases) {
+    await t.test(protocol, async () => {
+      const fetchers = [async () => makeJsonResponse(json), ...streams.map(events => async () => makeAgentSseResponse(events))];
+      for (const fetcher of fetchers) {
+        const turn = await runAgentRegression(protocol, fetcher);
+        assertAgentStreamFailure(turn, 'stream-incomplete');
+        assert.equal(turn.incompleteReason, reason);
+      }
+    });
+  }
+});
+
+test('JSON and SSE reject token-limited text without client tool calls', async t => {
+  const text = 'Partial answer';
+  const antText = { type: 'text', text };
+  const gemText = { parts: [{ text }] };
+  const cases = [
+    ['openai', 'length',
+      { choices: [{ message: { content: text }, finish_reason: 'length' }] },
+      [{ choices: [{ delta: { content: text } }] }, { choices: [{ finish_reason: 'length' }] }, '[DONE]']],
+    ['anthropic', 'max_tokens',
+      { content: [antText], stop_reason: 'max_tokens' },
+      [
+        { type: 'content_block_start', index: 0, content_block: antText },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'max_tokens' } },
+        { type: 'message_stop' }
+      ]],
+    ['gemini', 'MAX_TOKENS',
+      { candidates: [{ content: gemText, finishReason: 'MAX_TOKENS' }] },
+      [{ candidates: [{ content: gemText }] }, { candidates: [{ finishReason: 'MAX_TOKENS' }] }]]
+  ];
+  for (const [protocol, reason, json, events] of cases) {
+    await t.test(protocol, async () => {
+      for (const response of [makeJsonResponse(json), makeAgentSseResponse(events)]) {
+        const turn = await runAgentRegression(protocol, async () => response);
+        assertAgentStreamFailure(turn, 'stream-incomplete');
+        assert.equal(turn.incompleteReason, reason);
+      }
+    });
+  }
+});
+
+test('SSE token limit frames immediately cancel an open stream', async t => {
+  const cases = [
+    ['openai', 'length', { choices: [{ finish_reason: 'length' }] }],
+    ['anthropic', 'max_tokens', { type: 'message_delta', delta: { stop_reason: 'max_tokens' } }],
+    ['gemini', 'MAX_TOKENS', { candidates: [{ finishReason: 'MAX_TOKENS' }] }]
+  ];
+  for (const [protocol, reason, frame] of cases) {
+    await t.test(protocol, async () => {
+      let reads = 0;
+      let cancels = 0;
+      const body = new ReadableStream({
+        pull(controller) {
+          if (++reads === 1) controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
+        },
+        cancel() {
+          cancels++;
+          return Promise.reject(new Error('底层流拒绝取消'));
+        }
+      }, { highWaterMark: 0 });
+      const ac = new AbortController();
+      const watchdog = setTimeout(() => ac.abort('未及时退出流'), 250);
+      try {
+        const turn = await runAgentRegression(protocol, async () => ({
+          ok: true, headers: { 'content-type': 'text/event-stream' }, body
+        }), { timeoutMs: 1000, signal: ac.signal });
+        assertAgentStreamFailure(turn, 'stream-incomplete');
+        assert.equal(turn.incompleteReason, reason);
+        assert.equal(reads, 1);
+        assert.equal(cancels, 1);
+        assert.equal(body.locked, false);
+      } finally {
+        clearTimeout(watchdog);
+      }
+    });
+  }
+});
+
+test('Chat SSE length failure cannot be overridden by stop in the same chunk', async () => {
+  const length = { choices: [{ finish_reason: 'length' }] };
+  const stop = { choices: [{ finish_reason: 'stop', delta: { content: 'Ignored' } }] };
+  const deltas = [];
+  const turn = await runAgentRegression('openai', async () => makeWebStreamResponse([
+    `data: ${JSON.stringify(length)}\n\ndata: ${JSON.stringify(stop)}\n\n`
+  ]), { onDelta: piece => deltas.push(piece) });
+  assertAgentStreamFailure(turn, 'stream-incomplete');
+  assert.equal(turn.incompleteReason, 'length');
+  assert.deepEqual(deltas, []);
+});
+
+test('Responses JSON requires an explicit completed status', async () => {
+  const response = { id: 'resp_json', output_text: 'Answer' };
+  for (const status of [undefined, '', null, 'in_progress', 'failed', 'COMPLETED', ' completed ']) {
+    const turn = await runAgentRegression('openai-responses', async () => makeJsonResponse({ ...response, status }));
+    assertAgentStreamFailure(turn, 'stream-truncated');
+  }
+  const completed = await runAgentRegression('openai-responses', async () => makeJsonResponse({ ...response, status: 'completed' }));
+  assert.equal(completed.ok, true, completed.error);
+  assert.equal(completed.text, response.output_text);
+});
+
+test('Responses incomplete events fail immediately for SSE and JSON without committing tool calls', async () => {
+  const response = {
+    id: 'resp_incomplete', status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+    output: [{ type: 'function_call', call_id: 'do-not-run', name: 'lookup', arguments: '{"q":' }]
+  };
+  const event = { type: 'response.incomplete', response };
+  const encoder = new TextEncoder();
+  let cancelled = 0;
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(`event: response.incomplete\ndata: ${JSON.stringify({ response })}\n\n`));
+    },
+    cancel() { cancelled++; }
+  });
+  const result = await runAgentRegression('openai-responses', async () => ({
+    ok: true, headers: { 'content-type': 'text/event-stream' }, body
+  }), { timeoutMs: 200 });
+  assertAgentStreamFailure(result, 'stream-incomplete');
+  assert.equal(result.incompleteReason, 'max_output_tokens');
+  assert.equal(cancelled, 1);
+  assert.equal(body.locked, false);
+  for (const fetcher of [
+    async () => makeAgentSseResponse([response, '[DONE]']),
+    async () => makeAgentSseResponse([{ ...event, type: 'response.completed' }]),
+    async () => makeJsonResponse(event),
+    async () => makeJsonResponse(response)
+  ]) {
+    const turn = await runAgentRegression('openai-responses', fetcher);
+    assertAgentStreamFailure(turn, 'stream-incomplete');
+    assert.equal(turn.incompleteReason, 'max_output_tokens');
+  }
+});
+
+test('Responses SSE ignores nonterminal snapshots and only recovers done calls from an empty terminal packet', async () => {
+  const call = (id, args) => ({ type: 'function_call', id, call_id: `call_${id}`, name: 'lookup', arguments: args });
+  const pending = call('pending', '{}');
+  const snapshot = status => ({ id: 'resp', object: 'response', status, output: [pending] });
+  const send = events => runAgentRegression('openai-responses', async () => makeAgentSseResponse(events));
+  for (const status of ['in_progress', 'queued', undefined]) {
+    assertAgentStreamFailure(await send([snapshot(status), '[DONE]']), 'stream-truncated');
+  }
+
+  const completed = { status: 'completed', output: [] };
+  const added = item => ({ type: 'response.output_item.added', item });
+  const addedOnly = await send([added(pending), completed]);
+  assert.equal(addedOnly.ok, true, addedOnly.error);
+  assert.deepEqual(addedOnly.toolCalls, []);
+  assert.equal(Object.hasOwn(addedOnly.rawAssistantMessage, 'toolCalls'), false);
+
+  const streamed = [
+    { ...snapshot('in_progress'), output: [call('draft', '{"q":')] },
+    added(pending),
+    added(call('args', '')),
+    { type: 'response.function_call_arguments.done', item_id: 'args', arguments: '{"q":1}' },
+    { type: 'response.output_item.done', item: call('item', '{"q":2}') }
+  ];
+  const finish = output => ({ type: 'response.completed', response: { status: 'completed', output } });
+  for (const output of [undefined, []]) {
+    const terminal = finish(output);
+    for (const event of [terminal, terminal.response]) {
+      const recovered = await send([...streamed, event]);
+      assert.equal(recovered.ok, true, recovered.error);
+      assert.deepEqual(recovered.toolCalls, [
+        { id: 'call_args', name: 'lookup', arguments: { q: 1 } },
+        { id: 'call_item', name: 'lookup', arguments: { q: 2 } }
+      ]);
+    }
+  }
+
+  for (const output of [null, {}, 'bad']) {
+    const terminal = finish(output);
+    for (const event of [terminal, terminal.response]) {
+      const rejected = await send([...streamed, event]);
+      assertAgentStreamFailure(rejected, 'stream-truncated');
+      assert.equal(rejected.error, 'Responses output must be an array');
+    }
+  }
+
+  const authoritative = await send([...streamed, finish([
+    { type: 'message', content: [{ type: 'output_text', text: 'No tool needed' }] }
+  ])]);
+  assert.equal(authoritative.ok, true, authoritative.error);
+  assert.equal(authoritative.text, 'No tool needed');
+  assert.deepEqual(authoritative.toolCalls, []);
+  assert.equal(Object.hasOwn(authoritative.rawAssistantMessage, 'toolCalls'), false);
+});
+
+test('Responses SSE recovers only the confirmed call when another identity reuses its output index', async t => {
+  const cases = [
+    ['item.id', { id: 'item_a' }, { id: 'item_b' }, 'item_a'],
+    ['call_id', { call_id: 'call_a' }, { call_id: 'call_b' }, 'call_a'],
+    ['item.id with shared call_id', { id: 'item_a', call_id: 'shared' }, { id: 'item_b', call_id: 'shared' }, 'shared'],
+    ['call_id with shared item.id', { id: 'shared', call_id: 'call_a' }, { id: 'shared', call_id: 'call_b' }, 'call_a']
+  ];
+  for (const [field, first, second, id] of cases) {
+    await t.test(field, async () => {
+      const callA = { ...first, type: 'function_call', name: 'lookup_a', arguments: '{"q":1}' };
+      const callB = { ...second, type: 'function_call', name: 'lookup_b', arguments: '{"q":2}' };
+      for (const output of [[], undefined]) {
+        const turn = await runAgentRegression('openai-responses', async () => makeAgentSseResponse([
+          { type: 'response.output_item.added', output_index: 0, item: { ...callA, arguments: '' } },
+          { type: 'response.output_item.done', output_index: 0, item: callA },
+          { type: 'response.output_item.added', output_index: 0, item: callB },
+          { type: 'response.completed', response: { status: 'completed', output } }
+        ]));
+        assert.equal(turn.ok, true, turn.error);
+        assert.deepEqual(turn.toolCalls, [{ id, name: 'lookup_a', arguments: { q: 1 } }]);
+        assert.deepEqual(turn.rawAssistantMessage.toolCalls, turn.toolCalls);
+      }
+    });
+  }
+});
+
+test('Responses SSE keeps the confirmed argument snapshot unchanged by later draft frames', async () => {
+  const call = { type: 'function_call', id: 'item_a', call_id: 'call_a', name: 'lookup_a', arguments: '' };
+  const turn = await runAgentRegression('openai-responses', async () => makeAgentSseResponse([
+    { type: 'response.output_item.added', output_index: 0, item: call },
+    { type: 'response.function_call_arguments.done', item_id: call.id, output_index: 0, arguments: '{"q":1}' },
+    { type: 'response.output_item.added', output_index: 0, item: { ...call, name: 'draft', arguments: '{"q":2}' } },
+    { type: 'response.function_call_arguments.delta', item_id: call.id, output_index: 0, delta: 'invalid' },
+    { type: 'response.completed', response: { status: 'completed', output: [] } }
+  ]));
+  assert.equal(turn.ok, true, turn.error);
+  assert.deepEqual(turn.toolCalls, [{ id: 'call_a', name: 'lookup_a', arguments: { q: 1 } }]);
+});
+
+test('Responses reconciles authoritative final text and thinking and recovers search from streamed items', async () => {
+  const textDeltas = [];
+  const thinkingDeltas = [];
+  const finalOutput = [
+    { type: 'message', content: [{ type: 'output_text', text: 'Answer with sources' }] },
+    { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Check the sources' }] }
+  ];
+  const turn = await runAgentRegression('openai-responses', async () => makeAgentSseResponse([
+    { type: 'response.output_text.delta', delta: 'Answer' },
+    { type: 'response.reasoning_summary_text.delta', delta: 'Check' },
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'web_search_call', id: 'ws_stream' } },
+    { type: 'response.output_item.done', output_index: 0, item: {
+      type: 'web_search_call', id: 'ws_stream', status: 'completed', action: { query: 'source' }
+    } },
+    { type: 'response.output_item.done', output_index: 1, item: { type: 'message', content: [{
+      type: 'output_text', text: 'Answer', annotations: [{ type: 'url_citation', title: 'Source', url: 'https://example.com/source' }]
+    }] } },
+    { type: 'response.completed', response: { status: 'completed', output: finalOutput } }
+  ]), { onDelta: (...args) => textDeltas.push(args), onThinkingDelta: (...args) => thinkingDeltas.push(args) });
+  assert.equal(turn.ok, true, turn.error);
+  assert.equal(turn.text, 'Answer with sources');
+  assert.equal(turn.thinking, 'Check the sources');
+  assert.deepEqual(textDeltas, [['Answer', 'Answer'], [' with sources', 'Answer with sources']]);
+  assert.deepEqual(thinkingDeltas, [['Check', 'Check'], [' the sources', 'Check the sources']]);
+  assert.deepEqual(turn.toolCalls, []);
+  assert.deepEqual(turn.serverToolCalls, [{
+    id: 'ws_stream', name: 'web_search', args: { query: 'source' }, ok: true, summary: 'source',
+    output: 'Source - https://example.com/source'
+  }]);
+
+  for (const [text, thinking] of [['Clean', 'Audited'], ['OK', 'Done'], ['Revised text', 'Revised reasoning']]) {
+    const textDeltas = [];
+    const thinkingDeltas = [];
+    const corrected = await runAgentRegression('openai-responses', async () => makeAgentSseResponse([
+      { type: 'response.output_text.delta', delta: 'Draft' },
+      { type: 'response.reasoning_summary_text.delta', delta: 'Working' },
+      { type: 'response.completed', response: { output_text: text, output: [{ type: 'reasoning', summary: [thinking] }] } }
+    ]), { onDelta: piece => textDeltas.push(piece), onThinkingDelta: piece => thinkingDeltas.push(piece) });
+    assert.equal(corrected.ok, true, corrected.error);
+    assert.equal(corrected.text, text);
+    assert.equal(corrected.rawAssistantMessage.content, text);
+    assert.equal(corrected.thinking, thinking);
+    assert.deepEqual(textDeltas, ['Draft']);
+    assert.deepEqual(thinkingDeltas, ['Working']);
+  }
+
+  for (const event of [{ type: 'response.completed', response: { output: finalOutput } }, { status: 'completed', output: finalOutput }]) {
+    const deltas = [];
+    const finalOnly = await runAgentRegression('openai-responses', async () => makeAgentSseResponse([event]), {
+      onDelta: (...args) => deltas.push(args)
+    });
+    assert.equal(finalOnly.ok, true, finalOnly.error);
+    assert.deepEqual(deltas, [['Answer with sources', 'Answer with sources']]);
+  }
+});
+
+test('Responses terminal fields clear draft text and thinking only when explicitly present', async () => {
+  const message = text => ({ type: 'message', content: [{ type: 'output_text', text }] });
+  const drafts = [
+    { type: 'response.output_text.delta', delta: 'Draft' },
+    { type: 'response.reasoning_summary_text.delta', delta: 'Working' }
+  ];
+  const cases = [
+    [{ output_text: '' }, '', 'Working'],
+    [{ output: [message('')] }, '', 'Working'],
+    [{ output_text: '', output: [message('Not authoritative')] }, '', 'Working'],
+    [{ output: [{ type: 'reasoning', id: 'rs_1' }] }, 'Draft', 'Working'],
+    [{ output: [{ type: 'reasoning', summary: [] }] }, 'Draft', ''],
+    [{ output: [{ type: 'reasoning', text: '' }] }, 'Draft', ''],
+    [{ output: [{ type: 'reasoning', thinking: 'Reviewed' }] }, 'Draft', 'Reviewed'],
+    [{ output: [{ type: 'message', content: [{ type: 'reasoning' }] }] }, 'Draft', 'Working'],
+    [{ output: [{ type: 'message', content: [{ type: 'thinking', thinking: '' }] }] }, 'Draft', ''],
+    [{ reasoning: '' }, 'Draft', ''],
+    [{ output: [] }, 'Draft', 'Working']
+  ];
+  for (const [response, text, thinking] of cases) {
+    const textDeltas = [];
+    const thinkingDeltas = [];
+    const turn = await runAgentRegression('openai-responses', async () => makeAgentSseResponse([
+      ...drafts,
+      { type: 'response.completed', response: { status: 'completed', ...response } }
+    ]), { onDelta: piece => textDeltas.push(piece), onThinkingDelta: piece => thinkingDeltas.push(piece) });
+    assert.equal(turn.ok, true, turn.error);
+    assert.equal(turn.text, text);
+    assert.equal(turn.rawAssistantMessage.content, text);
+    assert.equal(turn.thinking, thinking);
+    assert.deepEqual(textDeltas, ['Draft']);
+    assert.deepEqual(thinkingDeltas, ['Working']);
+  }
+});
+
+test('completeAgentTurn cancels a pending Web stream read on idle timeout or external abort without unhandled rejection', async t => {
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  const encoder = new TextEncoder();
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    for (const code of ['TIMEOUT', 'ABORT_ERR']) {
+      await t.test(code, async () => {
+        const ac = new AbortController();
+        let reads = 0;
+        let cancels = 0;
+        const body = new ReadableStream({
+          pull(controller) {
+            if (++reads === 1) {
+              controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'));
+            } else if (code === 'ABORT_ERR') {
+              setImmediate(() => ac.abort('external test cancellation'));
+            }
+          },
+          cancel() {
+            cancels++;
+            return Promise.reject(new Error('underlying Web stream cancel rejected'));
+          }
+        }, { highWaterMark: 0 });
+        const deltas = [];
+        const watchdog = setTimeout(() => ac.abort('test watchdog'), 2000);
+        try {
+          const turn = await runAgentRegression('openai', async () => ({
+            ok: true, headers: { 'content-type': 'text/event-stream' }, body
+          }), { timeoutMs: 1000, idleTimeoutMs: 45, signal: ac.signal, onDelta: piece => deltas.push(piece) });
+          assertAgentStreamFailure(turn, code);
+          assert.match(turn.error, code === 'TIMEOUT' ? /inactivity/i : /external test cancellation/);
+          assert.deepEqual(deltas, ['partial']);
+          assert.equal(reads, 2);
+          assert.equal(cancels, 1);
+          assert.equal(body.locked, false);
+        } finally {
+          clearTimeout(watchdog);
+        }
+      });
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('stream rejection keeps native web search enabled and never caches a search failure', async t => {
+  const cases = [
+    [400, { error: { message: 'Unsupported parameter: stream' } }],
+    [422, { detail: [{ loc: ['body', 'stream'], msg: 'Extra inputs are not permitted' }] }]
+  ];
+  clearProviderWebSearchCache();
+  try {
+    for (const [status, failure] of cases) {
+      await t.test(`HTTP ${status}`, async () => {
+        const requests = [];
+        const fetcher = async (_url, init) => {
+          const body = JSON.parse(init.body);
+          requests.push([body, init.headers.Accept]);
+          if (Object.hasOwn(body, 'stream')) return makeJsonResponse(failure, { status });
+          return makeJsonResponse({ status: 'completed', output_text: 'Search is still enabled' });
+        };
+        const options = { enableProviderWebSearch: true, model: `relay-${status}` };
+        for (let call = 0; call < 2; call++) {
+          const turn = await runAgentRegression('openai-responses', fetcher, options);
+          assert.equal(turn.ok, true, turn.error);
+          assert.equal(turn.text, 'Search is still enabled');
+        }
+        assert.equal(requests.length, 4);
+        for (const [idx, [body, accept]] of requests.entries()) {
+          assert.deepEqual(body.tools, [{ type: 'web_search_preview' }]);
+          assert.equal(Object.hasOwn(body, 'stream'), idx % 2 === 0);
+          assert.equal(accept, idx % 2 === 0 ? 'text/event-stream' : 'application/json');
+        }
+      });
+    }
+  } finally {
+    clearProviderWebSearchCache();
+  }
+});
+
+test('first-byte budget outlasts idle budget until the first body chunk, including JSON', async t => {
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  for (const [mode, contentType] of [
+    ['SSE', 'text/event-stream'], ['JSON', 'application/json'], ['sniffed JSON', 'application/octet-stream']
+  ]) {
+    await t.test(mode, async () => {
+      const chunks = mode === 'SSE'
+        ? ['data: {"choices":[{"delta":{"content":"Ready"}}]}\n\n', 'data: [DONE]\n\n']
+        : [' \r\n', '{"choices":[{"message":', '{"content":"Ready"}}]}'];
+      let socketTimeout;
+      const deltas = [];
+      const result = await runAgentRegression('openai', async (_url, init) => {
+        socketTimeout = init.timeoutMs;
+        return {
+          ok: true,
+          headers: { 'content-type': contentType },
+          json() { assert.fail('不能跳过可读响应体'); },
+          body: new ReadableStream({
+            async pull(controller) {
+              await delay(chunks.length === (mode === 'SSE' ? 2 : 3) ? 110 : 5);
+              controller.enqueue(new TextEncoder().encode(chunks.shift()));
+              if (!chunks.length) controller.close();
+            }
+          }, { highWaterMark: 0 })
+        };
+      }, { timeoutMs: 1000, firstByteTimeoutMs: 400, idleTimeoutMs: 65, onDelta: piece => deltas.push(piece) });
+      assert.equal(socketTimeout, 400);
+      assert.equal(result.ok, true, result.error);
+      assert.equal(result.text, 'Ready');
+      assert.deepEqual(deltas, ['Ready']);
+    });
+  }
+  const watchdog = setTimeout(() => {}, 1500);
+  try {
+    for (const started of [false, true]) {
+      const turn = await runAgentRegression('openai', async () => ({
+        ok: true,
+        headers: { 'content-type': 'application/json' },
+        body: new ReadableStream({
+          start(controller) {
+            if (started) controller.enqueue(new TextEncoder().encode('{"choices":'));
+          }
+        })
+      }), { timeoutMs: 800, firstByteTimeoutMs: 180, idleTimeoutMs: 50 });
+      assertAgentStreamFailure(turn, 'TIMEOUT');
+      assert.match(turn.error, started ? /50ms of inactivity/ : /180ms for the first byte/);
+    }
+  } finally {
+    clearTimeout(watchdog);
+  }
+});
+
+test('Anthropic SSE sums cache tokens once and recovers text citations_delta for web search', async () => {
+  const startUsage = { input_tokens: 17, cache_creation_input_tokens: 23, cache_read_input_tokens: 31, output_tokens: 1 };
+  const citation = { type: 'web_search_result_location', url: 'https://example.com/cited', title: 'Cited result' };
+  const searchBlock = { type: 'server_tool_use', id: 'srv_1', name: 'web_search', input: { query: 'docs' } };
+  const sse = await runAgentRegression('anthropic', async () => makeAgentSseResponse([
+    { type: 'message_start', message: { id: 'msg', usage: startUsage } },
+    { type: 'content_block_start', index: 0, content_block: { ...searchBlock, input: {} } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(searchBlock.input) } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '', citations: null } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'From the docs' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'citations_delta', citation } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 19, output_tokens: 7 } }
+  ]));
+  const json = await runAgentRegression('anthropic', async () => makeJsonResponse({
+    content: [searchBlock, { type: 'text', text: 'From the docs', citations: [citation] }],
+    usage: { ...startUsage, input_tokens: 19, output_tokens: 7 }
+  }));
+  for (const turn of [sse, json]) {
+    assert.equal(turn.ok, true, turn.error);
+    assert.equal(turn.text, 'From the docs');
+    assert.deepEqual(turn.usage, { inputTokens: 73, outputTokens: 7, cachedInputTokens: 31 });
+    assert.deepEqual(turn.serverToolCalls, [{
+      id: 'srv_1', name: 'web_search', args: { query: 'docs' }, ok: true, summary: 'docs',
+      output: 'Cited result - https://example.com/cited'
+    }]);
+  }
+});
+
+test('Gemini updates by real ID, keeps same-name calls, and round-trips signatures and grounding', async () => {
+  const gem = (parts, extra = {}) => ({ candidates: [{ content: { parts }, ...extra }] });
+  const call = (id, args, extra) => ({ functionCall: { id, name: 'lookup', args }, ...extra });
+  const turn = await runAgentRegression('gemini', async () => makeAgentSseResponse([
+    gem([call('gemini_call_92', { preliminary: true }, { thoughtSignature: 'signature-a' })], {
+      groundingMetadata: { webSearchQueries: ['alpha'], groundingChunks: [{ web: { uri: 'https://example.com/a', title: 'A' } }] }
+    }),
+    gem([call('other-id', { q: 2 }, { thought_signature: 'signature-b' }), call(undefined, { q: 3 })]),
+    gem([{ functionCall: { id: 'gemini_call_92', args: { q: 1 } } }, call(undefined, { q: 4 })], {
+      grounding_metadata: { web_search_queries: ['alpha', 'beta'], grounding_chunks: [{ web: { uri: 'https://example.com/b', title: 'B' } }] }
+    }),
+    gem([], { finishReason: 'STOP' })
+  ]));
+  assert.equal(turn.ok, true, turn.error);
+  assert.equal(turn.toolCalls.length, 4);
+  assert.equal(new Set(turn.toolCalls.map(c => c.id)).size, 4);
+  assert.deepEqual(turn.toolCalls.slice(0, 2), [
+    { id: 'gemini_call_92', name: 'lookup', arguments: { q: 1 }, thoughtSignature: 'signature-a' },
+    { id: 'other-id', name: 'lookup', arguments: { q: 2 }, thoughtSignature: 'signature-b' }
+  ]);
+  assert.deepEqual(turn.toolCalls.slice(2).map(c => c.arguments), [{ q: 3 }, { q: 4 }]);
+  assert.deepEqual(turn.serverToolCalls.map(c => [c.args.query, c.output]), [
+    ['alpha', 'A - https://example.com/a\nB - https://example.com/b'],
+    ['beta', 'A - https://example.com/a\nB - https://example.com/b']
+  ]);
+  let request;
+  const replay = await runAgentRegression('gemini', async (_url, init) => {
+    request = JSON.parse(init.body);
+    return makeJsonResponse(gem([call('json-id', {}, { thought_signature: 'signature-json' })]));
+  }, { messages: [{ role: 'user', content: 'Find sources' }, turn.rawAssistantMessage] });
+  assert.equal(replay.ok, true, replay.error);
+  assert.deepEqual(replay.toolCalls, [{ id: 'json-id', name: 'lookup', arguments: {}, thoughtSignature: 'signature-json' }]);
+  assert.deepEqual(request.contents[1].parts, [
+    { functionCall: { id: 'gemini_call_92', name: 'lookup', args: { q: 1 } }, thoughtSignature: 'signature-a' },
+    { functionCall: { id: 'other-id', name: 'lookup', args: { q: 2 } }, thoughtSignature: 'signature-b' },
+    { functionCall: { name: 'lookup', args: { q: 3 } } },
+    { functionCall: { name: 'lookup', args: { q: 4 } } }
+  ]);
+});
+
+test('Gemini SSE preserves the order and arguments of separate calls with the same ID in one frame', async () => {
+  const gem = (parts, finishReason) => ({ candidates: [{ content: { parts }, finishReason }] });
+  const first = { functionCall: { id: 'shared', name: 'lookup', args: { q: 1 } } };
+  const second = { functionCall: { id: 'shared', name: 'lookup', args: { q: 2 } } };
+  const turn = await runAgentRegression('gemini', async () => makeAgentSseResponse([gem([first, second], 'STOP')]));
+  assert.equal(turn.ok, true, turn.error);
+  assert.deepEqual(turn.toolCalls, [
+    { id: 'shared', name: 'lookup', arguments: { q: 1 } },
+    { id: 'shared', name: 'lookup', arguments: { q: 2 } }
+  ]);
+});
+
+test('Gemini SSE matches calls with the same ID by name across frames', async () => {
+  const gem = (parts, finishReason) => ({ candidates: [{ content: { parts }, finishReason }] });
+  const call = (name, args) => ({ functionCall: { id: 'shared', name, args } });
+  const turn = await runAgentRegression('gemini', async () => makeAgentSseResponse([
+    gem([call('toolA', { x: 1 }), call('toolB', { y: 1 })]),
+    gem([call('toolB', { y: 2 })], 'STOP')
+  ]));
+  assert.equal(turn.ok, true, turn.error);
+  assert.deepEqual(turn.toolCalls, [
+    { id: 'shared', name: 'toolA', arguments: { x: 1 } },
+    { id: 'shared', name: 'toolB', arguments: { y: 2 } }
+  ]);
+});
+
+test('Gemini SSE fills unnamed slots and appends calls with new names for a shared ID', async () => {
+  const gem = (parts, finishReason) => ({ candidates: [{ content: { parts }, finishReason }] });
+  const call = (name, args) => ({ functionCall: { id: 'shared', name, args } });
+  const turn = await runAgentRegression('gemini', async () => makeAgentSseResponse([
+    gem([call(undefined, { x: 1 }), call('toolB', { y: 1 })]),
+    gem([call('toolB', { y: 2 })]),
+    gem([call('toolA'), call('toolC', { z: 1 })], 'STOP')
+  ]));
+  assert.equal(turn.ok, true, turn.error);
+  assert.deepEqual(turn.toolCalls, [
+    { id: 'shared', name: 'toolA', arguments: { x: 1 } },
+    { id: 'shared', name: 'toolB', arguments: { y: 2 } },
+    { id: 'shared', name: 'toolC', arguments: { z: 1 } }
+  ]);
+});
+
+test('Gemini SSE preserves named and unnamed slots for a shared ID', async t => {
+  const gem = (parts, finishReason) => ({ candidates: [{ content: { parts }, finishReason }] });
+  const call = (name, args) => ({ functionCall: { id: 'shared', name, args } });
+  for (const [scenario, secondName, updateA] of [
+    ['unnamed update precedes the matching named update', undefined, true],
+    ['unnamed update prefers the empty slot when the named slot is also free', undefined, false],
+    ['unnamed update falls back after the named update claims its slot', 'toolB', true]
+  ]) {
+    await t.test(scenario, async () => {
+      const updates = [call(undefined, { y: 2 })];
+      if (updateA) updates.push(call('toolA', { x: 2 }));
+      const turn = await runAgentRegression('gemini', async () => makeAgentSseResponse([
+        gem([call('toolA', { x: 1 }), call(secondName, { y: 1 })]),
+        gem(updates),
+        gem([call('toolB')], 'STOP')
+      ]));
+      assert.equal(turn.ok, true, turn.error);
+      assert.deepEqual(turn.toolCalls, [
+        { id: 'shared', name: 'toolA', arguments: { x: updateA ? 2 : 1 } },
+        { id: 'shared', name: 'toolB', arguments: { y: 2 } }
+      ]);
+    });
+  }
+});
+
+test('Gemini keeps synthetic IDs unique and only echoes real IDs from the current tool batch', async t => {
+  const gem = (parts, finishReason) => ({ candidates: [{ content: { parts }, finishReason }] });
+  const call = (name, id) => ({ functionCall: { name, id, args: {} } });
+  const toolResult = toolCallId => ({ role: 'tool', toolCallId, content: { ok: true } });
+  const history = [{ role: 'user', content: 'Look up the results' }];
+  const firstId = 'gemini_call_1';
+  const first = await runAgentRegression('gemini', async () => makeJsonResponse(gem([call('first', firstId)], 'STOP')), { messages: history });
+  assert.equal(first.ok, true, first.error);
+  assert.deepEqual(first.toolCalls, [{ id: firstId, name: 'first', arguments: {} }]);
+  history.push(first.rawAssistantMessage, toolResult(firstId));
+
+  const realId = 'gemini_call_2';
+  const secondParts = [call('local_one'), call('local_two'), call('provider_call', realId)];
+  const modes = [
+    ['JSON', async () => makeJsonResponse(gem(secondParts, 'STOP'))],
+    ['SSE', async () => makeAgentSseResponse([gem(secondParts.slice(0, 2)), gem(secondParts.slice(2), 'STOP')])]
+  ];
+  for (const [mode, fetcher] of modes) {
+    await t.test(mode, async () => {
+      const second = await runAgentRegression('gemini', fetcher, { messages: history });
+      assert.equal(second.ok, true, second.error);
+      assert.equal(second.toolCalls.length, 3);
+      const [one, two, real] = second.toolCalls;
+      assert.deepEqual([one.id, two.id], ['gemini_call_3', 'gemini_call_4']);
+      assert.equal(one.syntheticId, true);
+      assert.equal(two.syntheticId, true);
+      assert.deepEqual(real, { id: realId, name: 'provider_call', arguments: {} });
+
+      // 旧历史可能存有与上一批真实 ID 同名的合成 ID，重放时也不能误回传。
+      for (const localId of [one.id, firstId]) {
+        const assistant = { ...second.rawAssistantMessage, toolCalls: [{ ...one, id: localId }, two, real] };
+        let request;
+        const replay = await runAgentRegression('gemini', async (_url, init) => {
+          request = JSON.parse(init.body);
+          return makeJsonResponse(gem([{ text: 'Done' }], 'STOP'));
+        }, { messages: [...history, assistant, toolResult(localId), toolResult(two.id), toolResult(real.id)] });
+        assert.equal(replay.ok, true, replay.error);
+        assert.deepEqual(request.contents[2].parts, [
+          { functionResponse: { id: firstId, name: 'first', response: { ok: true } } }
+        ]);
+        assert.deepEqual(request.contents[4].parts, [
+          { functionResponse: { name: 'local_one', response: { ok: true } } },
+          { functionResponse: { name: 'local_two', response: { ok: true } } },
+          { functionResponse: { id: realId, name: 'provider_call', response: { ok: true } } }
+        ]);
+      }
+    });
+  }
+});
+
+test('Gemini consumes colliding real and synthetic tool IDs by name or batch order', async () => {
+  const id = 'dup_1';
+  const real = { id, name: 'provider_call', arguments: {} };
+  const local = { id, name: 'local_call', arguments: {}, syntheticId: true };
+  const cases = [
+    { names: [undefined, undefined], expected: [real, local] },
+    { names: [local.name, undefined], expected: [local, real] }
+  ];
+  for (const { names, expected } of cases) {
+    let request;
+    const messages = [
+      { role: 'user', content: 'Look up the results' },
+      { role: 'assistant', toolCalls: [real, local] },
+      ...names.map((name, index) => ({ role: 'tool', toolCallId: id, name, content: { index } }))
+    ];
+    const turn = await runAgentRegression('gemini', async (_url, init) => {
+      request = JSON.parse(init.body);
+      return makeJsonResponse({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'Done' }] } }] });
+    }, { messages });
+    assert.equal(turn.ok, true, turn.error);
+    assert.deepEqual(request.contents[2].parts.map(p => p.functionResponse), expected.map(({ name, syntheticId }, index) => ({
+      ...(syntheticId ? {} : { id }), name, response: { index }
+    })));
+  }
+});
+
+test('OpenAI Chat retries without stream_options and aggregates ID-keyed calls, usage, and citations', async () => {
+  const chunk = tool_calls => ({ choices: [{ delta: { tool_calls } }] });
+  const tool = (id, args, name) => ({ id, function: { name, arguments: args } });
+  const annotation = (title, suffix) => ({ type: 'url_citation', title, url: `https://example.com/${suffix}` });
+  for (const status of [400, 422]) {
+    const requests = [];
+    const turn = await runAgentRegression('openai', async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (body.stream_options) {
+        return makeJsonResponse({ detail: { loc: ['body', 'stream_options'], msg: 'Unknown parameter' } }, { status });
+      }
+      return makeAgentSseResponse([
+        chunk([tool('first', '{"q":', 'lookup')]),
+        chunk([tool('second', '{"q":', 'lookup')]),
+        chunk([tool('first', '1}')]),
+        chunk([tool('second', '2'), tool(undefined, '}')]),
+        { choices: [{ delta: { annotations: [annotation('Delta', 'delta')] } }], search_results: [{ title: 'Result', url: 'https://example.com/result' }] },
+        { choices: [{ delta: {}, message: { annotations: [annotation('Message', 'message')] }, finish_reason: 'tool_calls' }] },
+        { choices: [], citations: ['https://example.com/cited'], usage: { prompt_tokens: 50, completion_tokens: 8 } },
+        '[DONE]'
+      ]);
+    }, { enableProviderWebSearch: true });
+    assert.equal(turn.ok, true, turn.error);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0].stream_options, { include_usage: true });
+    assert.equal(Object.hasOwn(requests[1], 'stream_options'), false);
+    assert.ok(requests.every(body => body.stream === true && Object.hasOwn(body, 'web_search_options')));
+    assert.deepEqual(turn.toolCalls, [
+      { id: 'first', name: 'lookup', arguments: { q: 1 } },
+      { id: 'second', name: 'lookup', arguments: { q: 2 } }
+    ]);
+    assert.deepEqual(turn.usage, { inputTokens: 50, outputTokens: 8, cachedInputTokens: 0 });
+    assert.equal(turn.serverToolCalls[0].output, [
+      'Delta - https://example.com/delta', 'Message - https://example.com/message',
+      'Result - https://example.com/result', 'https://example.com/cited'
+    ].join('\n'));
+  }
+});
+
+test('OpenAI Chat accepts legacy function_call deltas and JSON messages', async () => {
+  const legacy = { name: 'lookup', arguments: '{"q":1}' };
+  const fetchers = [
+    async () => makeAgentSseResponse([
+      { choices: [{ delta: { function_call: { name: 'look', arguments: '{"q":' } } }] },
+      { choices: [{ delta: { function_call: { name: 'up', arguments: '1}' } }, finish_reason: 'function_call' }] }
+    ]),
+    async () => makeJsonResponse({ choices: [{ message: { function_call: legacy } }] })
+  ];
+  for (const fetcher of fetchers) {
+    const turn = await runAgentRegression('openai', fetcher);
+    assert.equal(turn.ok, true, turn.error);
+    assert.deepEqual(turn.toolCalls, [{ id: 'call_1', name: 'lookup', arguments: { q: 1 } }]);
+  }
+});
+
+test('HTTP and sniffed JSON errors preserve provider codes, retry hints, and structured details', async () => {
+  const secret = 'sk-error-regression';
+  const throttled = await runAgentRegression('openai', async () => makeJsonResponse({
+    error: { code: 'rate_limit', message: `Rate limited for ${secret}` }
+  }, { status: 429, headers: new Headers({ 'Retry-After': '3' }) }), { apiKey: secret });
+  assertAgentStreamFailure(throttled, 'http-error');
+  assert.equal(throttled.status, 429);
+  assert.equal(throttled.providerCode, 'rate_limit');
+  assert.equal(throttled.retryAfterMs, 3000);
+  assert.match(throttled.error, /\[REDACTED\]/);
+  assert.ok(!throttled.error.includes(secret));
+
+  const retryDate = new Date(Date.now() + 20000).toUTCString();
+  const unavailable = await runAgentRegression('openai', async () => makeJsonResponse({
+    type: 'relay_unavailable', error: [{ field: 'model', msg: 'No route' }]
+  }, { status: 503, headers: { 'rEtRy-AfTeR': retryDate } }));
+  assertAgentStreamFailure(unavailable, 'http-error');
+  assert.equal(unavailable.providerCode, 'relay_unavailable');
+  assert.ok(unavailable.retryAfterMs > 15000 && unavailable.retryAfterMs <= 20000);
+  assert.match(unavailable.error, /"field":"model"/);
+
+  const payload = await runAgentRegression('openai', async () => makeWebStreamResponse([
+    ' \r\n', '{"error":', '{"type":"invalid_argument","status":422,"message":"Invalid body"}}'
+  ], { contentType: 'text/plain' }));
+  assertAgentStreamFailure(payload, 'provider-error');
+  assert.equal(payload.status, 422);
+  assert.equal(payload.providerCode, 'invalid_argument');
+  assert.match(payload.error, /Invalid body/);
+});
+
+test('JSON malformed tool args and truncated tool finish reasons reject without dispatching calls, transportCode is preserved, unrelated 400 does not poison web search cache, and Gemini functionResponse echoes real call ID', async () => {
+  // 1. JSON 路径坏工具参数必须拒绝，绝不生成 {_raw}
+  const badJsonArgs = await completeAgentTurn({
+    protocol: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-test',
+    model: 'gpt-5',
+    stream: false,
+    messages: [{ role: 'user', content: 'run' }],
+    fetcher: async () => ({
+      ok: true,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        id: 'chat_bad',
+        choices: [{
+          finish_reason: 'tool_calls',
+          message: { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{"path":' } }] }
+        }]
+      })
+    })
+  });
+  assertAgentStreamFailure(badJsonArgs, 'stream-truncated');
+
+  // 2. 截断态 finish_reason: length 且含工具调用必须拒绝
+  const truncatedTool = await runAgentRegression('openai', async () => makeAgentSseResponse([
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'read_file', arguments: '{"path":"a.txt"}' } }] }, finish_reason: 'length' }] },
+    '[DONE]'
+  ]));
+  assertAgentStreamFailure(truncatedTool, 'stream-incomplete');
+
+  // 3. transportCode 在 TypeError("terminated") 下保留 UND_ERR_SOCKET
+  const transportErr = await completeAgentTurn({
+    protocol: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-test',
+    model: 'gpt-5',
+    messages: [{ role: 'user', content: 'hi' }],
+    fetcher: async () => {
+      const cause = Object.assign(new Error('socket closed'), { code: 'UND_ERR_SOCKET' });
+      throw Object.assign(new TypeError('terminated'), { cause });
+    }
+  });
+  assert.equal(transportErr.ok, false);
+  assert.equal(transportErr.transportCode, 'UND_ERR_SOCKET');
+
+  // 4. 与搜索无关的 400 在关闭搜索重试仍 400 时，绝不写入 web_search 负缓存
+  clearProviderWebSearchCache();
+  let callCount = 0;
+  let sawSearchOnThirdCall = false;
+  const baseUrl = 'https://negcache-check.example/v1';
+  const failBoth = await completeAgentTurn({
+    protocol: 'openai-responses',
+    baseUrl,
+    apiKey: 'sk-test',
+    model: 'gpt-5-neg',
+    enableProviderWebSearch: true,
+    stream: false,
+    messages: [{ role: 'user', content: 'bad prompt' }],
+    fetcher: async () => {
+      callCount += 1;
+      return { ok: false, status: 400, headers: new Headers(), text: async () => '{"error":{"message":"invalid prompt schema"}}' };
+    }
+  });
+  assert.equal(failBoth.ok, false);
+  assert.equal(callCount, 2);
+  const nextOk = await completeAgentTurn({
+    protocol: 'openai-responses',
+    baseUrl,
+    apiKey: 'sk-test',
+    model: 'gpt-5-neg',
+    enableProviderWebSearch: true,
+    stream: false,
+    messages: [{ role: 'user', content: 'good prompt' }],
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      sawSearchOnThirdCall = Array.isArray(body.tools) && body.tools.some(t => t.type === 'web_search_preview');
+      return {
+        ok: true,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ id: 'resp_ok', status: 'completed', output_text: 'ok', output: [] })
+      };
+    }
+  });
+  assert.equal(nextOk.ok, true);
+  assert.equal(sawSearchOnThirdCall, true, 'Unrelated 400 must not poison web search negative cache');
+
+  // 5. Gemini functionResponse 仅回传真实 call ID，不回传 syntheticId
+  let capturedGeminiBody = null;
+  const gemResp = await completeAgentTurn({
+    protocol: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    apiKey: 'gm-key',
+    model: 'gemini-2.5-pro',
+    stream: false,
+    messages: [
+      { role: 'user', content: 'check' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          { id: 'real_id_1', name: 'read_file', arguments: { path: 'a.txt' }, thoughtSignature: 'sig_abc' },
+          { id: 'gemini_call_2', name: 'read_file', arguments: { path: 'b.txt' }, syntheticId: true }
+        ]
+      },
+      { role: 'tool', toolCallId: 'real_id_1', name: 'read_file', content: '{"ok":true}' },
+      { role: 'tool', toolCallId: 'gemini_call_2', name: 'read_file', content: '{"ok":true}' }
+    ],
+    fetcher: async (_url, init) => {
+      capturedGeminiBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'done' }] } }] })
+      };
+    }
+  });
+  assert.equal(gemResp.ok, true);
+  const fnResponses = capturedGeminiBody.contents[2].parts.map(p => p.functionResponse);
+  assert.equal(fnResponses[0].id, 'real_id_1');
+  assert.equal(Object.hasOwn(fnResponses[1], 'id'), false);
 });
 
 // ============================================================================

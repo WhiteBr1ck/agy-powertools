@@ -65,7 +65,7 @@ const TOOLS = [
         },
         timeoutMs: {
           type: 'integer',
-          description: 'Optional request timeout in milliseconds.'
+          description: 'Optional request timeout in milliseconds (default 300000ms).'
         }
       },
       required: ['prompt'],
@@ -74,7 +74,7 @@ const TOOLS = [
   },
   {
     name: 'external_worker_run',
-    description: 'Delegate a local-codebase task (reading, searching, editing, refactoring, testing, or code review) to an autonomous Direct-API or Native OpenAI Codex external subagent (子智能体 (Powertools)). Pass sessionId to continue an existing session with full history (auto-routes Direct-API vs Codex exec resume). Set async: true for heavy/long-running tasks (to avoid ~180s MCP host call timeouts) or to launch multiple workers truly in parallel, then check/wait with external_worker_status. Always pass explicit cwd for your target project so it does not default to the plugin install directory. Permission is strictly clamped to the user configured ceiling, and returns a disabled notice when external subagents are turned off in Settings.',
+    description: 'Delegate a local-codebase task (reading, searching, editing, refactoring, testing, or code review) to an autonomous Direct-API or Native OpenAI Codex external subagent (子智能体 (Powertools)). Pass sessionId to continue an existing session with full history (auto-routes Direct-API vs Codex exec resume). Set async: true for heavy/long-running tasks (to avoid ~180s MCP host call timeouts) or to launch multiple workers truly in parallel, then check/wait with external_worker_status. Pass explicit cwd when starting a new session; follow-ups inherit the saved workspace unless overridden. Permission is strictly clamped to the user configured ceiling, and returns a disabled notice when external subagents are turned off in Settings.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -96,7 +96,7 @@ const TOOLS = [
         },
         cwd: {
           type: 'string',
-          description: 'Workspace root directory path. Strongly recommended to pass explicitly so the worker targets your workspace instead of the plugin install directory.'
+          description: 'Workspace root directory path. Required for new writable workers if the default resolves to the plugin install directory. On follow-ups, omit to reuse the saved workspace.'
         },
         permission: {
           type: 'string',
@@ -109,11 +109,15 @@ const TOOLS = [
         },
         maxSteps: {
           type: 'integer',
-          description: 'Maximum multi-turn tool steps for Direct-API targets (default 12, max 32).'
+          default: 0,
+          minimum: 0,
+          description: 'Direct-API step limit. Defaults to 0 (unlimited); pass a positive integer to enforce a limit.'
         },
         timeoutMs: {
           type: 'integer',
-          description: 'Optional worker timeout in milliseconds (default 300000ms sync, 600000ms async). Note: MCP clients commonly enforce a ~180s per-call hard timeout on synchronous calls; use async: true for long tasks.'
+          default: 0,
+          minimum: 0,
+          description: 'Total worker budget in milliseconds. Defaults to 0 (no total deadline); pass a positive integer to enforce a deadline. Direct-API streams retain first-byte and idle timeouts, commands keep their own timeouts, and workers can be stopped. Use async: true for tasks that may exceed the MCP host call timeout.'
         },
         async: {
           type: 'boolean',
@@ -218,7 +222,8 @@ async function handleToolCall(params, signal) {
     let payload;
     if (name === 'external_list_workers') {
       payload = await service.listWorkers({
-        forceCodexCatalog: Boolean(args.forceCodexCatalog)
+        forceCodexCatalog: Boolean(args.forceCodexCatalog),
+        signal
       });
     } else if (name === 'external_ask') {
       payload = await service.ask({
@@ -303,6 +308,11 @@ async function dispatchMessage(msg) {
     return;
   }
 
+  if (closing) {
+    sendError(id, -32000, 'MCP server is closing', { code: 'SERVER_CLOSING' });
+    return;
+  }
+
   if (method === 'initialize') {
     const requestedVersion = typeof params.protocolVersion === 'string' && params.protocolVersion.trim()
       ? params.protocolVersion.trim()
@@ -328,10 +338,6 @@ async function dispatchMessage(msg) {
   }
 
   if (method === 'tools/call') {
-    if (closing) {
-      sendError(id, -32000, 'MCP server is closing', { code: 'SERVER_CLOSING' });
-      return;
-    }
     const controller = new AbortController();
     inFlightRequests.set(id, controller);
     try {
@@ -383,8 +389,9 @@ async function shutdown(reason) {
   let timer;
   try {
     await Promise.race([
-      settled,
-      new Promise(resolveTimeout => { timer = setTimeout(resolveTimeout, 2500); })
+      settled.then(() => new Promise(flushed => process.stdout.write('', flushed))),
+      // Allow the command tree escalation and bounded pipe cleanup to settle before exiting.
+      new Promise(resolveTimeout => { timer = setTimeout(resolveTimeout, 4000); })
     ]);
   } finally {
     clearTimeout(timer);
@@ -393,7 +400,6 @@ async function shutdown(reason) {
 }
 
 process.stdin.on('end', () => {
-  void shutdown('MCP client disconnected');
   const trailing = buffer.trim();
   if (trailing) {
     try {
@@ -403,8 +409,11 @@ process.stdin.on('end', () => {
       sendError(null, -32700, 'Parse error');
     }
   }
+  void shutdown('MCP client disconnected');
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => { void shutdown(`Received ${sig}`); });
+  process.on(sig, () => {
+    void shutdown(`Received ${sig}`);
+  });
 }

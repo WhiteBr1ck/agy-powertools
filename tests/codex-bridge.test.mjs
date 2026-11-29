@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import childProcess, { spawn, spawnSync } from 'node:child_process';
+import fs, { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join, win32 } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   buildCodexChildEnv,
   buildCodexResumeCommand,
@@ -16,7 +18,8 @@ import {
   listCodexModels,
   normalizeCodexModelEntry,
   readCodexConfigDefaults,
-  runCodexExec
+  runCodexExec,
+  spawnManagedProcess
 } from '../lib/codex-bridge.mjs';
 
 function makeTempDir(prefix = 'agy-codex-test-') {
@@ -40,21 +43,50 @@ function makeFakeSpawnForNodeScript(scriptPath, expectedBin) {
   };
 }
 
-test('detectCodexBinary probes PATH, MSIX, LOCALAPPDATA, macOS/Linux paths, enforces exit code 0, and respects 20s TTL cache', async () => {
+test('detectCodexBinary probes PATH, MSIX, LOCALAPPDATA and macOS/Linux paths and respects the cache TTL', async t => {
   clearCodexCaches();
   let clock = 100_000;
   let probeCalls = 0;
+  let systemBinariesAvailable = true;
+  const systemRoot = 'D:\\SystemFixture';
+  const where = win32.join(systemRoot, 'System32', 'where.exe');
+  const powershell = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const windowsEnv = { LOCALAPPDATA: 'C:\\FakeLocal', PATH: 'C:\\FakeBin', sYsTeMrOoT: systemRoot };
+  const workspaceRoot = 'C:\\workspace';
+  const { signal } = new AbortController();
+  // 模拟 Windows 文件系统，让其他平台也能测试系统探测及其跳过逻辑。
+  const serviceCwd = t.mock.method(process, 'cwd', () => 'C:\\service');
+  const realpath = t.mock.method(realpathSync, 'native', path => path);
+  const stat = t.mock.method(fs, 'statSync', path => ({
+    isFile: () => systemBinariesAvailable && (path === where || path === powershell)
+  }));
+  syncBuiltinESMExports();
+  t.after(() => {
+    serviceCwd.mock.restore();
+    realpath.mock.restore();
+    stat.mock.restore();
+    syncBuiltinESMExports();
+  });
 
-  // 1. Strictly requires exit code 0: all probes failing must NEVER report available: true
+  // 版本探测必须以退出码 0 结束才可用。
   const noneRes = await detectCodexBinary({
     platform: 'win32',
     home: 'C:\\FakeHome',
-    env: { LOCALAPPDATA: 'C:\\FakeLocal', PATH: 'C:\\FakeBin' },
+    env: windowsEnv,
+    workspaceRoot, signal,
     now: () => clock,
     existsFn: p => p.endsWith('codex.exe'),
-    execFn: async (cmd, args) => {
+    execFn: async (cmd, args, opts) => {
       probeCalls += 1;
-      if (cmd === 'where.exe') return { ok: true, exitCode: 0, stdout: 'C:\\FakeBin\\codex.exe\r\n', stderr: '' };
+      assert.equal(opts.workspaceRoot, workspaceRoot);
+      assert.equal(opts.signal, signal);
+      if (cmd === where) {
+        assert.deepEqual(args, ['$PATH:codex']);
+        assert.equal(opts.env.SystemRoot, systemRoot);
+        assert.equal(opts.env.WINDIR, systemRoot);
+        assert.ok(!Object.hasOwn(opts.env, 'sYsTeMrOoT'));
+        return { ok: true, exitCode: 0, stdout: 'C:\\FakeBin\\codex.exe\r\n', stderr: '' };
+      }
       if (args[0] === '--version') return { ok: false, exitCode: 1, stdout: 'broken binary', stderr: 'crash' };
       return { ok: false, exitCode: 1, stdout: '', stderr: '' };
     }
@@ -65,13 +97,14 @@ test('detectCodexBinary probes PATH, MSIX, LOCALAPPDATA, macOS/Linux paths, enfo
   assert.equal(noneRes.source, '');
   assert.equal(noneRes.fromPath, false);
   const callsAfterFirst = probeCalls;
+  assert.equal(callsAfterFirst, 4);
 
-  // Within 20s TTL -> cached result, zero additional probes
+  // 缓存未过期时不再启动探测。
   clock += CODEX_BINARY_CACHE_TTL_MS - 1000;
   const cachedRes = await detectCodexBinary({
     platform: 'win32',
     home: 'C:\\FakeHome',
-    env: { LOCALAPPDATA: 'C:\\FakeLocal', PATH: 'C:\\FakeBin' },
+    env: windowsEnv,
     now: () => clock,
     existsFn: () => true,
     execFn: async () => {
@@ -82,19 +115,22 @@ test('detectCodexBinary probes PATH, MSIX, LOCALAPPDATA, macOS/Linux paths, enfo
   assert.equal(cachedRes.available, false);
   assert.equal(probeCalls, callsAfterFirst);
 
-  // force: true bypasses TTL cache -> finds Windows Store MSIX binary as codex-desktop
+  // 强制刷新时重新探测，找出 Windows Store 安装的 Codex。
   const msixInstall = 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_1.0.0';
   const msixExe = join(msixInstall, 'app', 'resources', 'codex.exe');
   const msixRes = await detectCodexBinary({
     force: true,
     platform: 'win32',
     home: 'C:\\FakeHome',
-    env: { LOCALAPPDATA: 'C:\\FakeLocal', PATH: 'C:\\FakeBin' },
+    env: windowsEnv,
+    workspaceRoot, signal,
     now: () => clock,
     existsFn: p => p === msixExe || p === join('C:\\FakeHome', '.codex'),
-    execFn: async (cmd, args) => {
-      if (cmd === 'where.exe') return { ok: false, exitCode: 1, stdout: '', stderr: '' };
-      if (cmd === 'powershell.exe') return { ok: true, exitCode: 0, stdout: `${msixInstall}\r\n`, stderr: '' };
+    execFn: async (cmd, args, opts) => {
+      assert.equal(opts.workspaceRoot, workspaceRoot);
+      assert.equal(opts.signal, signal);
+      if (cmd === where) return { ok: false, exitCode: 1, stdout: '', stderr: '' };
+      if (cmd === powershell) return { ok: true, exitCode: 0, stdout: `${msixInstall}\r\n`, stderr: '' };
       if (cmd === msixExe && args[0] === '--version') {
         return { ok: true, exitCode: 0, stdout: 'codex-cli 0.171.0-alpha.13.2\n', stderr: '' };
       }
@@ -108,20 +144,20 @@ test('detectCodexBinary probes PATH, MSIX, LOCALAPPDATA, macOS/Linux paths, enfo
   assert.equal(msixRes.fromPath, false);
   assert.equal(msixRes.hasCodexHome, true);
 
-  // After TTL expires -> re-probes and picks up LOCALAPPDATA desktop install
+  // 缓存过期且没有可信系统二进制时，只探测用户目录中的 Codex。
   clock += CODEX_BINARY_CACHE_TTL_MS + 1;
+  systemBinariesAvailable = false;
   const localDesktopExe = join('C:\\FakeLocal', 'Programs', 'Codex', 'resources', 'codex.exe');
   const localRes = await detectCodexBinary({
     platform: 'win32',
     home: 'C:\\FakeHome',
-    env: { LOCALAPPDATA: 'C:\\FakeLocal', PATH: 'C:\\FakeBin' },
+    env: windowsEnv,
     now: () => clock,
     existsFn: p => p === localDesktopExe,
     execFn: async (cmd, args) => {
-      if (cmd === localDesktopExe && args[0] === '--version') {
-        return { ok: true, exitCode: 0, stdout: 'codex 1.2.3\n', stderr: '' };
-      }
-      return { ok: false, exitCode: 1, stdout: '', stderr: '' };
+      assert.equal(cmd, localDesktopExe);
+      assert.deepEqual(args, ['--version']);
+      return { ok: true, exitCode: 0, stdout: 'codex 1.2.3\n', stderr: '' };
     }
   });
   assert.equal(localRes.available, true);
@@ -772,5 +808,405 @@ test('runCodexExec streams JSONL events for new and resume runs, preserves exact
     );
   } finally {
     tmp.clean();
+  }
+});
+
+test('Codex steps use the matching item start time in live and final results, including zero', async () => {
+  const child = new EventEmitter();
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  const snapshots = [];
+  let clock = 0;
+  const result = runCodexExec({
+    binPath: 'codex', prompt: 'Test item timing', spawnFn: () => child,
+    now: () => clock, onStepUpdate: snapshot => snapshots.push(snapshot)
+  });
+  const send = (time, type, item) => {
+    clock = time;
+    child.stdout.write(`${JSON.stringify({ type, item })}\n`);
+  };
+  send(0, 'item.started', { id: 'command', type: 'command_execution' });
+  send(300, 'item.started', { id: 'answer', type: 'agent_message' });
+  send(700, 'item.completed', { id: 'command', type: 'command_execution', command: 'node --version' });
+  assert.equal(snapshots.at(-1).steps[0].startedAt, 0);
+  send(900, 'item.completed', { id: 'answer', type: 'agent_message', text: 'First response' });
+  send(1_000, 'item.started', { id: 'reasoning', type: 'reasoning' });
+  send(2_500, 'item.completed', { id: 'reasoning', type: 'reasoning', text: 'Next step' });
+  assert.equal(snapshots.at(-1).steps[1].startedAt, 1_000);
+  send(2_600, 'item.completed', { id: 'next-answer', type: 'agent_message', text: 'Second response' });
+  send(3_000, 'item.completed', { id: 'last-answer', type: 'agent_message', text: 'Final response' });
+  assert.equal(snapshots.at(-1).steps[2].startedAt, 3_000);
+  child.stdout.end();
+  child.stderr.end();
+  child.emit('close', 0);
+  assert.deepEqual((await result).steps.map(step => step.startedAt), [0, 1_000, 3_000]);
+});
+
+test('Windows Job host preserves the exact cwd, environment, arguments, byte streams and exit code', {
+  skip: process.platform !== 'win32', timeout: 8_000
+}, async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const cwd = join(tmp.dir, '带 空格的目录');
+  mkdirSync(cwd);
+  const args = ['', '带 空格的参数', 'literal "quotes"', 'trailing slash \\', 'slashes \\\\"then quotes"'];
+  const script = `
+    process.stdin.pipe(process.stdout);
+    process.stderr.write(JSON.stringify({
+      cwd: process.cwd(), env: process.env.PSModulePath, path: process.env.Path, args: process.argv.slice(1)
+    }));
+    process.exitCode = 37;
+  `;
+  const { child, terminate } = spawnManagedProcess(process.execPath, ['-e', script, '--', ...args], {
+    cwd, env: { PSModulePath: '原始值;仍然不变', Path: '' }, stdio: ['pipe', 'pipe', 'pipe']
+  });
+  t.after(terminate);
+  const closed = once(child, 'close');
+  const outputs = [[], []];
+  child.stdout.on('data', chunk => outputs[0].push(chunk));
+  child.stderr.on('data', chunk => outputs[1].push(chunk));
+  const input = Buffer.alloc(96 * 1024);
+  for (let i = 0; i < input.length; i++) input[i] = i & 0xff;
+  await new Promise((resolve, reject) => {
+    child.stdin.once('error', reject);
+    child.stdin.end(input, resolve);
+  });
+  assert.deepEqual(await closed, [37, null]);
+  assert.deepEqual(Buffer.concat(outputs[0]), input);
+  assert.deepEqual(JSON.parse(Buffer.concat(outputs[1]).toString('utf8')), {
+    cwd: realpathSync(cwd), env: '原始值;仍然不变', path: '', args
+  });
+});
+
+test('Windows Job host rejects remote and workspace PowerShell paths before spawning', {
+  skip: process.platform !== 'win32'
+}, t => {
+  const cwd = String.raw`C:\work`;
+  const unsafeRoot = String.raw`D:\system-alias`;
+  const fallback = String.raw`D:\Windows`;
+  const defaultRoot = String.raw`C:\Windows`;
+  const share = String.raw`\\server\share`;
+  const outside = String.raw`D:\node.exe`;
+  const hostDir = root => win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0');
+  const hostFile = root => win32.join(hostDir(root), 'powershell.exe');
+  const saved = [process.env.SystemRoot, process.env.WINDIR];
+  const cases = [
+    ...[share, '//server/share', String.raw`\\?\C:\Windows`, String.raw`\\.\C:\Windows`, 'C:Windows', undefined]
+      .map(root => [root, new Map()]),
+    [unsafeRoot, new Map([[unsafeRoot, String.raw`c:\WORK\fake-system`]])],
+    [unsafeRoot, new Map([[win32.join(unsafeRoot, 'System32'), String.raw`c:\WORK\fake-system32`]])],
+    [unsafeRoot, new Map([[win32.join(unsafeRoot, 'System32', 'WindowsPowerShell'), share]])],
+    [unsafeRoot, new Map([[hostDir(unsafeRoot), share]])],
+    [unsafeRoot, new Map([[hostDir(unsafeRoot), String.raw`c:\WORK\..bin`]])],
+    [unsafeRoot, new Map([[hostFile(unsafeRoot), String.raw`\\?\D:\fake\powershell.exe`]])],
+    [unsafeRoot, new Map([[hostFile(unsafeRoot), String.raw`c:\WORK\fake-system\powershell.exe`]])]
+  ];
+
+  let aliases;
+  // 用假文件系统和宿主记录启动参数，绝不访问测试中的网络共享。
+  const realpath = t.mock.method(realpathSync, 'native', path => aliases.get(path) ?? path);
+  const stat = t.mock.method(fs, 'statSync', () => ({ isFile: () => true }));
+  const spawnHost = t.mock.method(childProcess, 'spawn', () => {
+    const child = new EventEmitter();
+    child.stdio = [null, null, null, new PassThrough()];
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    process.env.WINDIR = fallback;
+    const run = root => {
+      const { child } = spawnManagedProcess(outside, [], { cwd, env: {}, stdio: 'ignore' });
+      child.emit('exit', 0);
+      child.emit('close', 0);
+      const [file, args, opts] = spawnHost.mock.calls.at(-1).arguments;
+      assert.equal(file, hostFile(root));
+      assert.equal(args[3], '-EncodedCommand');
+      assert.equal(opts.cwd, hostDir(root));
+      assert.deepEqual(opts.env, { SystemRoot: root, WINDIR: root });
+    };
+    for (const [root, paths] of cases) {
+      aliases = paths;
+      if (root === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = root;
+      run(fallback);
+    }
+    process.env.SystemRoot = share;
+    process.env.WINDIR = '//server/share';
+    aliases = new Map();
+    run(defaultRoot);
+
+    aliases.set(hostFile(defaultRoot), win32.join(cwd, 'powershell.exe'));
+    assert.throws(() => spawnManagedProcess(outside, [], { cwd, env: {} }), { code: 'WINDOWS_JOB_HOST_UNAVAILABLE' });
+    assert.equal(spawnHost.mock.callCount(), cases.length + 1);
+    assert.ok(realpath.mock.calls.every(({ arguments: [path] }) => /^[A-Za-z]:\\/.test(path)));
+  } finally {
+    for (const [index, key] of ['SystemRoot', 'WINDIR'].entries()) {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    }
+    realpath.mock.restore();
+    stat.mock.restore();
+    spawnHost.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('Windows Job launcher searches PATH before cwd and honors NoDefaultCurrentDirectoryInExePath', {
+  skip: process.platform !== 'win32', timeout: 8_000
+}, async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const cwd = join(tmp.dir, 'workspace');
+  const binDir = join(tmp.dir, 'trusted bin');
+  mkdirSync(cwd);
+  mkdirSync(binDir);
+  writeFileSync(join(cwd, 'agy-probe.exe'), 'unexpected workspace executable');
+  copyFileSync(process.execPath, join(binDir, 'agy-probe.exe'));
+  copyFileSync(process.execPath, join(cwd, 'local-only.exe'));
+
+  const run = async (command, env) => {
+    const { child, terminate } = spawnManagedProcess(command, ['--version'], { cwd, env });
+    try {
+      let stdout = '';
+      child.stdin.end();
+      child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+      const [code] = await once(child, 'close');
+      assert.equal(code, 0);
+      assert.equal(stdout.trim(), process.version);
+    } finally {
+      await terminate();
+    }
+  };
+
+  await run('agy-probe', { PaTh: '.;;"' + binDir + '"' });
+  await run('local-only', { PATH: binDir });
+  const noCwdEnv = { PATH: '.;;"' + cwd + '";' + binDir, nOdEfAuLtCuRrEnTdIrEcToRyInExEpAtH: '' };
+  assert.throws(() => spawnManagedProcess('local-only', ['--version'], { cwd, env: noCwdEnv }), { code: 'ENOENT' });
+  await run('agy-probe', noCwdEnv);
+  await run('.\\local-only.exe', noCwdEnv);
+});
+
+function isProbeProcessRunning(pid) {
+  try { process.kill(pid, 0); } catch (err) {
+    if (err.code === 'ESRCH') return false;
+    throw err;
+  }
+  if (process.platform === 'win32') return true;
+  // 容器可能暂时不回收僵尸进程，但它已经关闭了管道，也不能继续执行。
+  const status = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: 1_000 });
+  if (status.error) throw status.error;
+  return status.status === 0 && !status.stdout.trim().startsWith('Z');
+}
+
+function writeColdDiscoveryFixture(dir) {
+  if (process.platform === 'win32') {
+    // 用真正的可执行文件接收 --version，测试不能注入启动函数绕过 Job。
+    const source = join(dir, 'codex.cs');
+    writeFileSync(source, `
+      using System;
+      using System.Diagnostics;
+      using System.IO;
+      public static class MockCodex {
+          public static void Main(string[] args) {
+              if (args[0] == Environment.GetEnvironmentVariable("AGY_TEST_PROBE")) {
+                  File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("AGY_TEST_PIDS"), "launcher.pid"), Process.GetCurrentProcess().Id.ToString());
+                  string script = Path.Combine(Environment.GetEnvironmentVariable("AGY_TEST_DIR"), "middle.cjs");
+                  var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("AGY_TEST_NODE"), "\\\"" + script + "\\\"");
+                  start.UseShellExecute = false;
+                  Process.Start(start);
+              } else if (args[0] == "--version") {
+                  Console.WriteLine("codex 1.2.3");
+              } else if (args[0] == "debug") {
+                  Console.WriteLine("{\\\"models\\\":[{\\\"model\\\":\\\"fallback-model\\\"}]}");
+              }
+          }
+      }
+    `);
+    const compiled = spawnSync(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
+      '-NoProfile', '-NonInteractive', '-Command',
+      '$ErrorActionPreference = "Stop"; Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath $env:AGY_TEST_SOURCE) -OutputAssembly $env:AGY_TEST_EXE -OutputType ConsoleApplication'
+    ], { encoding: 'utf8', windowsHide: true, timeout: 5_000,
+      env: { ...process.env, AGY_TEST_SOURCE: source, AGY_TEST_EXE: join(dir, 'codex.exe') } });
+    assert.equal(compiled.error, undefined);
+    assert.equal(compiled.status, 0, compiled.stderr);
+  } else {
+    writeFileSync(join(dir, 'codex'), '#!/bin/sh\nexec "$AGY_TEST_NODE" "$AGY_TEST_DIR/launcher.cjs" "$@"\n', { mode: 0o755 });
+    writeFileSync(join(dir, 'launcher.cjs'), `
+      if (process.argv[2] === process.env.AGY_TEST_PROBE) {
+        require('node:fs').writeFileSync(require('node:path').join(process.env.AGY_TEST_PIDS, 'launcher.pid'), String(process.pid));
+        require('node:child_process').spawn(process.execPath, [require('node:path').join(__dirname, 'middle.cjs')], {
+          stdio: ['ignore', 'inherit', 'inherit']
+        }).unref();
+        process.exit(0);
+      }
+      if (process.argv[2] === '--version') console.log('codex 1.2.3');
+      if (process.argv[2] === 'debug') console.log(JSON.stringify({ models: [{ model: 'fallback-model' }] }));
+    `);
+  }
+
+  writeFileSync(join(dir, 'middle.cjs'), `
+    const { join } = require('node:path');
+    require('node:fs').writeFileSync(join(process.env.AGY_TEST_PIDS, 'middle.pid'), String(process.pid));
+    require('node:child_process').spawn(process.execPath, [join(__dirname, 'leaf.cjs')], {
+      stdio: ['ignore', 'inherit', 'inherit'], detached: process.platform === 'win32', windowsHide: true
+    }).unref();
+    process.exit(0);
+  `);
+  writeFileSync(join(dir, 'leaf.cjs'), `
+    process.on('SIGTERM', () => {});
+    require('node:fs').writeFileSync(require('node:path').join(process.env.AGY_TEST_PIDS, 'leaf.pid'), String(process.pid));
+    setTimeout(() => {}, 20_000);
+  `);
+}
+
+test('cold listCodexModels cleans up a pipe-holding leaf during version and app-server probes', { timeout: 25_000 }, async t => {
+  const tmp = makeTempDir('agy-codex-cold-');
+  t.after(tmp.clean);
+  writeColdDiscoveryFixture(tmp.dir);
+  for (const [probe, timeoutMs] of [['--version', 2_000], ['app-server', 5_000]]) {
+    for (const action of ['timeout', 'abort']) {
+      await t.test(probe + ' ' + action, { timeout: 10_000 }, async sub => {
+        const dir = join(tmp.dir, probe + '-' + action);
+        mkdirSync(dir);
+        const ctrl = new AbortController();
+        const readPid = name => Number(existsSync(join(dir, name)) && readFileSync(join(dir, name), 'utf8'));
+        sub.after(() => {
+          ctrl.abort();
+          for (const name of ['leaf.pid', 'middle.pid', 'launcher.pid']) {
+            const pid = readPid(name);
+            if (pid && isProbeProcessRunning(pid)) process.kill(pid, 'SIGKILL');
+          }
+        });
+        const startedAt = Date.now();
+        const pending = listCodexModels({
+          force: true, home: dir, signal: ctrl.signal, existsFn: () => false,
+          env: {
+            PATH: [tmp.dir, ...(process.platform === 'win32' ? [] : ['/usr/bin', '/bin'])].join(delimiter),
+            AGY_TEST_NODE: process.execPath, AGY_TEST_DIR: tmp.dir, AGY_TEST_PIDS: dir, AGY_TEST_PROBE: probe
+          }
+        });
+        void pending.catch(() => {});
+        const ancestors = ['launcher.pid', 'middle.pid'];
+        let leafPid = 0;
+        while (Date.now() < startedAt + timeoutMs + 1_000) {
+          if (ancestors.every(name => {
+            const pid = readPid(name);
+            return pid && !isProbeProcessRunning(pid);
+          }) && (leafPid = readPid('leaf.pid'))) break;
+          await sleep(15);
+        }
+        assert.ok(leafPid, '启动器和中间层必须先退出');
+        assert.ok(isProbeProcessRunning(leafPid), '叶进程仍持有 stdout');
+        if (action === 'abort') {
+          const interruptedAt = Date.now();
+          ctrl.abort('停止冷启动探测');
+          await assert.rejects(pending, { code: 'ABORT_ERR' });
+          assert.ok(Date.now() - interruptedAt < 2_000, '取消后应在有界时间内结算');
+        } else {
+          const result = await pending;
+          assert.ok(Date.now() - startedAt >= timeoutMs, '必须等到探测自身超时');
+          assert.ok(Date.now() - startedAt < timeoutMs + 3_500, '超时后应在有界时间内结算');
+          if (probe === '--version') assert.equal(result.available, false);
+          else assert.equal(result.models[0]?.model, 'fallback-model');
+        }
+        assert.equal(isProbeProcessRunning(leafPid), false, '结算时叶进程必须已经退出');
+      });
+    }
+  }
+});
+
+test('runCodexExec abort and timeout kill the pipe-holding leaf after both ancestors have exited', async t => {
+  for (const expectedCode of ['ABORT_ERR', 'TIMEOUT']) {
+    await t.test(expectedCode, { timeout: 12_000 }, async sub => {
+      const tmp = makeTempDir();
+      // Node 直接执行 cwd 中的 exec 文件，测试不替换实际的启动函数。
+      writeFileSync(join(tmp.dir, 'exec'), `
+        const fs = require("node:fs");
+        const { spawn } = require("node:child_process");
+        process.stdin.resume();
+        process.stdin.on("end", () => {
+          fs.writeFileSync("launcher.pid", String(process.pid));
+          spawn(process.execPath, ["middle.cjs"], {
+            stdio: ["ignore", "inherit", "inherit"], detached: process.platform === "win32", windowsHide: true
+          }).unref();
+          process.exit(0);
+        });
+      `);
+      writeFileSync(join(tmp.dir, 'middle.cjs'), `
+        require("node:fs").writeFileSync("middle.pid", String(process.pid));
+        require("node:child_process").spawn(process.execPath, ["leaf.cjs"], {
+          stdio: ["ignore", "inherit", "inherit"], detached: process.platform === "win32", windowsHide: true
+        }).unref();
+        process.exit(0);
+      `);
+      writeFileSync(join(tmp.dir, 'leaf.cjs'), `
+        process.on("SIGTERM", () => {});
+        require("node:fs").writeFileSync("leaf.pid", String(process.pid));
+        setTimeout(() => {}, 20_000);
+      `);
+      const readPid = file => {
+        const path = join(tmp.dir, file);
+        return existsSync(path) ? Number(readFileSync(path, 'utf8')) : 0;
+      };
+      sub.after(() => {
+        const pid = readPid('leaf.pid');
+        if (pid && isProbeProcessRunning(pid)) process.kill(pid, 'SIGKILL');
+        tmp.clean();
+      });
+      const ctrl = new AbortController();
+      const startedAt = Date.now();
+      const timeoutMs = process.platform === 'win32' ? 3_000 : 1_800;
+      const pending = runCodexExec({
+        binPath: process.execPath, prompt: 'Exercise process cleanup', cwd: tmp.dir,
+        timeoutMs: expectedCode === 'TIMEOUT' ? timeoutMs : 0, signal: ctrl.signal
+      });
+      const rejected = assert.rejects(pending, { code: expectedCode });
+      void rejected.catch(() => {});
+      try {
+        let leafPid;
+        while (Date.now() < startedAt + timeoutMs - 100) {
+          const launcherPid = readPid('launcher.pid');
+          const middlePid = readPid('middle.pid');
+          if (launcherPid && middlePid && !isProbeProcessRunning(launcherPid) && !isProbeProcessRunning(middlePid)) {
+            leafPid = readPid('leaf.pid');
+            if (leafPid) break;
+          }
+          await sleep(20);
+        }
+        assert.ok(leafPid, 'Both ancestors must exit before interruption');
+        assert.ok(isProbeProcessRunning(leafPid), 'The leaf must still hold the inherited pipes');
+        const interruptedAt = expectedCode === 'TIMEOUT' ? startedAt + timeoutMs : Date.now();
+        if (expectedCode === 'ABORT_ERR') ctrl.abort();
+        await rejected;
+        assert.ok(Date.now() - interruptedAt < 2_000, 'Codex cleanup must finish promptly');
+        assert.equal(isProbeProcessRunning(leafPid), false, 'The leaf itself must be terminated');
+      } finally {
+        if (expectedCode === 'ABORT_ERR' && !ctrl.signal.aborted) ctrl.abort();
+        await pending.catch(() => {});
+      }
+    });
+  }
+});
+
+test('runCodexExec settles on abort or timeout even when close never arrives', async t => {
+  for (const code of ['ABORT_ERR', 'TIMEOUT']) {
+    await t.test(code, { timeout: 3_000 }, async () => {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => true;
+      child.unref = () => {};
+      const ctrl = new AbortController();
+      const started = Date.now();
+      const run = runCodexExec({
+        binPath: 'codex', prompt: 'Pipe watchdog', spawnFn: () => child, signal: ctrl.signal, timeoutMs: 25
+      });
+      if (code === 'ABORT_ERR') ctrl.abort('Pipe never closes');
+      await assert.rejects(run, { code });
+      assert.ok(Date.now() - started < 2_000);
+      assert.ok(child.stdin.destroyed && child.stdout.destroyed && child.stderr.destroyed);
+    });
   }
 });
