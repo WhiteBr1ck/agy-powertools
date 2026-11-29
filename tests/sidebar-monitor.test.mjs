@@ -852,3 +852,96 @@ test('sidebar monitor keeps unread chats in RunningGroup when sidebarRunningGrou
   monitor.dispose();
 });
 
+test('sidebar monitor supports drag-resizing, keyboard resizing, double-click reset, and localStorage persistence for RunningGroup height', () => {
+  const { document } = createMiniDom();
+  const storage = new Map();
+  const winListeners = new Map();
+  const win = {
+    innerHeight: 1000,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+    emit(type, evt) {
+      for (const fn of [...(winListeners.get(type) || [])]) fn(evt);
+    }
+  };
+  let stateSlot = false;
+  const context = vm.createContext({
+    document,
+    window: win,
+    localStorage: {
+      getItem: k => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: k => storage.delete(k)
+    },
+    setTimeout,
+    clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useSyncExternalStore: (_, getSnap) => getSnap(),
+      useState: init => [stateSlot, next => { stateSlot = typeof next === 'function' ? next(stateSlot) : next; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const runningList = [
+    { id: 'c-1', title: 'Chat 1', projectId: 'p1', projectName: 'Alpha', status: 'running', activeSubagents: 0, stepCount: 3 }
+  ];
+  const createMon = () => context.__agySidebarMonitor({
+    document,
+    window: win,
+    adapter: { runningConversations: () => runningList, unreadConversations: () => [], conversationDirectory: () => ({ byId: {} }) },
+    options: () => ({ enabled: true, language: 'zh-CN', sidebarRunningGroup: true, sidebarRunningBeam: false }),
+    currentId: () => ''
+  });
+
+  const mon1 = createMon();
+  mon1.sync(true);
+  let nodes = collectNodes(mon1.RunningGroup());
+  let listNode = nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-list');
+  let handleNode = nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-resize');
+  assert.equal(listNode.props.style.maxHeight, '212px');
+  assert.ok(handleNode);
+
+  // Drag down by 140px from 212px -> 352px and persist on pointerup
+  handleNode.props.onPointerDown({
+    button: 0,
+    clientY: 200,
+    preventDefault() {},
+    stopPropagation() {},
+    currentTarget: { parentElement: { querySelector: () => ({ getBoundingClientRect: () => ({ height: 212 }) }) } }
+  });
+  win.emit('pointermove', { clientY: 340 });
+  nodes = collectNodes(mon1.RunningGroup());
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-list').props.style.maxHeight, '352px');
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-resize').props['data-resizing'], 'true');
+  win.emit('pointerup', {});
+  assert.equal(storage.get('agy-powertools:sidebar-running-group-height'), '352');
+  assert.equal(winListeners.get('pointermove')?.size || 0, 0);
+
+  // New monitor instance restores persisted height
+  mon1.dispose();
+  const mon2 = createMon();
+  mon2.sync(true);
+  nodes = collectNodes(mon2.RunningGroup());
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-list').props.style.maxHeight, '352px');
+
+  // Keyboard ArrowUp shrinks by 24px and clamps at minimum 88px; double-click resets to 212px
+  handleNode = nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-resize');
+  handleNode.props.onKeyDown({ key: 'ArrowUp', preventDefault() {} });
+  nodes = collectNodes(mon2.RunningGroup());
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-list').props.style.maxHeight, '328px');
+  assert.equal(storage.get('agy-powertools:sidebar-running-group-height'), '328');
+
+  handleNode = nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-resize');
+  handleNode.props.onDoubleClick({ preventDefault() {} });
+  nodes = collectNodes(mon2.RunningGroup());
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-running-list').props.style.maxHeight, '212px');
+  assert.equal(storage.has('agy-powertools:sidebar-running-group-height'), false);
+  mon2.dispose();
+});
+
