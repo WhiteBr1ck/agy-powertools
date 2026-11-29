@@ -11,7 +11,7 @@ for (const name of ['plugin.json', 'package.json', 'hooks.json', 'mcp_config.jso
   catch (error) { failures.push(`${name}: ${error.message}`) }
 }
 
-for (const portableFile of ['plugin.json', 'hooks.json', 'mcp_config.json', 'README.md']) {
+for (const portableFile of ['plugin.json', 'hooks.json', 'mcp_config.json', 'sidecars/supplier_models/sidecar.json', 'README.md']) {
   const txt = readFileSync(join(root, portableFile), 'utf8')
   if (/C:\\Users\\|\/Users\//i.test(txt)) {
     failures.push(`${portableFile}: contains hardcoded user home path`)

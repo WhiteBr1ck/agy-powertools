@@ -545,85 +545,7 @@ export async function completeTurn({
 }) {
   const provider = typeof ref === 'object' && ref?.protocol ? ref : resolveModelRef(ref, providers)
   const { url, headers } = nonStreamingEndpointFor(provider)
-  const effort = cleanReasoning(reasoning)
-  const budget = reasoningBudget(effort)
-  const toolDefs = Array.isArray(tools) ? tools : []
-
-  let body
-  if (provider.protocol === 'openai') {
-    const list = Array.isArray(messages) ? messages : []
-    const hasSys = list[0]?.role === 'system'
-    body = {
-      model: provider.model,
-      messages: [...(system && !hasSys ? [{ role: 'system', content: system }] : []), ...list],
-      stream: false,
-      ...(provider.maxTokens ? { max_tokens: provider.maxTokens } : {}),
-      ...(effort ? { reasoning_effort: effort } : {}),
-      ...(toolDefs.length ? {
-        tools: toolDefs.map(t => ({
-          type: 'function',
-          function: { name: t.name, description: t.description, parameters: t.parameters },
-        })),
-        tool_choice: 'auto',
-      } : {}),
-    }
-  } else if (provider.protocol === 'openai-responses') {
-    body = {
-      model: provider.model,
-      instructions: system || undefined,
-      input: Array.isArray(messages) ? messages : [],
-      stream: false,
-      max_output_tokens: provider.maxTokens || 8192,
-      ...(effort ? { reasoning: { effort, summary: 'auto' } } : {}),
-      ...(toolDefs.length ? {
-        tools: toolDefs.map(t => ({
-          type: 'function',
-          name: t.name,
-          description: t.description,
-          parameters: t.parameters,
-        })),
-      } : {}),
-    }
-  } else if (provider.protocol === 'anthropic') {
-    const baseMax = provider.maxTokens || 8192
-    body = {
-      model: provider.model,
-      system: system || undefined,
-      messages: Array.isArray(messages) ? messages : [],
-      stream: false,
-      max_tokens: budget ? Math.max(baseMax, budget + 4096) : baseMax,
-      ...(budget ? { temperature: 1, thinking: { type: 'enabled', budget_tokens: budget } } : {}),
-      ...(toolDefs.length ? {
-        tools: toolDefs.map(t => ({
-          name: t.name,
-          description: t.description,
-          input_schema: t.parameters,
-        })),
-      } : {}),
-    }
-  } else {
-    const contents = (Array.isArray(messages) ? messages : []).map(m => {
-      if (Array.isArray(m?.parts)) return { role: m.role === 'assistant' ? 'model' : (m.role || 'user'), parts: m.parts }
-      return { role: m?.role === 'assistant' || m?.role === 'model' ? 'model' : 'user', parts: [{ text: String(m?.content || '') }] }
-    })
-    body = {
-      contents,
-      ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
-      generationConfig: {
-        maxOutputTokens: provider.maxTokens || 8192,
-        ...(budget ? { thinkingConfig: { thinkingBudget: budget, includeThoughts: true } } : {}),
-      },
-      ...(toolDefs.length ? {
-        tools: [{
-          functionDeclarations: toolDefs.map(t => ({
-            name: t.name,
-            description: t.description,
-            parameters: t.parameters,
-          })),
-        }],
-      } : {}),
-    }
-  }
+  const body = turnBodyFor(provider, messages, system, reasoning, tools, false)
 
   const res = await fetch(url, {
     method: 'POST',
@@ -636,12 +558,97 @@ export async function completeTurn({
     throw new Error(redactText(`HTTP ${res.status}: ${errText.slice(0, 500)}`, providers))
   }
   const data = await res.json()
+  return parseTurnJson(provider, data, providers)
+}
+
+function turnBodyFor(provider, messages, system = '', reasoning = '', tools = [], stream = false) {
+  const effort = cleanReasoning(reasoning)
+  const budget = reasoningBudget(effort)
+  const toolDefs = Array.isArray(tools) ? tools : []
+
+  if (provider.protocol === 'openai') {
+    const list = Array.isArray(messages) ? messages : []
+    const hasSys = list[0]?.role === 'system'
+    return {
+      model: provider.model,
+      messages: [...(system && !hasSys ? [{ role: 'system', content: system }] : []), ...list],
+      stream,
+      ...(provider.maxTokens ? { max_tokens: provider.maxTokens } : {}),
+      ...(effort ? { reasoning_effort: effort } : {}),
+      ...(toolDefs.length ? {
+        tools: toolDefs.map(t => ({
+          type: 'function',
+          function: { name: t.name, description: t.description, parameters: t.parameters },
+        })),
+        tool_choice: 'auto',
+      } : {}),
+    }
+  }
+  if (provider.protocol === 'openai-responses') {
+    return {
+      model: provider.model,
+      instructions: system || undefined,
+      input: Array.isArray(messages) ? messages : [],
+      stream,
+      max_output_tokens: provider.maxTokens || 8192,
+      ...(effort ? { reasoning: { effort, summary: 'auto' } } : {}),
+      ...(toolDefs.length ? {
+        tools: toolDefs.map(t => ({
+          type: 'function',
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        })),
+      } : {}),
+    }
+  }
+  if (provider.protocol === 'anthropic') {
+    const baseMax = provider.maxTokens || 8192
+    return {
+      model: provider.model,
+      system: system || undefined,
+      messages: Array.isArray(messages) ? messages : [],
+      stream,
+      max_tokens: budget ? Math.max(baseMax, budget + 4096) : baseMax,
+      ...(budget ? { temperature: 1, thinking: { type: 'enabled', budget_tokens: budget } } : {}),
+      ...(toolDefs.length ? {
+        tools: toolDefs.map(t => ({
+          name: t.name,
+          description: t.description,
+          input_schema: t.parameters,
+        })),
+      } : {}),
+    }
+  }
+  const contents = (Array.isArray(messages) ? messages : []).map(m => {
+    if (Array.isArray(m?.parts)) return { role: m.role === 'assistant' ? 'model' : (m.role || 'user'), parts: m.parts }
+    return { role: m?.role === 'assistant' || m?.role === 'model' ? 'model' : 'user', parts: [{ text: String(m?.content || '') }] }
+  })
+  return {
+    contents,
+    ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+    generationConfig: {
+      maxOutputTokens: provider.maxTokens || 8192,
+      ...(budget ? { thinkingConfig: { thinkingBudget: budget, includeThoughts: true } } : {}),
+    },
+    ...(toolDefs.length ? {
+      tools: [{
+        functionDeclarations: toolDefs.map(t => ({
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        })),
+      }],
+    } : {}),
+  }
+}
+
+function parseTurnJson(provider, data, providers) {
   const items = Array.isArray(data) ? data : [data]
   for (const item of items) {
     const errMsg = extractError(provider, item)
     if (errMsg) throw new Error(redactText(errMsg, providers))
   }
-
   if (provider.protocol === 'openai') {
     const msg = data?.choices?.[0]?.message || {}
     const rawText = textFrom(msg.content)
@@ -662,7 +669,6 @@ export async function completeTurn({
       .filter(tc => tc.name)
     return { protocol: 'openai', text, reasoning: rText, toolCalls, rawAssistant: msg }
   }
-
   if (provider.protocol === 'openai-responses') {
     const output = Array.isArray(data?.output) ? data.output : []
     const rText = extractReasoning(provider, data)
@@ -676,7 +682,6 @@ export async function completeTurn({
       }))
     return { protocol: 'openai-responses', text, reasoning: rText, toolCalls, rawOutput: output }
   }
-
   if (provider.protocol === 'anthropic') {
     const content = Array.isArray(data?.content) ? data.content : []
     const rText = extractReasoning(provider, data)
@@ -690,9 +695,8 @@ export async function completeTurn({
       }))
     return { protocol: 'anthropic', text, reasoning: rText, toolCalls, rawContent: content }
   }
-
-  const parts = Array.isArray(data?.candidates?.[0]?.content?.parts) ? data.candidates[0].content.parts : []
-  const rText = extractReasoning(provider, data)
+  const parts = items.flatMap(item => Array.isArray(item?.candidates?.[0]?.content?.parts) ? item.candidates[0].content.parts : [])
+  const rText = extractReasoning(provider, items)
   const text = parts.filter(p => p && p.thought !== true && !p.functionCall).map(p => p.text || '').join('')
   const toolCalls = parts
     .filter(p => p?.functionCall?.name)
@@ -702,6 +706,259 @@ export async function completeTurn({
       arguments: safeParseArgs(p.functionCall.args),
     }))
   return { protocol: 'gemini', text, reasoning: rText, toolCalls, rawParts: parts }
+}
+
+export async function streamTurnWithTools({
+  ref,
+  messages,
+  system = '',
+  reasoning = '',
+  tools = [],
+  onDelta,
+  onReasoning,
+  signal,
+  idleTimeoutMs = 90_000,
+  providers = loadCatalog(),
+}) {
+  const provider = typeof ref === 'object' && ref?.protocol ? ref : resolveModelRef(ref, providers)
+  const { url, headers } = endpointFor(provider)
+  const body = turnBodyFor(provider, messages, system, reasoning, tools, true)
+
+  const idleAc = new AbortController()
+  const combinedSignal = signal ? AbortSignal.any([signal, idleAc.signal]) : idleAc.signal
+  let idleTimer = null
+  const bumpIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer)
+    if (idleTimeoutMs > 0) {
+      idleTimer = setTimeout(() => idleAc.abort(new Error(`供应商流式响应空闲超时（${Math.round(idleTimeoutMs / 1000)} 秒无新数据）`)), idleTimeoutMs)
+    }
+  }
+  bumpIdle()
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: combinedSignal,
+    })
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '')
+      throw new Error(redactText(`HTTP ${res.status}: ${errText.slice(0, 500)}`, providers))
+    }
+    const contentType = (res.headers.get('content-type') || '').toLowerCase()
+    if (!contentType.includes('text/event-stream')) {
+      const data = await res.json()
+      const parsed = parseTurnJson(provider, data, providers)
+      if (parsed.reasoning) onReasoning?.(parsed.reasoning, parsed.reasoning)
+      if (parsed.text) onDelta?.(parsed.text, parsed.text)
+      return parsed
+    }
+
+    let full = ''
+    let reasoningFull = ''
+    const emit = text => { if (text) { full += text; onDelta?.(text, full) } }
+    const emitReasoning = text => { if (text) { reasoningFull += text; onReasoning?.(text, reasoningFull) } }
+    const splitter = provider.protocol === 'openai' ? createThinkSplitter(emitReasoning, emit) : null
+
+    const oaiToolMap = new Map()
+    const respItemsById = new Map()
+    let respFinalOutput = null
+    const anthBlocks = new Map()
+    const gemParts = []
+
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let dataLines = []
+    let firstChunk = true
+
+    const flush = () => {
+      if (!dataLines.length) return
+      const raw = dataLines.join('\n').trim()
+      dataLines = []
+      if (!raw || raw === '[DONE]') return
+      let payload
+      try { payload = JSON.parse(raw) } catch { return }
+      const errMsg = extractError(provider, payload)
+      if (errMsg) throw new Error(redactText(errMsg, providers))
+
+      if (provider.protocol === 'openai') {
+        const rText = extractReasoning(provider, payload)
+        if (rText) emitReasoning(rText)
+        const dText = extractDelta(provider, payload, { streaming: true })
+        if (dText) {
+          if (splitter && (splitter.isActive() || !reasoningFull)) splitter.push(dText)
+          else emit(dText)
+        }
+        const deltaCalls = payload?.choices?.[0]?.delta?.tool_calls
+        const msgCalls = payload?.choices?.[0]?.message?.tool_calls
+        for (const tc of [...(Array.isArray(deltaCalls) ? deltaCalls : []), ...(Array.isArray(msgCalls) ? msgCalls : [])]) {
+          const idx = tc?.index ?? oaiToolMap.size
+          const cur = oaiToolMap.get(idx) || { id: '', name: '', args: '' }
+          if (tc?.id) cur.id = tc.id
+          if (tc?.function?.name) cur.name += tc.function.name
+          if (typeof tc?.function?.arguments === 'string') cur.args += tc.function.arguments
+          else if (tc?.function?.arguments && typeof tc.function.arguments === 'object') cur.args = JSON.stringify(tc.function.arguments)
+          oaiToolMap.set(idx, cur)
+        }
+        return
+      }
+
+      if (provider.protocol === 'openai-responses') {
+        const rText = extractReasoning(provider, payload)
+        if (rText) emitReasoning(rText)
+        const dText = extractDelta(provider, payload, { streaming: true })
+        if (dText) emit(dText)
+        if (payload?.type === 'response.output_item.added' && payload?.item?.id) {
+          respItemsById.set(payload.item.id, { ...payload.item, arguments: payload.item.arguments || '' })
+        } else if (payload?.type === 'response.function_call_arguments.delta' && payload?.item_id) {
+          const cur = respItemsById.get(payload.item_id) || { type: 'function_call', id: payload.item_id, call_id: payload.item_id, name: '', arguments: '' }
+          cur.arguments = `${cur.arguments || ''}${payload.delta || ''}`
+          respItemsById.set(payload.item_id, cur)
+        } else if (payload?.type === 'response.output_item.done' && payload?.item?.id) {
+          respItemsById.set(payload.item.id, payload.item)
+        } else if (payload?.type === 'response.completed' && Array.isArray(payload?.response?.output)) {
+          respFinalOutput = payload.response.output
+        }
+        return
+      }
+
+      if (provider.protocol === 'anthropic') {
+        if (payload?.type === 'content_block_start' && payload?.content_block) {
+          const idx = payload.index ?? anthBlocks.size
+          anthBlocks.set(idx, { ...payload.content_block, _json: '' })
+        } else if (payload?.type === 'content_block_delta') {
+          const idx = payload.index ?? 0
+          const block = anthBlocks.get(idx)
+          if (payload?.delta?.type === 'thinking_delta') {
+            const t = textFrom(payload.delta.thinking)
+            emitReasoning(t)
+            if (block) block.thinking = `${block.thinking || ''}${t}`
+          } else if (payload?.delta?.type === 'text_delta') {
+            const t = payload.delta.text || ''
+            emit(t)
+            if (block) block.text = `${block.text || ''}${t}`
+          } else if (payload?.delta?.type === 'input_json_delta' && block) {
+            block._json = `${block._json || ''}${payload.delta.partial_json || ''}`
+          }
+        } else if (payload?.type === 'content_block_stop') {
+          const block = anthBlocks.get(payload.index)
+          if (block && block.type === 'tool_use' && block._json) {
+            block.input = safeParseArgs(block._json)
+          }
+        }
+        return
+      }
+
+      const parts = payload?.candidates?.[0]?.content?.parts
+      if (Array.isArray(parts)) {
+        for (const p of parts) {
+          if (!p) continue
+          gemParts.push(p)
+          if (p.thought === true) emitReasoning(p.text || '')
+          else if (p.text) emit(p.text)
+        }
+      }
+    }
+
+    const processLine = line => {
+      if (line === '') { flush(); return }
+      if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''))
+    }
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      bumpIdle()
+      let chunkText = decoder.decode(value, { stream: true })
+      if (firstChunk) {
+        firstChunk = false
+        if (chunkText.charCodeAt(0) === 0xfeff) chunkText = chunkText.slice(1)
+      }
+      buffer += chunkText
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ''
+      for (const line of lines) processLine(line)
+    }
+    buffer += decoder.decode()
+    if (buffer) {
+      for (const line of buffer.split(/\r?\n/)) processLine(line)
+    }
+    flush()
+    splitter?.end()
+
+    if (provider.protocol === 'openai') {
+      const toolCalls = [...oaiToolMap.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, tc], idx) => ({
+          id: tc.id || `call_${idx}`,
+          name: tc.name,
+          arguments: safeParseArgs(tc.args),
+          _rawArgs: tc.args,
+        }))
+        .filter(tc => tc.name)
+      const rawAssistant = {
+        role: 'assistant',
+        content: full || null,
+        ...(toolCalls.length ? {
+          tool_calls: toolCalls.map(tc => ({
+            id: tc.id,
+            type: 'function',
+            function: { name: tc.name, arguments: tc._rawArgs || JSON.stringify(tc.arguments) },
+          })),
+        } : {}),
+      }
+      return {
+        protocol: 'openai',
+        text: full,
+        reasoning: reasoningFull,
+        toolCalls: toolCalls.map(({ _rawArgs, ...rest }) => rest),
+        rawAssistant,
+      }
+    }
+
+    if (provider.protocol === 'openai-responses') {
+      const rawOutput = respFinalOutput || [...respItemsById.values()]
+      const toolCalls = rawOutput
+        .filter(item => item?.type === 'function_call' && item?.name)
+        .map((item, idx) => ({
+          id: item.call_id || item.id || `resp_fc_${idx}`,
+          name: item.name,
+          arguments: safeParseArgs(item.arguments),
+        }))
+      return { protocol: 'openai-responses', text: full, reasoning: reasoningFull, toolCalls, rawOutput }
+    }
+
+    if (provider.protocol === 'anthropic') {
+      const rawContent = [...anthBlocks.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, b]) => {
+          const { _json, ...clean } = b
+          if (clean.type === 'tool_use' && _json && !clean.input) clean.input = safeParseArgs(_json)
+          return clean
+        })
+      const toolCalls = rawContent
+        .filter(b => b?.type === 'tool_use' && b?.name)
+        .map((b, idx) => ({
+          id: b.id || `anth_tu_${idx}`,
+          name: b.name,
+          arguments: safeParseArgs(b.input),
+        }))
+      return { protocol: 'anthropic', text: full, reasoning: reasoningFull, toolCalls, rawContent }
+    }
+
+    const toolCalls = gemParts
+      .filter(p => p?.functionCall?.name)
+      .map((p, idx) => ({
+        id: `gem_fc_${idx}`,
+        name: p.functionCall.name,
+        arguments: safeParseArgs(p.functionCall.args),
+      }))
+    return { protocol: 'gemini', text: full, reasoning: reasoningFull, toolCalls, rawParts: gemParts }
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer)
+  }
 }
 
 export async function probeModel(refOrQuery, { providers = loadCatalog(), timeoutMs = 15_000, healthStore = defaultHealthStore() } = {}) {

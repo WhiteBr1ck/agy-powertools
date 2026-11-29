@@ -26,13 +26,16 @@ test('supplier extension manifests are complete, portable, and version aligned',
   assert.ok(existsSync(join(ext, 'LICENSE')))
   assert.ok(existsSync(join(ext, 'skills/supplier-agent/SKILL.md')))
   assert.ok(existsSync(join(ext, 'hooks/mix_policy_hook.mjs')))
+  assert.ok(existsSync(join(ext, 'sidecars/supplier_models/web_tools.mjs')))
   assert.ok(pkg.engines.node.includes('22.13'))
   assert.equal(sidecar.command, 'node')
   assert.deepEqual(sidecar.args, ['main.mjs'])
   assert.equal(sidecar.restart_policy, 'always')
+  assert.equal(sidecar.env?.NODE_USE_ENV_PROXY, '1')
   assert.ok(Array.isArray(hooksCfg['agy-supplier-mix-policy']?.PreInvocation))
   assert.equal(mcpCfg.mcpServers?.supplier_models?.command, 'node')
-  for (const f of ['plugin.json', 'hooks.json', 'mcp_config.json', 'README.md']) {
+  assert.equal(mcpCfg.mcpServers?.supplier_models?.env?.NODE_USE_ENV_PROXY, '1')
+  for (const f of ['plugin.json', 'hooks.json', 'mcp_config.json', 'sidecars/supplier_models/sidecar.json', 'README.md']) {
     assert.equal(/C:\\Users\\|\/Users\//i.test(readFileSync(join(ext, f), 'utf8')), false, `${f} must be portable`)
   }
 })
@@ -51,6 +54,8 @@ test('supplier extension sidecar is independent from the main package', () => {
   assert.ok(runtime.includes('data-agy-supplier-stop'))
   assert.ok(runtime.includes('data-agy-supplier-copy'))
   assert.ok(runtime.includes('data-agy-supplier-mix-toggle'))
+  assert.ok(runtime.includes('data-agy-supplier-chat-tools'))
+  assert.ok(runtime.includes('data-agy-supplier-thread'))
   assert.ok(runtime.includes('syncNativeModelMarks'))
   assert.ok(runtime.includes('model-selector-effort-option'))
   assert.ok(runtime.includes('agy-supplier-thinking'))

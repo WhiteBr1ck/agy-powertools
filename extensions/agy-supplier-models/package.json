@@ -1,6 +1,6 @@
 {
   "name": "agy-supplier-models",
-  "version": "1.5.0",
+  "version": "1.6.1",
   "private": true,
   "description": "Direct custom supplier models in Antigravity's native model selector with MCP subagent & hybrid mix controls.",
   "license": "MIT",

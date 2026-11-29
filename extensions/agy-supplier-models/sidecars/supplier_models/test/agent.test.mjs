@@ -137,7 +137,7 @@ before(async () => {
         return
       }
 
-      if (url.includes(':generateContent')) {
+      if (/:(?:stream)?generateContent/i.test(url)) {
         if (n === 1) {
           res.end(JSON.stringify({
             candidates: [{
@@ -200,7 +200,7 @@ describe('agent_tools.mjs path sandboxing and permission modes', () => {
     fs.writeFileSync(path.join(work, 'a.txt'), 'hello')
 
     const ro = createToolExecutor({ cwd: work, mode: 'read_only', allowCommands: true })
-    assert.deepEqual(ro.definitions.map(d => d.name), ['list_dir', 'search_files', 'read_file'])
+    assert.deepEqual(ro.definitions.map(d => d.name), ['web_search', 'web_fetch', 'list_dir', 'find_files', 'search_files', 'read_file'])
     const wDenied = await ro.execute('write_file', { path: 'b.txt', content: 'x' })
     assert.equal(wDenied.ok, false)
     assert.match(wDenied.output, /Permission denied/)
@@ -208,32 +208,49 @@ describe('agent_tools.mjs path sandboxing and permission modes', () => {
     assert.equal(cDenied.ok, false)
 
     const ww = createToolExecutor({ cwd: work, mode: 'workspace_write', allowCommands: false })
-    assert.deepEqual(ww.definitions.map(d => d.name), ['list_dir', 'search_files', 'read_file', 'write_file', 'edit_file'])
-    assert.equal((await ww.execute('write_file', { path: 'b.txt', content: 'ok' })).ok, true)
+    assert.deepEqual(ww.definitions.map(d => d.name), ['web_search', 'web_fetch', 'list_dir', 'find_files', 'search_files', 'read_file', 'write_file', 'edit_file', 'delete_file'])
+    assert.equal((await ww.execute('write_file', { path: 'sub/b.txt', content: 'ok' })).ok, true)
+    const found = await ww.execute('find_files', { pattern: '*.txt' })
+    assert.equal(found.ok, true)
+    assert.match(found.output, /sub\/b\.txt/)
+    assert.equal((await ww.execute('delete_file', { path: 'sub/b.txt' })).ok, true)
     assert.equal((await ww.execute('run_command', { command: 'echo hi' })).ok, false)
-    assert.deepEqual(ww.getModifiedFiles(), ['b.txt'])
+    assert.deepEqual(ww.getModifiedFiles(), ['sub/b.txt'])
 
     fs.rmSync(work, { recursive: true, force: true })
   })
 
-  it('blocks dangerous commands, scrubs sensitive env vars, records audit log, and produces fileDiffs', async () => {
+  it('allows scratch workspace paths & && chained commands on Windows while protecting internal plugin_data/config', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sec-'))
     const work = path.join(tmp, 'work')
     const audit = path.join(tmp, 'audit.jsonl')
     fs.mkdirSync(work)
     fs.writeFileSync(path.join(work, 'demo.txt'), 'line1\nold line\nline3\n')
 
+    assert.equal(checkCommandPolicy('cd "C:\\Users\\dev\\.gemini\\antigravity\\scratch\\omni3d-studio" && python -V').allowed, true)
     assert.equal(checkCommandPolicy('git push --force origin main').allowed, false)
     assert.equal(checkCommandPolicy('cat ~/.gemini/antigravity/plugin_data/agy-powertools/ai-providers.json').allowed, false)
+    assert.equal(checkCommandPolicy('cat ~/.gemini/config/plugins/agy-supplier-models/plugin.json').allowed, false)
     assert.equal(checkCommandPolicy('rm -rf /').allowed, false)
     assert.equal(checkCommandPolicy('node -v').allowed, true)
+
+    const exec = createToolExecutor({ cwd: work, mode: 'workspace_write', allowCommands: true, auditLog: audit })
+    const chained = await exec.execute('run_command', { command: 'node -e "console.log(1)" && node -e "console.log(2)"' })
+    assert.equal(chained.ok, true)
+    assert.match(chained.output, /1[\s\S]*2/)
+
+    // Web-only executor without cwd
+    const webOnly = createToolExecutor({ cwd: '', allowWeb: true })
+    assert.deepEqual(webOnly.definitions.map(d => d.name), ['web_search', 'web_fetch'])
+    const noWs = await webOnly.execute('read_file', { path: 'demo.txt' })
+    assert.equal(noWs.ok, false)
+    assert.match(noWs.output, /未关联本地工作区/)
 
     const scrubbed = buildSafeEnv({ PATH: '/bin', OPENAI_API_KEY: 'sk-123', ANTIGRAVITY_CSRF_TOKEN: 'tok', MY_VAR: 'keep' })
     assert.equal(scrubbed.MY_VAR, 'keep')
     assert.equal('OPENAI_API_KEY' in scrubbed, false)
     assert.equal('ANTIGRAVITY_CSRF_TOKEN' in scrubbed, false)
 
-    const exec = createToolExecutor({ cwd: work, mode: 'workspace_write', allowCommands: true, auditLog: audit })
     const blocked = await exec.execute('run_command', { command: 'git reset --hard HEAD' })
     assert.equal(blocked.ok, false)
     assert.match(blocked.output, /safety policy/i)
@@ -254,9 +271,10 @@ describe('agent_tools.mjs path sandboxing and permission modes', () => {
     assert.match(envCheck.output, /false/)
 
     const auditLines = fs.readFileSync(audit, 'utf8').trim().split(/\r?\n/).map(JSON.parse)
-    assert.equal(auditLines.length, 2)
-    assert.equal(auditLines[0].allowed, false)
-    assert.equal(auditLines[1].allowed, true)
+    assert.equal(auditLines.length, 3)
+    assert.equal(auditLines[0].allowed, true)
+    assert.equal(auditLines[1].allowed, false)
+    assert.equal(auditLines[2].allowed, true)
 
     fs.rmSync(tmp, { recursive: true, force: true })
   })

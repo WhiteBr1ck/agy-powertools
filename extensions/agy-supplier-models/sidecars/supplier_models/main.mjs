@@ -9,11 +9,20 @@ import { loadCatalog, probeModel, publicCatalog } from './provider.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
-const CORE_FILES = /^(?:main\.mjs|injector\.mjs|provider\.mjs|mix_settings\.mjs|health\.mjs|runtime\.js|package\.json)$/i
+const CORE_FILES = /^(?:main\.mjs|injector\.mjs|provider\.mjs|mix_settings\.mjs|health\.mjs|web_tools\.mjs|agent\.mjs|agent_tools\.mjs|runtime\.js|package\.json)$/i
 const isMain = (() => {
   try { return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) }
   catch { return false }
 })()
+
+export function parseWorkspaceUri(uriOrPath) {
+  const raw = String(uriOrPath || '').trim()
+  if (!raw) return ''
+  if (/^file:\/\//i.test(raw)) {
+    try { return fileURLToPath(raw) } catch { return '' }
+  }
+  return raw
+}
 
 export const SIDE_PANEL_HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>供应商模型控制台</title><script src="/preload.js"></script><style>
@@ -26,12 +35,13 @@ h1,h2{font-size:13px;margin:0;font-weight:600}.muted{color:var(--muted-foregroun
 code{font:11px ui-monospace,Consolas,monospace;color:var(--foreground,#eee);word-break:break-all}
 .err{color:#ef4444;margin-top:6px;white-space:pre-wrap;word-break:break-word;font-size:11px}
 .btn{appearance:none;border:1px solid var(--border,rgba(128,128,128,.3));background:var(--secondary,rgba(128,128,128,.12));color:var(--foreground,#eaeaea);border-radius:6px;padding:3px 8px;font-size:11px;cursor:pointer}
-.btn:hover{background:var(--secondary,rgba(128,128,128,.22))}.btn[disabled]{opacity:.55;cursor:default}
+.btn:hover{background:var(--secondary,rgba(128,128,128,.22))}.btn[disabled]{opacity:.55;cursor:default}.btn.active{border-color:#22c55e;color:#22c55e}
 .btns{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .switch{appearance:none;border:0;background:transparent;color:inherit;width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 2px;cursor:pointer;text-align:left}
 .pill{position:relative;width:28px;height:16px;border-radius:999px;background:var(--secondary,rgba(128,128,128,.35));flex:none;transition:background .15s}
 .pill::after{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:transform .15s}
 .switch[aria-checked="true"] .pill{background:#22c55e}.switch[aria-checked="true"] .pill::after{transform:translateX(12px)}
+.tools-seg{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 2px 2px}
 .prov-title{font-size:11px;font-weight:600;color:var(--muted-foreground,#999);margin:8px 0 3px}
 .model-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--border,rgba(128,128,128,.1))}.model-row:last-child{border:0}
 .model-name{display:flex;align-items:center;min-width:0;flex:1}.model-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -79,6 +89,30 @@ function makeSwitch(key, title, note, checked) {
     finally { btn.disabled = false }
   })
   return btn
+}
+function makeToolsRow(currentMode) {
+  const wrap = el('div', 'tools-seg')
+  const left = el('div')
+  left.append(el('div', '', '直连工具能力'), el('div', 'muted', '聊天框选第三方模型时生效'))
+  const btns = el('div', 'btns')
+  const modes = [
+    ['off', '关闭'],
+    ['web_readonly', '联网+只读'],
+    ['full', '联网+读写'],
+  ]
+  for (const [val, label] of modes) {
+    const b = el('button', 'btn' + (currentMode === val ? ' active' : ''), label)
+    b.type = 'button'
+    b.addEventListener('click', async () => {
+      b.disabled = true
+      try { await postApi('/api/mix', { chatToolsMode: val }); await tick() }
+      catch (e) { document.getElementById('probeNote').textContent = '更新失败：' + e.message }
+      finally { b.disabled = false }
+    })
+    btns.appendChild(b)
+  }
+  wrap.append(left, btns)
+  return wrap
 }
 function renderHealth(d) {
   const box = document.getElementById('healthList')
@@ -136,6 +170,7 @@ async function tick() {
     const mainNodes = [
       makeRow('调试端口', d.cdpState || 'unknown', ok ? 'ok' : 'bad'),
       makeRow('已注入页面', d.installedPages ?? 0),
+      makeRow('当前工作区', d.activeWorkspace || '未打开文件夹（仅联网）'),
       makeRow('供应商 / 模型', (d.providers?.length ?? 0) + ' / ' + (d.models ?? 0)),
       makeRow('最近直连调用', d.lastRequest ? (d.lastRequest.status + ' · ' + (d.lastRequest.ms || 0) + 'ms' + (d.lastRequest.ref ? ' (' + d.lastRequest.ref + ')' : '')) : '尚未调用'),
     ]
@@ -147,6 +182,7 @@ async function tick() {
     document.getElementById('mixBox').replaceChildren(
       makeSwitch('blindReviewMix', '多模型并发盲评混合第三方', '主力模型自主择机调用 supplier_parallel', Boolean(mix.blindReviewMix)),
       makeSwitch('swarmMix', '蜂群模式混合启用第三方', '蜂群/多智能体自主混合分工', Boolean(mix.swarmMix)),
+      makeToolsRow(mix.chatToolsMode || 'web_readonly'),
     )
     renderHealth(d)
     renderSessions(d)
@@ -178,6 +214,11 @@ document.getElementById('resetHealth').addEventListener('click', async () => {
   document.getElementById('probeNote').textContent = '已清除全部冷却与健康缓存'
   await tick()
 })
+if (window.sidecar?.onWorkspaceChange) {
+  window.sidecar.onWorkspaceChange(uris => {
+    void postApi('/api/workspace', { workspaceUris: uris }).catch(() => {})
+  })
+}
 tick()
 setInterval(tick, 3000)
 </script></body></html>`
@@ -219,10 +260,17 @@ if (isMain) {
       const app = new SidecarApp()
       app.page('/', () => SIDE_PANEL_HTML)
       app.api('/api/status', status, 'GET')
+      app.api('/api/workspace', data => {
+        const first = Array.isArray(data?.workspaceUris) ? data.workspaceUris[0] : data?.cwd
+        const dir = parseWorkspaceUri(first)
+        injector.setWorkspace(dir)
+        return { ok: true, activeWorkspace: dir }
+      }, 'POST')
       app.api('/api/mix', data => {
         const mixConfig = saveMixConfig({
           ...(typeof data?.blindReviewMix === 'boolean' ? { blindReviewMix: data.blindReviewMix } : {}),
           ...(typeof data?.swarmMix === 'boolean' ? { swarmMix: data.swarmMix } : {}),
+          ...(data?.chatToolsMode ? { chatToolsMode: String(data.chatToolsMode) } : {}),
         })
         injector.syncMixConfig()
         return { ok: true, mixConfig }

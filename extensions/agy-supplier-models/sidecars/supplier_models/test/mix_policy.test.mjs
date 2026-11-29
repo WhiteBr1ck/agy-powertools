@@ -36,7 +36,7 @@ describe('mix_settings.mjs and PreInvocation mix_policy_hook.mjs', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mix-'))
     const store = path.join(tmp, 'mix-settings.json')
 
-    assert.deepEqual(loadMixConfig(store), { blindReviewMix: false, swarmMix: false, updatedAt: '' })
+    assert.deepEqual(loadMixConfig(store), { blindReviewMix: false, swarmMix: false, chatToolsMode: 'web_readonly', updatedAt: '' })
     const saved = saveMixConfig({ blindReviewMix: true, swarmMix: false }, store)
     assert.equal(saved.blindReviewMix, true)
     assert.equal(saved.swarmMix, false)

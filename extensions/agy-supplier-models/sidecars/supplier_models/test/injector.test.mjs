@@ -83,7 +83,29 @@ describe('injector.mjs CDP orchestration and main.mjs Web UI safety', () => {
       req.on('data', c => { body += c })
       req.on('end', () => {
         const parsed = JSON.parse(body || '{}')
-        const text = parsed.messages?.[0]?.content || ''
+        const text = parsed.messages?.find(m => m.role === 'user')?.content || ''
+        if (text === 'tools-chat') {
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          if (!parsed.messages.some(m => m.role === 'tool')) {
+            res.end('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"chat_tc1","function":{"name":"read_file","arguments":"{\\"path\\":\\"hello.txt\\"}"}}]}}]}\n\ndata: [DONE]\n\n')
+            return
+          }
+          const toolContent = parsed.messages.at(-1)?.content || ''
+          res.write(`data: {"choices":[{"delta":{"content":"File says: ${toolContent.includes('WORLD_FROM_FILE') ? 'OK' : 'NO'}"}}]}\n\n`)
+          res.end('data: [DONE]\n\n')
+          return
+        }
+        if (text === 'unsupported-tools') {
+          if (parsed.tools?.length) {
+            res.writeHead(400, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ error: { message: 'This model does not support tool_choice or tools' } }))
+            return
+          }
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.write('data: {"choices":[{"delta":{"content":"Fallback without tools OK"}}]}\n\n')
+          res.end('data: [DONE]\n\n')
+          return
+        }
         if (text === 'secret-err') {
           res.writeHead(500)
           res.end(`fail raw=sk-key/with+plus enc=${encodeURIComponent('sk-key/with+plus')}`)
@@ -153,6 +175,7 @@ describe('injector.mjs CDP orchestration and main.mjs Web UI safety', () => {
           if (expr.includes('__agySupplierHost?.complete')) evalLog.push({ kind: 'complete', expr })
           else if (expr.includes('__agySupplierHost?.delta')) evalLog.push({ kind: 'delta', expr })
           else if (expr.includes('__agySupplierHost?.reasoning')) evalLog.push({ kind: 'reasoning', expr })
+          else if (expr.includes('__agySupplierHost?.toolEvent')) evalLog.push({ kind: 'toolEvent', expr })
           else if (expr.includes('__agySupplierHost?.error')) evalLog.push({ kind: 'error', expr })
           else if (expr.includes('__agySupplierHost?.stopped')) evalLog.push({ kind: 'stopped', expr })
           wsClient.send({ id: msg.id, result: { result: { value: { ok: true } } } })
@@ -173,7 +196,15 @@ describe('injector.mjs CDP orchestration and main.mjs Web UI safety', () => {
       apiKey: 'sk-key/with+plus',
       models: ['m1'],
     }]
-    injector = createSupplierInjector({ getCatalog: () => catalog, log: () => {}, flushIntervalMs: 15, portFile: portFilePath, mixStore: mixStorePath })
+    injector = createSupplierInjector({
+      getCatalog: () => catalog,
+      log: () => {},
+      flushIntervalMs: 15,
+      portFile: portFilePath,
+      mixStore: mixStorePath,
+      healthStore: path.join(tmpAppData, 'health.json'),
+      auditLog: path.join(tmpAppData, 'audit.jsonl'),
+    })
     for (let i = 0; i < 30 && !wsClient; i++) {
       await new Promise(resolve => setTimeout(resolve, 25))
     }
@@ -315,5 +346,45 @@ describe('injector.mjs CDP orchestration and main.mjs Web UI safety', () => {
     assert.equal(saved.swarmMix, true)
     assert.equal(injector.status().mixConfig.blindReviewMix, true)
     assert.equal(injector.status().mixConfig.swarmMix, true)
+  })
+
+  it('runs chat-box tool loop with activeWorkspace and falls back cleanly if gateway rejects tools', async () => {
+    const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-chat-ws-'))
+    fs.writeFileSync(path.join(wsDir, 'hello.txt'), 'WORLD_FROM_FILE')
+    injector.setWorkspace(wsDir)
+    evalLog.length = 0
+
+    wsClient.send({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agySupplierBridge',
+        payload: JSON.stringify({
+          type: 'complete', requestId: 'r_tools', conversationId: 'convT', ref: 'p1::m1',
+          toolsMode: 'web_readonly',
+          messages: [{ role: 'user', content: 'tools-chat' }],
+        }),
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 160))
+    assert.ok(evalLog.some(x => x.kind === 'toolEvent' && x.expr.includes('read_file')))
+    assert.ok(evalLog.some(x => x.kind === 'complete' && x.expr.includes('File says: OK')))
+
+    // Graceful fallback when model rejects tools
+    evalLog.length = 0
+    wsClient.send({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agySupplierBridge',
+        payload: JSON.stringify({
+          type: 'complete', requestId: 'r_notool', conversationId: 'convT', ref: 'p1::m1',
+          toolsMode: 'web_readonly',
+          messages: [{ role: 'user', content: 'unsupported-tools' }],
+        }),
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 140))
+    assert.ok(evalLog.some(x => x.kind === 'complete' && x.expr.includes('Fallback without tools OK')))
+
+    fs.rmSync(wsDir, { recursive: true, force: true })
   })
 })

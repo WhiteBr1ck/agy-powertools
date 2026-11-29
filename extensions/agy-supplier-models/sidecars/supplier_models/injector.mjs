@@ -1,14 +1,18 @@
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { appendToolRoundToProtocol } from './agent.mjs'
+import { createToolExecutor } from './agent_tools.mjs'
+import { defaultHealthStore, recordFailure, recordSuccess } from './health.mjs'
 import { defaultMixStore, loadMixConfig, saveMixConfig } from './mix_settings.mjs'
-import { loadCatalog, publicCatalog, streamCompletion } from './provider.mjs'
+import { loadCatalog, publicCatalog, resolveModelRef, streamCompletion, streamTurnWithTools } from './provider.mjs'
 
 const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 const defaultPortFile = () => join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'Antigravity', 'DevToolsActivePort')
 const RUNTIME = readFileSync(new URL('./runtime.js', import.meta.url), 'utf8')
 const MAX_PROMPT = 200_000
 const MAX_MESSAGES = 50
+const MAX_CHAT_TOOL_TURNS = 10
 
 function targetPage(target) {
   try {
@@ -66,7 +70,34 @@ function connectCdp(url) {
   })
 }
 
-export function createSupplierInjector({ getCatalog = loadCatalog, log = console.error, flushIntervalMs = 45, portFile = defaultPortFile(), mixStore = defaultMixStore() } = {}) {
+function isToolsUnsupportedError(errText) {
+  return /\b(?:400|422)\b[\s\S]*(?:tool|function|function_declarations|tool_choice)|not\s+support(?:ed)?[\s\S]*tool|unsupported[\s\S]*tool/i.test(String(errText || ''))
+}
+
+function buildChatSystem(baseSystem, executor) {
+  const parts = [baseSystem || 'You are a helpful assistant answering inside the Antigravity chat box through a custom supplier model.']
+  if (executor.allowWeb) {
+    parts.push('You have live internet access via `web_search` and `web_fetch`. Use them whenever the user asks for current events, online docs, URLs, or facts you need to verify.')
+  }
+  if (executor.hasWorkspace) {
+    parts.push(`Current workspace root: ${executor.cwd}.`)
+    parts.push(executor.mode === 'workspace_write'
+      ? 'You have workspace file read/search/write/edit/delete and `run_command` tools available inside this workspace.'
+      : 'You have read-only workspace inspection tools (`list_dir`, `find_files`, `search_files`, `read_file`) inside this workspace.')
+  }
+  parts.push('Never claim you cannot access the internet or files when these tools are provided—call the tools directly.')
+  return parts.join('\n')
+}
+
+export function createSupplierInjector({
+  getCatalog = loadCatalog,
+  log = console.error,
+  flushIntervalMs = 45,
+  portFile = defaultPortFile(),
+  mixStore = defaultMixStore(),
+  healthStore = defaultHealthStore(),
+  auditLog,
+} = {}) {
   const sockets = new Map()
   const catalogSignature = new Map()
   const mixSignature = new Map()
@@ -77,6 +108,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
   let lastRequest = null
   let installedPages = 0
   let catalogPushRevision = 0
+  let activeWorkspace = ''
 
   const note = message => {
     const text = String(message || '')
@@ -115,7 +147,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
 
   async function pushMixConfig(entry, force = false) {
     const cfg = loadMixConfig(mixStore)
-    const signature = JSON.stringify([cfg.blindReviewMix, cfg.swarmMix])
+    const signature = JSON.stringify([cfg.blindReviewMix, cfg.swarmMix, cfg.chatToolsMode])
     if (!force && mixSignature.get(entry.id) === signature) return
     await evaluate(entry, `globalThis.__agySupplier?.setMixConfig?.(${JSON.stringify(cfg)}) ?? null`)
     mixSignature.set(entry.id, signature)
@@ -152,8 +184,9 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
     if (!payload) return
     if (payload.type === 'setMixConfig') {
       saveMixConfig({
-        blindReviewMix: Boolean(payload.blindReviewMix),
-        swarmMix: Boolean(payload.swarmMix),
+        ...(typeof payload.blindReviewMix === 'boolean' ? { blindReviewMix: payload.blindReviewMix } : {}),
+        ...(typeof payload.swarmMix === 'boolean' ? { swarmMix: payload.swarmMix } : {}),
+        ...(payload.chatToolsMode ? { chatToolsMode: String(payload.chatToolsMode) } : {}),
       }, mixStore)
       for (const targetEntry of sockets.values()) {
         await pushMixConfig(targetEntry, true).catch(() => {})
@@ -181,7 +214,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
     if (entry.aborts.has(id)) return
 
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(new Error('供应商调用超时（180 秒）')), 180_000)
+    const timeout = setTimeout(() => controller.abort(new Error('供应商调用超时（300 秒）')), 300_000)
     entry.aborts.set(id, controller)
     entry.requestMeta.set(id, { convId })
 
@@ -226,31 +259,126 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
       flushTimer = setTimeout(flushChunks, flushIntervalMs)
     }
 
+    const pushDelta = delta => {
+      if (!delta) return
+      answer += delta
+      pendingDelta += delta
+      scheduleFlush()
+    }
+    const pushReasoning = delta => {
+      if (!delta) return
+      reasoningFull += delta
+      reqState.reasoningChars = reasoningFull.length
+      pendingReasoning += delta
+      scheduleFlush()
+    }
+
+    const emitToolEvent = async ev => {
+      flushChunks()
+      await flushChain.catch(() => {})
+      await evaluate(entry, `globalThis.__agySupplierHost?.toolEvent?.(${JSON.stringify(id)}, ${JSON.stringify(ev)}, ${JSON.stringify(convId)}) ? 1 : 0`).catch(() => {})
+    }
+
     try {
-      await streamCompletion({
-        ref,
-        messages,
-        system: String(payload.system || '').slice(0, 4000),
-        reasoning: String(payload.reasoning || '').slice(0, 16),
-        signal: controller.signal,
-        providers: getCatalog(),
-        onDelta: (delta, full) => {
-          answer = full
-          pendingDelta += delta
-          scheduleFlush()
-        },
-        onReasoning: (delta, full) => {
-          reasoningFull = full
-          reqState.reasoningChars = String(full || '').length
-          pendingReasoning += delta
-          scheduleFlush()
-        },
-      })
+      const providers = getCatalog()
+      const mixCfg = loadMixConfig(mixStore)
+      const toolsMode = String(payload.toolsMode || mixCfg.chatToolsMode || 'web_readonly')
+      const baseSystem = String(payload.system || '').slice(0, 4000)
+
+      if (toolsMode === 'off') {
+        await streamCompletion({
+          ref,
+          messages,
+          system: baseSystem,
+          reasoning: String(payload.reasoning || '').slice(0, 16),
+          signal: controller.signal,
+          providers,
+          onDelta: pushDelta,
+          onReasoning: pushReasoning,
+        })
+      } else {
+        const cwd = String(payload.cwd || activeWorkspace || '').trim()
+        let executor = null
+        try {
+          executor = createToolExecutor({
+            cwd,
+            mode: toolsMode === 'full' ? 'workspace_write' : 'read_only',
+            allowCommands: toolsMode === 'full',
+            allowWeb: true,
+            redact,
+            auditLog,
+          })
+        } catch {
+          executor = createToolExecutor({ cwd: '', mode: 'read_only', allowCommands: false, allowWeb: true, redact, auditLog })
+        }
+
+        const provider = resolveModelRef(ref, providers)
+        const protocolMessages = provider.protocol === 'gemini'
+          ? messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }))
+          : messages.map(m => ({ ...m }))
+        const systemPrompt = buildChatSystem(baseSystem, executor)
+
+        for (let turn = 1; turn <= MAX_CHAT_TOOL_TURNS; turn++) {
+          let sepAdded = false
+          const turnHadAnswerBefore = answer.length > 0
+          const onTurnDelta = d => {
+            if (turnHadAnswerBefore && !sepAdded && d) {
+              sepAdded = true
+              pushDelta('\n\n')
+            }
+            pushDelta(d)
+          }
+
+          let res
+          try {
+            res = await streamTurnWithTools({
+              ref: provider,
+              messages: protocolMessages,
+              system: systemPrompt,
+              reasoning: String(payload.reasoning || '').slice(0, 16),
+              tools: executor.definitions,
+              signal: controller.signal,
+              providers,
+              onDelta: onTurnDelta,
+              onReasoning: pushReasoning,
+            })
+          } catch (err) {
+            if (turn === 1 && !answer && isToolsUnsupportedError(err?.message || err)) {
+              await streamCompletion({
+                ref,
+                messages,
+                system: baseSystem,
+                reasoning: String(payload.reasoning || '').slice(0, 16),
+                signal: controller.signal,
+                providers,
+                onDelta: pushDelta,
+                onReasoning: pushReasoning,
+              })
+              break
+            }
+            throw err
+          }
+
+          if (!res.toolCalls?.length) break
+
+          const toolResults = []
+          for (const tc of res.toolCalls) {
+            const evId = `${turn}_${tc.id || tc.name}`
+            await emitToolEvent({ id: evId, name: tc.name, args: tc.arguments, status: 'running' })
+            const result = await executor.execute(tc.name, tc.arguments)
+            await emitToolEvent({ id: evId, name: tc.name, args: tc.arguments, status: result.ok ? 'ok' : 'error', summary: result.summary })
+            toolResults.push({ id: tc.id, name: tc.name, ok: result.ok, output: result.output })
+          }
+          appendToolRoundToProtocol(provider.protocol, protocolMessages, res, toolResults)
+        }
+      }
+
       finished = true
       if (flushTimer) { clearTimeout(flushTimer); flushTimer = null }
       pendingDelta = ''
       pendingReasoning = ''
       await flushChain.catch(() => {})
+      recordSuccess(ref, Date.now() - reqState.startedAt, healthStore)
       await evaluate(entry, `globalThis.__agySupplierHost?.complete(${JSON.stringify(id)}, ${JSON.stringify(answer)}, ${JSON.stringify(convId)}, ${JSON.stringify(reasoningFull)}) ? 1 : 0`).catch(() => {})
       lastRequest = { ...reqState, ms: Date.now() - reqState.startedAt, status: 'ok', chars: answer.length }
     } catch (error) {
@@ -267,6 +395,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
       } else {
         const rawErr = error?.name === 'AbortError' ? (reasonMsg || error.message || '请求已取消或超时') : (error?.message || error)
         const message = redact(rawErr)
+        recordFailure(ref, message, healthStore)
         await evaluate(entry, `globalThis.__agySupplierHost?.error(${JSON.stringify(id)}, ${JSON.stringify(message)}, ${JSON.stringify(convId)}) ? 1 : 0`).catch(() => {})
         lastRequest = { ...reqState, ms: Date.now() - reqState.startedAt, status: 'error', error: message }
       }
@@ -375,6 +504,10 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
 
   return {
     setCatalog() { catalogPushRevision++; void tick() },
+    setWorkspace(dir) {
+      activeWorkspace = String(dir || '').trim()
+      return activeWorkspace
+    },
     syncMixConfig() {
       for (const entry of sockets.values()) {
         void pushMixConfig(entry, true).catch(() => {})
@@ -404,6 +537,7 @@ export function createSupplierInjector({ getCatalog = loadCatalog, log = console
         version: VERSION,
         cdpState,
         installedPages,
+        activeWorkspace,
         pages: [...sockets.values()].map(entry => ({ id: entry.id, title: entry.title, injected: entry.injected })),
         models: pub.reduce((count, p) => count + p.models.length, 0),
         providers: pub.map(p => ({ id: p.id, name: p.name, protocol: p.protocol, models: p.models.length })),

@@ -1,9 +1,14 @@
 (() => {
-  const VERSION = '1.5.0'
+  const VERSION = '1.6.1'
   if (globalThis.__agySupplier?.version === VERSION) { globalThis.__agySupplier.ping?.(); return 'already-installed' }
   globalThis.__agySupplier?.dispose?.()
 
   const MIX_KEY = 'agySupplierMixConfig'
+  const CHAT_TOOLS = [
+    { value: 'off', label: '关闭' },
+    { value: 'web_readonly', label: '联网+只读' },
+    { value: 'full', label: '联网+读写' },
+  ]
   const EFFORTS = [
     { value: '', label: '默认', hint: '供应商默认' },
     { value: 'low', label: '低' },
@@ -18,7 +23,7 @@
     selected: null,
     reasoning: '',
     pendingReasoning: null,
-    mixConfig: { blindReviewMix: false, swarmMix: false },
+    mixConfig: { blindReviewMix: false, swarmMix: false, chatToolsMode: 'web_readonly' },
     pending: new Set(),
     requestConversations: new Map(),
     liveTurns: new Map(),
@@ -276,13 +281,15 @@
   function loadMixConfigLocal() {
     try {
       const parsed = JSON.parse(localStorage.getItem(MIX_KEY) || '{}')
-      return { blindReviewMix: Boolean(parsed?.blindReviewMix), swarmMix: Boolean(parsed?.swarmMix) }
+      const mode = CHAT_TOOLS.some(t => t.value === parsed?.chatToolsMode) ? parsed.chatToolsMode : 'web_readonly'
+      return { blindReviewMix: Boolean(parsed?.blindReviewMix), swarmMix: Boolean(parsed?.swarmMix), chatToolsMode: mode }
     } catch {
-      return { blindReviewMix: false, swarmMix: false }
+      return { blindReviewMix: false, swarmMix: false, chatToolsMode: 'web_readonly' }
     }
   }
   function saveMixConfigLocal(cfg) {
-    const next = { blindReviewMix: Boolean(cfg?.blindReviewMix), swarmMix: Boolean(cfg?.swarmMix) }
+    const mode = CHAT_TOOLS.some(t => t.value === cfg?.chatToolsMode) ? cfg.chatToolsMode : (state.mixConfig?.chatToolsMode || 'web_readonly')
+    const next = { blindReviewMix: Boolean(cfg?.blindReviewMix), swarmMix: Boolean(cfg?.swarmMix), chatToolsMode: mode }
     state.mixConfig = next
     try { localStorage.setItem(MIX_KEY, JSON.stringify(next)) } catch {}
     return next
@@ -292,6 +299,12 @@
     const next = saveMixConfigLocal({ ...state.mixConfig, [key]: !state.mixConfig[key] })
     try { globalThis.__agySupplierBridge?.(JSON.stringify({ type: 'setMixConfig', ...next })) } catch {}
     applyTrigger()
+    refreshMenu(true)
+  }
+  function setChatToolsMode(mode) {
+    if (!CHAT_TOOLS.some(t => t.value === mode)) return
+    const next = saveMixConfigLocal({ ...state.mixConfig, chatToolsMode: mode })
+    try { globalThis.__agySupplierBridge?.(JSON.stringify({ type: 'setMixConfig', ...next })) } catch {}
     refreshMenu(true)
   }
   const uid = () => `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
@@ -321,6 +334,22 @@
       .agy-supplier-mix-pill::after{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:transform .15s}
       [data-agy-supplier-mix-toggle][aria-checked="true"] .agy-supplier-mix-pill{background:#22c55e}
       [data-agy-supplier-mix-toggle][aria-checked="true"] .agy-supplier-mix-pill::after{transform:translateX(12px)}
+      [data-agy-supplier-tools-row]{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px 2px}
+      [data-agy-supplier-tools-row] > span{font-size:11px;color:var(--muted-foreground,#888);font-weight:600}
+      [data-agy-supplier-tools-seg]{display:flex;gap:2px;padding:2px;border-radius:6px;background:var(--secondary,rgba(128,128,128,.12))}
+      [data-agy-supplier-chat-tools]{appearance:none;border:0;background:transparent;color:var(--muted-foreground,#888);border-radius:4px;padding:2px 6px;font-size:10px;line-height:15px;cursor:pointer}
+      [data-agy-supplier-chat-tools]:hover{color:var(--foreground,inherit)}
+      [data-agy-supplier-chat-tools][data-active]{background:var(--card,#222);color:#22c55e;box-shadow:0 1px 2px rgba(0,0,0,.18)}
+      .agy-supplier-tools{margin:0 0 4px;border:1px solid var(--border,rgba(128,128,128,.2));border-radius:8px;background:var(--secondary,rgba(128,128,128,.06));overflow:hidden}
+      .agy-supplier-tools summary{cursor:pointer;list-style:none;padding:5px 9px;font-size:11px;line-height:16px;color:var(--muted-foreground,#888);display:flex;align-items:center;gap:6px;user-select:none}
+      .agy-supplier-tools summary::-webkit-details-marker{display:none}
+      .agy-supplier-tools summary::before{content:'▸';font-size:10px;transition:transform .12s;display:inline-block}
+      .agy-supplier-tools[open] summary::before{transform:rotate(90deg)}
+      .agy-supplier-tools-list{padding:4px 9px 7px;border-top:1px solid var(--border,rgba(128,128,128,.12));display:flex;flex-direction:column;gap:3px;font-size:11px;line-height:16px;color:var(--muted-foreground,#999)}
+      .agy-supplier-tool-item{display:flex;align-items:center;gap:6px}
+      .agy-supplier-tool-dot{width:6px;height:6px;border-radius:50%;flex:none;background:#f59e0b}
+      .agy-supplier-tool-dot[data-status="ok"]{background:#22c55e}
+      .agy-supplier-tool-dot[data-status="error"]{background:#ef4444}
       [data-agy-supplier-group]{padding:1px 8px 1px;font-size:10px;line-height:16px;color:var(--muted-foreground,#888);opacity:.85;text-transform:uppercase;letter-spacing:.02em}
       [data-agy-supplier-effort-row]{display:flex;flex-direction:column;gap:5px;padding:4px 8px 5px;border-bottom:1px solid var(--border,rgba(128,128,128,.16));margin-bottom:3px}
       [data-agy-supplier-effort-head]{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;line-height:16px;color:var(--muted-foreground,#888)}
@@ -338,7 +367,9 @@
       [data-agy-supplier-item] .tick{width:14px;text-align:center;color:#22c55e;font-weight:700}
       [data-agy-supplier-item] .kind{font-size:10px;padding:0 5px;border:1px solid var(--border,rgba(128,128,128,.3));border-radius:4px;opacity:.65;flex:none}
       [data-agy-supplier-empty]{padding:8px;font-size:12px;color:var(--muted-foreground,#888);line-height:18px}
-      .agy-supplier-turn{width:100%;display:flex;flex-direction:column;gap:10px;padding-top:20px}
+      [data-agy-supplier-hide-empty="true"]{display:none!important}
+      [data-agy-supplier-thread]{width:min(100%,768px);margin:0 auto;display:flex;flex-direction:column;gap:12px;padding:16px 0 24px;flex-shrink:0}
+      .agy-supplier-turn{width:100%;display:flex;flex-direction:column;gap:10px;padding-top:20px;flex-shrink:0}
       .agy-supplier-user{display:flex;justify-content:flex-end}
       .agy-supplier-user>div{max-width:min(82%,760px);border-radius:14px;padding:9px 13px;background:var(--secondary,rgba(128,128,128,.14));white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:21px;user-select:text}
       .agy-supplier-assistant{max-width:min(100%,900px);display:flex;flex-direction:column;gap:7px}
@@ -505,6 +536,23 @@
       btn.append(info, pill)
       mixBox.appendChild(btn)
     }
+    const toolsRow = document.createElement('div')
+    toolsRow.setAttribute('data-agy-supplier-tools-row', '')
+    const toolsLabel = document.createElement('span')
+    toolsLabel.textContent = '直连工具'
+    const toolsSeg = document.createElement('div')
+    toolsSeg.setAttribute('data-agy-supplier-tools-seg', '')
+    const curToolsMode = state.mixConfig?.chatToolsMode || 'web_readonly'
+    for (const opt of CHAT_TOOLS) {
+      const tb = document.createElement('button')
+      tb.type = 'button'
+      tb.setAttribute('data-agy-supplier-chat-tools', opt.value)
+      if (curToolsMode === opt.value) tb.setAttribute('data-active', 'true')
+      tb.textContent = opt.label
+      toolsSeg.appendChild(tb)
+    }
+    toolsRow.append(toolsLabel, toolsSeg)
+    mixBox.appendChild(toolsRow)
     section.appendChild(mixBox)
 
     const effortRow = document.createElement('div')
@@ -773,29 +821,60 @@
     return html.join('')
   }
 
+  function isInsideSupplierOrComposer(node) {
+    return Boolean(node?.closest?.('.agy-supplier-turn, [data-agy-supplier-thread], [data-testid="agent-input-box"]'))
+  }
+
+  function restoreEmptyPlaceholder(root) {
+    if (!root) return
+    root.querySelectorAll('[data-agy-supplier-hide-empty]').forEach(el => {
+      el.removeAttribute('data-agy-supplier-hide-empty')
+    })
+  }
+
   function findThread() {
     const view = document.querySelector('[data-testid="conversation-view"]')
     if (!view) return null
     const lastUser = [...view.querySelectorAll('[data-testid="user-input-step"]')].at(-1)
     for (let node = lastUser?.parentElement; node && node !== view; node = node.parentElement) {
       const cls = String(node.className || '')
-      if (cls.includes('gap-y-3') && node.querySelectorAll('[data-turn-content]').length) return node
+      if (cls.includes('gap-y-3') && node.querySelectorAll('[data-turn-content]').length) {
+        restoreEmptyPlaceholder(view)
+        return node
+      }
     }
-    const thread = [...view.querySelectorAll('.relative.flex.flex-col.gap-y-3, .flex.flex-col.gap-y-3')]
-      .find(node => !node.closest('.agy-supplier-turn'))
-    if (thread) return thread
-    return view.querySelector('.h-full.overflow-y-auto > div') || view.children[1] || view
+    const viewport = view.querySelector('[data-testid="autoscroll-viewport"]') || view.querySelector('.h-full.overflow-y-auto')
+    const searchRoot = viewport || view
+    const thread = [...searchRoot.querySelectorAll('.relative.flex.flex-col.gap-y-3, .flex.flex-col.gap-y-3')]
+      .find(node => !isInsideSupplierOrComposer(node))
+    if (thread) {
+      restoreEmptyPlaceholder(view)
+      return thread
+    }
+    if (!viewport) return null
+    const col = viewport.querySelector('.mx-auto.w-full')
+    const host = col || viewport
+    let supThread = host.querySelector(':scope > [data-agy-supplier-thread]')
+    if (!supThread) {
+      supThread = document.createElement('div')
+      supThread.setAttribute('data-agy-supplier-thread', '')
+      host.prepend(supThread)
+    }
+    return supThread
   }
 
   function getScrollContainers() {
     const containers = []
     const view = document.querySelector('[data-testid="conversation-view"]')
+    const viewport = view?.querySelector('[data-testid="autoscroll-viewport"]') || view?.querySelector('.h-full.overflow-y-auto')
+    if (viewport) containers.push(viewport)
     const thread = findThread()
-    if (view) containers.push(view)
     for (let node = thread?.parentElement; node && node !== view?.parentElement; node = node.parentElement) {
+      if (containers.includes(node)) continue
       const overflow = typeof getComputedStyle === 'function' ? getComputedStyle(node).overflowY : 'auto'
       if (overflow === 'auto' || overflow === 'scroll') containers.push(node)
     }
+    if (view && !containers.includes(view)) containers.push(view)
     return containers
   }
 
@@ -876,13 +955,42 @@
       trace.textContent = turn.trace
       details.append(summary, trace)
     }
+    let toolsEl = null
+    if (Array.isArray(turn.tools) && turn.tools.length) {
+      toolsEl = document.createElement('details')
+      toolsEl.className = 'agy-supplier-tools'
+      const tSum = document.createElement('summary')
+      const running = turn.tools.find(t => t.status === 'running')
+      const names = [...new Set(turn.tools.map(t => t.name))].slice(0, 4).join(', ')
+      tSum.textContent = running
+        ? `正在调用 ${running.name}… (${turn.tools.length})`
+        : `工具调用 · ${turn.tools.length} 次 (${names})`
+      const tList = document.createElement('div')
+      tList.className = 'agy-supplier-tools-list'
+      for (const item of turn.tools) {
+        const row = document.createElement('div')
+        row.className = 'agy-supplier-tool-item'
+        const dot = document.createElement('span')
+        dot.className = 'agy-supplier-tool-dot'
+        dot.setAttribute('data-status', item.status || 'running')
+        const txt = document.createElement('span')
+        const argHint = item.args?.query || item.args?.url || item.args?.path || item.args?.pattern || item.args?.command || ''
+        txt.textContent = `${item.name}${argHint ? `(${String(argHint).slice(0, 50)})` : ''}${item.summary ? ` → ${item.summary}` : ''}`
+        row.append(dot, txt)
+        tList.appendChild(row)
+      }
+      toolsEl.append(tSum, tList)
+    }
     const body = document.createElement('div')
     body.className = 'agy-supplier-body'
+    const runningTool = Array.isArray(turn.tools) ? turn.tools.find(t => t.status === 'running') : null
     if (turn.error) {
       body.setAttribute('data-error', '')
       body.textContent = turn.error
     } else if (turn.answer) {
       body.innerHTML = renderMarkdown(turn.answer)
+    } else if (turn.pending && runningTool) {
+      body.textContent = `正在执行 ${runningTool.name}…`
     } else if (turn.pending && turn.trace) {
       body.textContent = '正在思考…'
     } else {
@@ -923,7 +1031,7 @@
       del.textContent = '删除'
       actions.append(retry, del)
     }
-    assistant.append(meta, ...(details ? [details] : []), body, actions)
+    assistant.append(meta, ...(details ? [details] : []), ...(toolsEl ? [toolsEl] : []), body, actions)
     section.append(user, assistant)
     if (live) {
       const thread = findThread()
@@ -974,21 +1082,43 @@
     for (const el of document.querySelectorAll('[data-agy-supplier-turn]')) {
       if (el.getAttribute('data-agy-supplier-conversation') !== current) el.remove()
     }
-    const existing = new Set(
-      [...document.querySelectorAll(`[data-agy-supplier-turn][data-agy-supplier-conversation="${safeEscape(current)}"]`)]
-        .map(el => el.getAttribute('data-agy-supplier-turn'))
-    )
-    let appended = false
-    for (const stored of readHistory(historyKeyFor(current))) {
+    const history = readHistory(historyKeyFor(current))
+    if (!history.length) {
+      restoreEmptyPlaceholder(view)
+      view.querySelectorAll('[data-agy-supplier-thread]').forEach(el => { if (!el.children.length) el.remove() })
+      applyTrigger()
+      return
+    }
+    const thread = findThread()
+    if (!thread) return
+    if (thread.hasAttribute('data-agy-supplier-thread')) {
+      const viewport = view.querySelector('[data-testid="autoscroll-viewport"]') || view.querySelector('.h-full.overflow-y-auto')
+      for (const container of new Set([thread.parentElement, viewport].filter(Boolean))) {
+        for (const sib of [...container.children]) {
+          if (sib === thread || sib.contains?.(thread)) continue
+          if (!sib.querySelector?.('[data-testid="user-input-step"], [data-testid="agent-response"], [data-turn-content], [data-agy-supplier-turn]')) {
+            sib.setAttribute('data-agy-supplier-hide-empty', 'true')
+          }
+        }
+      }
+    } else {
+      view.querySelectorAll('[data-agy-supplier-thread]').forEach(el => { if (el !== thread && !el.children.length) el.remove() })
+    }
+    let changed = false
+    for (const stored of history) {
       const liveEntry = state.liveTurns.get(stored.id)
       const turn = liveEntry && liveEntry.convId === current ? liveEntry.turn : stored
-      if (!existing.has(turn.id)) {
-        const node = renderTurn(turn, { convId: current })
-        findThread()?.appendChild(node)
-        appended = true
+      let node = document.querySelector(`[data-agy-supplier-turn="${safeEscape(turn.id)}"][data-agy-supplier-conversation="${safeEscape(current)}"]`)
+      if (!node) {
+        node = renderTurn(turn, { convId: current })
+        thread.appendChild(node)
+        changed = true
+      } else if (node.parentElement !== thread) {
+        thread.appendChild(node)
+        changed = true
       }
     }
-    if (appended) scrollConversationToBottom()
+    if (changed) scrollConversationToBottom()
     applyTrigger()
   }
 
@@ -1107,8 +1237,9 @@
     if (!turn) return
     const live = state.liveTurns.get(id)
     if (live && live.convId === targetConvId) {
-      if (live.turn.trace && !('trace' in patch)) turn.trace = live.turn.trace
-      if (live.turn.answer && !('answer' in patch)) turn.answer = live.turn.answer
+      if (live?.turn?.trace && !('trace' in patch)) turn.trace = live.turn.trace
+      if (live?.turn?.answer && !('answer' in patch)) turn.answer = live.turn.answer
+      if (Array.isArray(live?.turn?.tools) && !('tools' in patch)) turn.tools = live.turn.tools
     }
     Object.assign(turn, patch)
     writeHistory(history, key)
@@ -1120,6 +1251,8 @@
       const oldDetails = el.querySelector('.agy-supplier-thinking')
       const wasOpen = Boolean(oldDetails && (oldDetails.open || oldDetails.hasAttribute('open')))
       const oldTraceScroll = oldDetails?.querySelector('.trace')?.scrollTop || 0
+      const oldTools = el.querySelector('.agy-supplier-tools')
+      const wasToolsOpen = Boolean(oldTools && (oldTools.open || oldTools.hasAttribute('open')))
       const replacement = renderTurn(turn, { convId: targetConvId })
       if (wasOpen) {
         const newDetails = replacement.querySelector('.agy-supplier-thinking')
@@ -1128,6 +1261,13 @@
           newDetails.setAttribute('open', '')
           const newTrace = newDetails.querySelector('.trace')
           if (newTrace) newTrace.scrollTop = oldTraceScroll
+        }
+      }
+      if (wasToolsOpen) {
+        const newTools = replacement.querySelector('.agy-supplier-tools')
+        if (newTools) {
+          newTools.open = true
+          newTools.setAttribute('open', '')
         }
       }
       el.replaceWith(replacement)
@@ -1222,6 +1362,7 @@
       conversationId: targetConvId,
       ref: selected.ref,
       reasoning,
+      toolsMode: state.mixConfig?.chatToolsMode || 'web_readonly',
       messages: await collectContext(prompt),
       system: 'You are a helpful assistant answering inside the Antigravity chat box through a custom supplier model. Be concise, accurate, and format code in Markdown fenced blocks.',
     }
@@ -1365,6 +1506,65 @@
       }
       return true
     },
+    toolEvent(requestId, ev, convId) {
+      if (!ev || !ev.name) return false
+      const targetConvId = convId || state.requestConversations.get(requestId) || conversationId()
+      let live = state.liveTurns.get(requestId)
+      if (!live) {
+        const stored = readHistory(historyKeyFor(targetConvId)).find(t => t.id === requestId)
+        if (!stored) return false
+        live = { convId: targetConvId, turn: { ...stored }, lastWrite: 0 }
+        state.liveTurns.set(requestId, live)
+      }
+      const list = Array.isArray(live.turn.tools) ? [...live.turn.tools] : []
+      const idx = list.findIndex(item => item.id === ev.id)
+      if (idx >= 0) list[idx] = { ...list[idx], ...ev }
+      else list.push(ev)
+      live.turn.tools = list
+      touchWatchdog(requestId, targetConvId)
+      if (Date.now() - live.lastWrite >= 400) flushLiveTurn(requestId)
+      if (targetConvId === conversationId()) {
+        const turnEl = document.querySelector(`[data-agy-supplier-turn="${safeEscape(requestId)}"]`)
+        if (turnEl) {
+          const shouldScroll = isNearBottom()
+          const assistant = turnEl.querySelector('.agy-supplier-assistant')
+          const body = turnEl.querySelector('.agy-supplier-body')
+          let toolsEl = turnEl.querySelector('.agy-supplier-tools')
+          if (!toolsEl) {
+            toolsEl = document.createElement('details')
+            toolsEl.className = 'agy-supplier-tools'
+            toolsEl.append(document.createElement('summary'), Object.assign(document.createElement('div'), { className: 'agy-supplier-tools-list' }))
+            assistant?.insertBefore(toolsEl, body)
+          }
+          const running = list.find(t => t.status === 'running')
+          const names = [...new Set(list.map(t => t.name))].slice(0, 4).join(', ')
+          toolsEl.querySelector('summary').textContent = running
+            ? `正在调用 ${running.name}… (${list.length})`
+            : `工具调用 · ${list.length} 次 (${names})`
+          const tList = toolsEl.querySelector('.agy-supplier-tools-list')
+          tList.replaceChildren(...list.map(item => {
+            const row = document.createElement('div')
+            row.className = 'agy-supplier-tool-item'
+            const dot = document.createElement('span')
+            dot.className = 'agy-supplier-tool-dot'
+            dot.setAttribute('data-status', item.status || 'running')
+            const txt = document.createElement('span')
+            const argHint = item.args?.query || item.args?.url || item.args?.path || item.args?.pattern || item.args?.command || ''
+            txt.textContent = `${item.name}${argHint ? `(${String(argHint).slice(0, 50)})` : ''}${item.summary ? ` → ${item.summary}` : ''}`
+            row.append(dot, txt)
+            return row
+          }))
+          if (body && !live.turn.answer && running) {
+            body.textContent = `正在执行 ${running.name}…`
+            const caret = document.createElement('span')
+            caret.className = 'agy-supplier-caret'
+            body.appendChild(caret)
+          }
+          if (shouldScroll) scrollConversationToBottom()
+        }
+      }
+      return true
+    },
     complete(requestId, text, convId, trace) {
       const targetConvId = convId || state.requestConversations.get(requestId) || conversationId()
       const live = state.liveTurns.get(requestId)
@@ -1433,7 +1633,10 @@
       document.querySelectorAll('[data-agy-supplier-suppress-native-check]').forEach(el => {
         el.removeAttribute('data-agy-supplier-suppress-native-check')
       })
-      document.querySelectorAll('[data-agy-supplier-menu],[data-agy-supplier-turn],[data-agy-supplier-status],#agy-supplier-style').forEach(el => el.remove())
+      document.querySelectorAll('[data-agy-supplier-hide-empty]').forEach(el => {
+        el.removeAttribute('data-agy-supplier-hide-empty')
+      })
+      document.querySelectorAll('[data-agy-supplier-menu],[data-agy-supplier-thread],[data-agy-supplier-turn],[data-agy-supplier-status],#agy-supplier-style').forEach(el => el.remove())
       delete globalThis.__agySupplier
       delete globalThis.__agySupplierHost
     },
@@ -1548,6 +1751,7 @@
       const next = readHistory(key).filter(item => item.id !== id)
       writeHistory(next, key)
       document.querySelector(`[data-agy-supplier-turn="${safeEscape(id)}"]`)?.remove()
+      syncTurns()
       return
     }
     const mixToggle = event.target.closest?.('[data-agy-supplier-mix-toggle]')
@@ -1555,6 +1759,13 @@
       event.preventDefault()
       event.stopImmediatePropagation()
       toggleMixConfig(mixToggle.getAttribute('data-agy-supplier-mix-toggle'))
+      return
+    }
+    const chatToolsBtn = event.target.closest?.('[data-agy-supplier-chat-tools]')
+    if (chatToolsBtn) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      setChatToolsMode(chatToolsBtn.getAttribute('data-agy-supplier-chat-tools'))
       return
     }
     const effort = event.target.closest?.('[data-agy-supplier-effort]')
@@ -1605,8 +1816,27 @@
   window.addEventListener('click', onClick, true)
   window.addEventListener?.('popstate', onPopState)
   let menuScheduled = false
+  let turnsScheduled = false
+  const scheduleTurnsSync = () => {
+    if (turnsScheduled) return
+    turnsScheduled = true
+    setTimeout(() => { turnsScheduled = false; syncTurns() }, 40)
+  }
   state.observers.push(new MutationObserver(() => {
     syncConversationChange()
+    const view = document.querySelector('[data-testid="conversation-view"]')
+    if (view) {
+      const current = conversationId()
+      const hist = readHistory(historyKeyFor(current))
+      if (hist.length) {
+        const thread = findThread()
+        const needsSync = !thread || hist.some(t => {
+          const el = document.querySelector(`[data-agy-supplier-turn="${safeEscape(t.id)}"][data-agy-supplier-conversation="${safeEscape(current)}"]`)
+          return !el || el.parentElement !== thread
+        })
+        if (needsSync) scheduleTurnsSync()
+      }
+    }
     const trigger = findTrigger()
     if (trigger && state.selected && !trigger.hasAttribute('data-agy-supplier-active')) applyTrigger()
     const panel = document.querySelector('[data-testid="model-selector-panel"]')
@@ -1622,6 +1852,7 @@
   globalThis.__agySupplierHost = {
     delta: (id, text, convId) => hostApi.delta(id, text, convId),
     reasoning: (id, text, convId) => hostApi.reasoning(id, text, convId),
+    toolEvent: (id, ev, convId) => hostApi.toolEvent(id, ev, convId),
     stopped: (id, convId) => hostApi.stopped(id, convId),
     complete: (id, text, convId, trace) => hostApi.complete(id, text, convId, trace),
     error: (id, message, convId) => hostApi.error(id, message, convId),

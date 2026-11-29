@@ -63,6 +63,11 @@ class FakeElement {
     else this.children.splice(idx, 0, child)
     return child
   }
+  prepend(...nodes) {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      if (nodes[i]) this.insertBefore(nodes[i], this.children[0] || null)
+    }
+  }
   remove() {
     if (!this.parentElement) return
     const i = this.parentElement.children.indexOf(this)
@@ -549,8 +554,14 @@ describe('runtime.js DOM, routing, streaming, context, and UX fixes', () => {
     env.clickEl(blindToggle)
     assert.equal(env.panel.querySelector('[data-agy-supplier-mix-toggle="blindReviewMix"]').getAttribute('aria-checked'), 'true')
     assert.equal(env.trigger.getAttribute('data-agy-supplier-mix-on'), 'true')
-    assert.deepEqual(env.bridgeCalls.at(-1), { type: 'setMixConfig', blindReviewMix: true, swarmMix: false })
-    assert.deepEqual(JSON.parse(env.localStorage.getItem('agySupplierMixConfig')), { blindReviewMix: true, swarmMix: false })
+    assert.deepEqual(env.bridgeCalls.at(-1), { type: 'setMixConfig', blindReviewMix: true, swarmMix: false, chatToolsMode: 'web_readonly' })
+    assert.deepEqual(JSON.parse(env.localStorage.getItem('agySupplierMixConfig')), { blindReviewMix: true, swarmMix: false, chatToolsMode: 'web_readonly' })
+
+    const fullBtn = env.panel.querySelector('[data-agy-supplier-chat-tools="full"]')
+    assert.ok(fullBtn)
+    env.clickEl(fullBtn)
+    assert.equal(env.sandbox.__agySupplier.state().mixConfig.chatToolsMode, 'full')
+    assert.equal(env.bridgeCalls.at(-1).chatToolsMode, 'full')
 
     env.clickEl(env.panel.querySelector('[data-agy-supplier-mix-toggle="swarmMix"]'))
     assert.equal(env.sandbox.__agySupplier.state().mixConfig.swarmMix, true)
@@ -562,6 +573,70 @@ describe('runtime.js DOM, routing, streaming, context, and UX fixes', () => {
     assert.equal(env.trigger.getAttribute('data-agy-supplier-mix-on'), 'true')
     env.sandbox.__agySupplier.dispose()
     assert.equal(env.trigger.getAttribute('data-agy-supplier-mix-on'), null)
+    env.cleanup()
+  })
+
+  it('renders live toolEvent progress and collapsible tool trace in chat turns', async () => {
+    const env = createHarness()
+    env.clickEl(env.panel.querySelector('[data-agy-supplier-item]'))
+    await env.sendText('search online')
+    const reqId = env.bridgeCalls[0].requestId
+
+    assert.equal(env.sandbox.__agySupplierHost.toolEvent(reqId, { id: 't1', name: 'web_search', args: { query: 'Node 24' }, status: 'running' }, 'convA'), true)
+    assert.match(env.doc.querySelector('.agy-supplier-body').textContent, /正在执行 web_search/)
+    assert.match(env.doc.querySelector('.agy-supplier-tools summary').textContent, /正在调用 web_search/)
+
+    env.sandbox.__agySupplierHost.toolEvent(reqId, { id: 't1', name: 'web_search', args: { query: 'Node 24' }, status: 'ok', summary: '6 条结果' }, 'convA')
+    env.sandbox.__agySupplierHost.complete(reqId, 'Found Node 24 info', 'convA')
+    const toolsSummary = env.doc.querySelector('.agy-supplier-tools summary')
+    assert.match(toolsSummary.textContent, /工具调用 · 1 次/)
+    assert.match(env.doc.querySelector('.agy-supplier-tools-list').textContent, /6 条结果/)
+    env.cleanup()
+  })
+
+  it('keeps supplier turns visible in autoscroll-viewport across async mount, empty placeholder, and conversation switching', async () => {
+    const env = createHarness({
+      seedLocalStorage: {
+        'agySupplierHistory:convA': JSON.stringify([
+          { id: 'tA', prompt: 'Q in A', answer: 'Visible answer A', pending: false },
+        ]),
+      },
+    })
+    // Simulate real Antigravity DOM: empty-state inside autoscroll-viewport, no .gap-y-3 yet
+    env.view.replaceChildren()
+    const viewport = env.view.appendChild(env.doc.createElement('div'))
+    viewport.setAttribute('data-testid', 'autoscroll-viewport')
+    const col = viewport.appendChild(env.doc.createElement('div'))
+    col.className = 'mx-auto w-full'
+    const emptyState = col.appendChild(env.doc.createElement('div'))
+    emptyState.className = 'h-full flex items-center justify-center'
+    emptyState.textContent = 'Empty welcome'
+
+    // Switch away to convB (no history), then back to convA
+    env.location.pathname = '/c/convB'
+    env.listeners.win.find(l => l.type === 'popstate').fn()
+    assert.equal(env.doc.querySelectorAll('[data-agy-supplier-turn]').length, 0)
+
+    env.location.pathname = '/c/convA'
+    env.listeners.win.find(l => l.type === 'popstate').fn()
+    const supThread = env.doc.querySelector('[data-agy-supplier-thread]')
+    assert.ok(supThread)
+    assert.equal(supThread.parentElement, col)
+    assert.equal(emptyState.getAttribute('data-agy-supplier-hide-empty'), 'true')
+    assert.ok(supThread.querySelector('[data-agy-supplier-turn="tA"]'))
+    assert.equal(viewport.scrollTop, viewport.scrollHeight)
+
+    // Now simulate React asynchronously mounting native .gap-y-3 thread later:
+    // syncTurns must reparent tA into real native .gap-y-3 and restore emptyState attribute
+    const nativeThread = col.appendChild(env.doc.createElement('div'))
+    nativeThread.className = 'relative flex flex-col gap-y-3'
+    env.sandbox.__agySupplier.setCatalog([{ id: 'p1', name: 'workbuddy', protocol: 'openai', models: [{ ref: 'p1::glm-5.3', label: 'workbuddy / glm-5.3', provider: 'workbuddy', model: 'glm-5.3' }] }])
+    const movedTurn = nativeThread.querySelector('[data-agy-supplier-turn="tA"]')
+    assert.ok(movedTurn, 'tA must be reparented into native .gap-y-3 thread when it appears')
+    assert.equal(emptyState.getAttribute('data-agy-supplier-hide-empty'), null)
+
+    env.sandbox.__agySupplier.dispose()
+    assert.equal(env.doc.querySelector('[data-agy-supplier-thread]'), null)
     env.cleanup()
   })
 })

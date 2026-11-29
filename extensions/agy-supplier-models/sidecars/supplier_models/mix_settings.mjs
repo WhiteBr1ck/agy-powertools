@@ -9,10 +9,14 @@ export function defaultMixStore() {
     || join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-supplier-models', 'mix-settings.json')
 }
 
+const CHAT_TOOLS_MODES = new Set(['off', 'web_readonly', 'full'])
+
 export function normalizeMixConfig(raw) {
+  const mode = String(raw?.chatToolsMode || '').trim()
   return {
     blindReviewMix: Boolean(raw?.blindReviewMix),
     swarmMix: Boolean(raw?.swarmMix),
+    chatToolsMode: CHAT_TOOLS_MODES.has(mode) ? mode : 'web_readonly',
     updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : '',
   }
 }

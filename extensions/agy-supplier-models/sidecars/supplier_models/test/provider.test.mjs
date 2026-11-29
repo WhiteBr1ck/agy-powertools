@@ -16,6 +16,7 @@ import {
   publicCatalog,
   reasoningBudget,
   streamCompletion,
+  streamTurnWithTools,
 } from '../provider.mjs'
 
 let server
@@ -295,5 +296,62 @@ describe('provider.mjs streaming, reasoning, and error handling', () => {
       onDelta: d => { partial += d },
     }))
     assert.equal(partial, 'part1')
+  })
+
+  it('streams tool_calls + text/reasoning deltas in streamTurnWithTools across all 4 protocols', async () => {
+    const toolDef = [{ name: 'web_search', description: 'search', parameters: { type: 'object', properties: { query: { type: 'string' } } } }]
+
+    // 1. OpenAI SSE split tool_calls
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write('data: {"choices":[{"delta":{"reasoning_content":"think","tool_calls":[{"index":0,"id":"c1","function":{"name":"web_","arguments":"{\\"qu"}}]}}]}\n\n')
+      res.write('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"search","arguments":"ery\\":\\"ai\\"}"}}]}}]}\n\n')
+      res.end('data: [DONE]\n\n')
+    }
+    let rOai = ''
+    const oai = await streamTurnWithTools({
+      ref: 'p1::m1', messages: [{ role: 'user', content: 'hi' }], tools: toolDef,
+      providers: mkProviders('openai'), onReasoning: d => { rOai += d },
+    })
+    assert.equal(rOai, 'think')
+    assert.deepEqual(oai.toolCalls, [{ id: 'c1', name: 'web_search', arguments: { query: 'ai' } }])
+
+    // 2. OpenAI Responses SSE function_call_arguments.delta
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write('data: {"type":"response.output_item.added","item":{"id":"it1","type":"function_call","call_id":"rc1","name":"web_search","arguments":""}}\n\n')
+      res.write('data: {"type":"response.function_call_arguments.delta","item_id":"it1","delta":"{\\"query\\":\\"node\\"}"}\n\n')
+      res.end('data: {"type":"response.completed"}\n\n')
+    }
+    const resp = await streamTurnWithTools({
+      ref: 'p1::m1', messages: [{ role: 'user', content: 'hi' }], tools: toolDef,
+      providers: mkProviders('openai-responses'),
+    })
+    assert.deepEqual(resp.toolCalls, [{ id: 'rc1', name: 'web_search', arguments: { query: 'node' } }])
+
+    // 3. Anthropic SSE input_json_delta
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write('data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu1","name":"web_search","input":{}}}\n\n')
+      res.write('data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":\\"claude\\"}"}}\n\n')
+      res.end('data: {"type":"content_block_stop","index":0}\n\n')
+    }
+    const anth = await streamTurnWithTools({
+      ref: 'p1::m1', messages: [{ role: 'user', content: 'hi' }], tools: toolDef,
+      providers: mkProviders('anthropic'),
+    })
+    assert.deepEqual(anth.toolCalls, [{ id: 'tu1', name: 'web_search', arguments: { query: 'claude' } }])
+
+    // 4. Gemini SSE functionCall
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end('data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"gp"},{"functionCall":{"name":"web_search","args":{"query":"gem"}}}]}}]}\n\n')
+    }
+    const gem = await streamTurnWithTools({
+      ref: 'p1::m1', messages: [{ role: 'user', content: 'hi' }], tools: toolDef,
+      providers: mkProviders('gemini', `${baseUrl}/v1beta`),
+    })
+    assert.equal(gem.reasoning, 'gp')
+    assert.deepEqual(gem.toolCalls, [{ id: 'gem_fc_0', name: 'web_search', arguments: { query: 'gem' } }])
   })
 })

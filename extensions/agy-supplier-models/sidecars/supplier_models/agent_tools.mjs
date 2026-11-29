@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { webFetch, webSearch } from './web_tools.mjs'
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build'])
 const MAX_READ_BYTES = 32 * 1024
@@ -18,7 +19,7 @@ const DANGEROUS_COMMAND_PATTERNS = [
   { re: /\bgit\s+push\s+(?:--force|-f)\b/i, reason: '禁止 git 强推 (push --force)' },
   { re: /\bgit\s+reset\s+--hard\b/i, reason: '禁止 git reset --hard 破坏工作区' },
   { re: /\bgit\s+clean\s+-[a-z]*f[a-z]*d/i, reason: '禁止 git clean 强制清扫未跟踪文件' },
-  { re: /ai-providers\.json|\.gemini[\\/]antigravity|\.ssh[\\/]id_|\.aws[\\/]credentials|ANTIGRAVITY_CSRF_TOKEN/i, reason: '禁止访问敏感凭据或 Antigravity 内部配置路径' },
+  { re: /ai-providers\.json|\.gemini[\\/](?:antigravity[\\/](?:plugin_data|sidecar_data|lib|browser_sandbox)|config[\\/])|\.ssh[\\/]id_|\.aws[\\/]credentials|ANTIGRAVITY_CSRF_TOKEN/i, reason: '禁止访问敏感凭据或 Antigravity 内部配置路径' },
 ]
 
 export function checkCommandPolicy(command) {
@@ -80,91 +81,148 @@ export function resolveSafePath(rootDir, targetPath = '.') {
   }
 }
 
-export function getToolDefinitions({ mode = 'read_only', allowCommands = false } = {}) {
-  const defs = [
-    {
-      name: 'list_dir',
-      description: 'List files and subdirectories inside the workspace.',
-      parameters: {
-        type: 'object',
-        properties: {
-          path: { type: 'string', description: 'Relative directory path inside workspace (default ".").' },
-          maxDepth: { type: 'integer', description: 'Max recursion depth (1-5, default 2).' },
-          maxEntries: { type: 'integer', description: 'Max entries to return (1-500, default 200).' },
-        },
-      },
-    },
-    {
-      name: 'search_files',
-      description: 'Search text or regex matches across files inside the workspace.',
-      parameters: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: 'Search string or regex pattern.' },
-          path: { type: 'string', description: 'Relative subdirectory or file path (default ".").' },
-          isRegex: { type: 'boolean', description: 'Interpret query as RegExp (default false).' },
-          maxResults: { type: 'integer', description: 'Max matched lines (1-200, default 50).' },
-        },
-        required: ['query'],
-      },
-    },
-    {
-      name: 'read_file',
-      description: 'Read line-numbered UTF-8 file contents from the workspace.',
-      parameters: {
-        type: 'object',
-        properties: {
-          path: { type: 'string', description: 'Relative file path inside workspace.' },
-          startLine: { type: 'integer', description: '1-based start line (default 1).' },
-          endLine: { type: 'integer', description: '1-based inclusive end line (default startLine + 199).' },
-        },
-        required: ['path'],
-      },
-    },
-  ]
+export function getToolDefinitions({ mode = 'read_only', allowCommands = false, allowWeb = true, hasWorkspace = true } = {}) {
+  const defs = []
 
-  if (mode === 'workspace_write') {
+  if (allowWeb) {
     defs.push(
       {
-        name: 'write_file',
-        description: 'Create or overwrite a UTF-8 file inside the workspace.',
+        name: 'web_search',
+        description: 'Search the public internet for current documentation, news, errors, or references.',
         parameters: {
           type: 'object',
           properties: {
-            path: { type: 'string', description: 'Relative file path inside workspace.' },
-            content: { type: 'string', description: 'Full file content to write.' },
+            query: { type: 'string', description: 'Search query keywords.' },
+            maxResults: { type: 'integer', description: 'Number of results (1-10, default 6).' },
           },
-          required: ['path', 'content'],
+          required: ['query'],
         },
       },
       {
-        name: 'edit_file',
-        description: 'Replace an exact target string in an existing workspace file.',
+        name: 'web_fetch',
+        description: 'Fetch and extract readable text from a public http/https webpage or JSON endpoint.',
         parameters: {
           type: 'object',
           properties: {
-            path: { type: 'string', description: 'Relative file path inside workspace.' },
-            target: { type: 'string', description: 'Exact existing text to replace.' },
-            replacement: { type: 'string', description: 'Replacement text.' },
-            replaceAll: { type: 'boolean', description: 'Replace all occurrences (default false).' },
+            url: { type: 'string', description: 'Public http:// or https:// URL to fetch.' },
+            maxChars: { type: 'integer', description: 'Max characters to return (500-40000, default 16000).' },
           },
-          required: ['path', 'target', 'replacement'],
+          required: ['url'],
         },
       },
     )
-    if (allowCommands) {
-      defs.push({
-        name: 'run_command',
-        description: 'Run a shell command with cwd set to the workspace root.',
+  }
+
+  if (hasWorkspace) {
+    defs.push(
+      {
+        name: 'list_dir',
+        description: 'List files and subdirectories inside the workspace.',
         parameters: {
           type: 'object',
           properties: {
-            command: { type: 'string', description: 'Shell command to execute.' },
-            timeoutMs: { type: 'integer', description: 'Timeout in ms (5000-120000, default 30000).' },
+            path: { type: 'string', description: 'Relative directory path inside workspace (default ".").' },
+            maxDepth: { type: 'integer', description: 'Max recursion depth (1-5, default 2).' },
+            maxEntries: { type: 'integer', description: 'Max entries to return (1-500, default 200).' },
           },
-          required: ['command'],
         },
-      })
+      },
+      {
+        name: 'find_files',
+        description: 'Find files in the workspace by filename substring or glob pattern (e.g. "*.mjs", "config").',
+        parameters: {
+          type: 'object',
+          properties: {
+            pattern: { type: 'string', description: 'Filename glob (with * / ?) or case-insensitive substring.' },
+            path: { type: 'string', description: 'Relative subdirectory inside workspace (default ".").' },
+            maxResults: { type: 'integer', description: 'Max paths to return (1-200, default 60).' },
+          },
+          required: ['pattern'],
+        },
+      },
+      {
+        name: 'search_files',
+        description: 'Search text or regex matches across files inside the workspace.',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Search string or regex pattern.' },
+            path: { type: 'string', description: 'Relative subdirectory or file path (default ".").' },
+            isRegex: { type: 'boolean', description: 'Interpret query as RegExp (default false).' },
+            maxResults: { type: 'integer', description: 'Max matched lines (1-200, default 50).' },
+          },
+          required: ['query'],
+        },
+      },
+      {
+        name: 'read_file',
+        description: 'Read line-numbered UTF-8 file contents from the workspace.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Relative file path inside workspace.' },
+            startLine: { type: 'integer', description: '1-based start line (default 1).' },
+            endLine: { type: 'integer', description: '1-based inclusive end line (default startLine + 199).' },
+          },
+          required: ['path'],
+        },
+      },
+    )
+
+    if (mode === 'workspace_write') {
+      defs.push(
+        {
+          name: 'write_file',
+          description: 'Create or overwrite a UTF-8 file inside the workspace.',
+          parameters: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: 'Relative file path inside workspace.' },
+              content: { type: 'string', description: 'Full file content to write.' },
+            },
+            required: ['path', 'content'],
+          },
+        },
+        {
+          name: 'edit_file',
+          description: 'Replace an exact target string in an existing workspace file.',
+          parameters: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: 'Relative file path inside workspace.' },
+              target: { type: 'string', description: 'Exact existing text to replace.' },
+              replacement: { type: 'string', description: 'Replacement text.' },
+              replaceAll: { type: 'boolean', description: 'Replace all occurrences (default false).' },
+            },
+            required: ['path', 'target', 'replacement'],
+          },
+        },
+        {
+          name: 'delete_file',
+          description: 'Delete an existing file inside the workspace.',
+          parameters: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: 'Relative file path inside workspace.' },
+            },
+            required: ['path'],
+          },
+        },
+      )
+      if (allowCommands) {
+        defs.push({
+          name: 'run_command',
+          description: 'Run a shell command with cwd set to the workspace root.',
+          parameters: {
+            type: 'object',
+            properties: {
+              command: { type: 'string', description: 'Shell command to execute.' },
+              timeoutMs: { type: 'integer', description: 'Timeout in ms (5000-120000, default 30000).' },
+            },
+            required: ['command'],
+          },
+        })
+      }
     }
   }
   return defs
@@ -176,13 +234,38 @@ function clamp(value, min, max, fallback) {
   return Math.max(min, Math.min(max, Math.floor(n)))
 }
 
+function globToRegex(pattern) {
+  const raw = String(pattern || '').trim()
+  if (!raw) return null
+  if (!/[*?]/.test(raw)) return null
+  const escaped = raw.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
+  return new RegExp(`^${escaped}$`, 'i')
+}
+
 function execShell(command, cwd, timeout, env) {
   return new Promise(resolve => {
-    const file = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh'
-    const args = process.platform === 'win32'
+    if (process.platform !== 'win32') {
+      execFile('/bin/sh', ['-c', command], { cwd, timeout, maxBuffer: 1024 * 1024, env }, (error, stdout, stderr) => {
+        const code = error
+          ? (typeof error.code === 'number' ? error.code : (error.killed ? 'TIMEOUT' : 1))
+          : 0
+        resolve({ code, stdout: String(stdout || ''), stderr: String(stderr || ''), killed: Boolean(error?.killed) })
+      })
+      return
+    }
+    const needsPowerShell = /\b(?:Get|Set|New|Remove|Test|Select|Out|ForEach|Where|ConvertTo|ConvertFrom|Invoke|Start|Stop)-[A-Za-z]+|\$env:|\$PSVersionTable|\|\s*Out-String/i.test(command)
+    const file = needsPowerShell ? 'powershell.exe' : (process.env.COMSPEC || 'cmd.exe')
+    const args = needsPowerShell
       ? ['-NoProfile', '-NonInteractive', '-Command', command]
-      : ['-c', command]
-    execFile(file, args, { cwd, timeout, maxBuffer: 1024 * 1024, windowsHide: true, env }, (error, stdout, stderr) => {
+      : ['/d', '/s', '/c', `"${command}"`]
+    execFile(file, args, {
+      cwd,
+      timeout,
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
+      windowsVerbatimArguments: !needsPowerShell,
+      env,
+    }, (error, stdout, stderr) => {
       const code = error
         ? (typeof error.code === 'number' ? error.code : (error.killed ? 'TIMEOUT' : 1))
         : 0
@@ -193,7 +276,7 @@ function execShell(command, cwd, timeout, env) {
 
 function buildCompactDiff(beforeText, afterText) {
   const before = beforeText === null ? [] : String(beforeText).split(/\r?\n/)
-  const after = String(afterText || '').split(/\r?\n/)
+  const after = afterText === null ? [] : String(afterText).split(/\r?\n/)
   let prefix = 0
   while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix++
   let suffix = 0
@@ -217,11 +300,21 @@ function buildCompactDiff(beforeText, afterText) {
   }
 }
 
-export function createToolExecutor({ cwd, mode = 'read_only', allowCommands = false, redact = s => s, auditLog = defaultAuditLog() } = {}) {
-  const rootReal = resolveSafePath(cwd, '.').absPath
+export function createToolExecutor({
+  cwd = '',
+  mode = 'read_only',
+  allowCommands = false,
+  allowWeb = true,
+  redact = s => s,
+  auditLog = defaultAuditLog(),
+  fetchFn,
+} = {}) {
+  const hasWorkspace = Boolean(String(cwd || '').trim())
+  const rootReal = hasWorkspace ? resolveSafePath(cwd, '.').absPath : ''
   const normalizedMode = mode === 'workspace_write' ? 'workspace_write' : 'read_only'
-  const canCmd = normalizedMode === 'workspace_write' && Boolean(allowCommands)
-  const definitions = getToolDefinitions({ mode: normalizedMode, allowCommands: canCmd })
+  const canCmd = hasWorkspace && normalizedMode === 'workspace_write' && Boolean(allowCommands)
+  const canWeb = allowWeb !== false
+  const definitions = getToolDefinitions({ mode: normalizedMode, allowCommands: canCmd, allowWeb: canWeb, hasWorkspace })
   const filesModified = new Set()
   const originalSnapshots = new Map()
 
@@ -232,6 +325,31 @@ export function createToolExecutor({ cwd, mode = 'read_only', allowCommands = fa
 
   async function execute(name, args = {}) {
     try {
+      if (name === 'web_search') {
+        if (!canWeb) return { ok: false, output: 'Permission denied: 联网工具已禁用。', summary: '权限拒绝' }
+        const res = await webSearch({ query: args.query, maxResults: args.maxResults, fetchFn })
+        const lines = res.results.map((r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}${r.snippet ? `\n   ${r.snippet}` : ''}`).join('\n\n')
+        return {
+          ok: true,
+          output: `Search results via ${res.source} for "${res.query}":\n\n${lines}`,
+          summary: `${res.results.length} 条结果 (${res.source})`,
+        }
+      }
+
+      if (name === 'web_fetch') {
+        if (!canWeb) return { ok: false, output: 'Permission denied: 联网工具已禁用。', summary: '权限拒绝' }
+        const res = await webFetch({ url: args.url, maxChars: args.maxChars, fetchFn })
+        return {
+          ok: true,
+          output: `Fetched ${res.url} (${res.status}, ${res.contentType || 'unknown'}):\n\n${res.text}`,
+          summary: `${res.status} (${res.text.length}字)`,
+        }
+      }
+
+      if (!hasWorkspace) {
+        return { ok: false, output: `Tool unavailable (${name}): 当前未关联本地工作区，仅可使用联网工具 (web_search / web_fetch)。`, summary: '无工作区' }
+      }
+
       if (name === 'list_dir') {
         const { absPath, relPath } = resolveSafePath(rootReal, args.path || '.')
         const maxDepth = clamp(args.maxDepth, 1, 5, 2)
@@ -254,6 +372,38 @@ export function createToolExecutor({ cwd, mode = 'read_only', allowCommands = fa
         walk(absPath, '', 1)
         const header = `Directory ${relPath} (${lines.length} entries):`
         return { ok: true, output: `${header}\n${lines.join('\n')}`, summary: `${relPath} (${lines.length}项)` }
+      }
+
+      if (name === 'find_files') {
+        const pattern = String(args.pattern || '').trim()
+        if (!pattern) return { ok: false, output: 'Error: pattern 不能为空', summary: '空模式' }
+        const { absPath, relPath } = resolveSafePath(rootReal, args.path || '.')
+        const maxResults = clamp(args.maxResults, 1, 200, 60)
+        const globRe = globToRegex(pattern)
+        const lower = pattern.toLowerCase()
+        const hits = []
+        const walk = (dir, prefix) => {
+          if (hits.length >= maxResults) return
+          for (const ent of readdirSync(dir, { withFileTypes: true })) {
+            if (hits.length >= maxResults) break
+            if (ent.isDirectory() && SKIP_DIRS.has(ent.name)) continue
+            const childRel = prefix === '.' ? ent.name : `${prefix}/${ent.name}`
+            if (ent.isDirectory()) {
+              walk(path.join(dir, ent.name), childRel)
+            } else if (ent.isFile()) {
+              const matched = globRe
+                ? (globRe.test(ent.name) || globRe.test(childRel))
+                : childRel.toLowerCase().includes(lower)
+              if (matched) hits.push(childRel)
+            }
+          }
+        }
+        walk(absPath, relPath)
+        return {
+          ok: true,
+          output: hits.length ? hits.join('\n') : `No files matched "${pattern}".`,
+          summary: `${hits.length} 个文件`,
+        }
       }
 
       if (name === 'search_files') {
@@ -306,8 +456,11 @@ export function createToolExecutor({ cwd, mode = 'read_only', allowCommands = fa
       if (name === 'read_file') {
         if (!args.path) return { ok: false, output: 'Error: path 不能为空', summary: '缺少路径' }
         const { absPath, relPath } = resolveSafePath(rootReal, args.path)
+        if (!existsSync(absPath)) {
+          return { ok: false, output: `File not found: ${relPath}. Use find_files or list_dir to locate the right path.`, summary: '文件不存在' }
+        }
         const st = statSync(absPath)
-        if (!st.isFile()) return { ok: false, output: `Error: 不是文件: ${relPath}`, summary: '非文件' }
+        if (!st.isFile()) return { ok: false, output: `Error: ${relPath} 是目录而非文件，请改用 list_dir`, summary: '非文件' }
         const lines = readFileSync(absPath, 'utf8').split(/\r?\n/)
         const start = clamp(args.startLine, 1, Math.max(1, lines.length), 1)
         const end = clamp(args.endLine, start, lines.length, Math.min(lines.length, start + 199))
@@ -359,6 +512,21 @@ export function createToolExecutor({ cwd, mode = 'read_only', allowCommands = fa
         return { ok: true, output: `Edited ${relPath} (${args.replaceAll ? count : 1} replacement).`, summary: `编辑 ${relPath}` }
       }
 
+      if (name === 'delete_file') {
+        if (normalizedMode !== 'workspace_write') {
+          return { ok: false, output: 'Permission denied: 当前处于 read_only 模式，禁止删除文件。', summary: '权限拒绝' }
+        }
+        if (!args.path) return { ok: false, output: 'Error: path 不能为空', summary: '缺少路径' }
+        const { absPath, relPath } = resolveSafePath(rootReal, args.path)
+        if (!existsSync(absPath) || !statSync(absPath).isFile()) {
+          return { ok: false, output: `Error: 文件不存在或不是文件: ${relPath}`, summary: '未找到文件' }
+        }
+        captureSnapshot(absPath, relPath)
+        unlinkSync(absPath)
+        filesModified.add(relPath)
+        return { ok: true, output: `Deleted ${relPath}.`, summary: `删除 ${relPath}` }
+      }
+
       if (name === 'run_command') {
         if (!canCmd) {
           return { ok: false, output: 'Permission denied: 未启用 allowCommands 或处于 read_only 模式，禁止执行命令。', summary: '权限拒绝' }
@@ -391,17 +559,19 @@ export function createToolExecutor({ cwd, mode = 'read_only', allowCommands = fa
     const out = []
     for (const relPath of [...filesModified].slice(0, 10)) {
       const before = originalSnapshots.has(relPath) ? originalSnapshots.get(relPath) : null
-      let after = ''
+      let after = null
+      let deleted = false
       try {
         const { absPath } = resolveSafePath(rootReal, relPath)
-        after = existsSync(absPath) ? readFileSync(absPath, 'utf8') : ''
+        if (existsSync(absPath)) after = readFileSync(absPath, 'utf8')
+        else deleted = true
       } catch {
         continue
       }
       const diff = buildCompactDiff(before, after)
       out.push({
         path: relPath,
-        action: before === null ? 'created' : 'modified',
+        action: deleted ? 'deleted' : (before === null ? 'created' : 'modified'),
         addedLines: diff.addedLines,
         removedLines: diff.removedLines,
         preview: diff.preview,
@@ -412,8 +582,10 @@ export function createToolExecutor({ cwd, mode = 'read_only', allowCommands = fa
 
   return {
     cwd: rootReal,
+    hasWorkspace,
     mode: normalizedMode,
     allowCommands: canCmd,
+    allowWeb: canWeb,
     definitions,
     execute,
     getModifiedFiles: () => [...filesModified],

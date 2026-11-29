@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { createToolExecutor } from './agent_tools.mjs'
 import { defaultHealthStore, recordFailure, recordSuccess } from './health.mjs'
-import { completeTurn, loadCatalog, redactText, resolveModelRef } from './provider.mjs'
+import { loadCatalog, redactText, resolveModelRef, streamTurnWithTools } from './provider.mjs'
 
 const MAX_SESSIONS = 30
 const sessions = new Map()
@@ -47,6 +47,7 @@ function persistSession(session, sessionsDir = defaultSessionsDir()) {
       cwd: session.cwd,
       mode: session.mode,
       allowCommands: session.allowCommands,
+      allowWeb: session.allowWeb,
       reasoning: session.reasoning,
       system: session.system,
       protocolMessages: session.protocolMessages,
@@ -99,9 +100,10 @@ function hydrateSession(sessionId, { sessionsDir = defaultSessionsDir(), provide
   if (!raw) return null
   const provider = resolveModelRef(raw.ref, providers)
   const executor = createToolExecutor({
-    cwd: raw.cwd,
+    cwd: raw.cwd || '',
     mode: raw.mode,
     allowCommands: raw.allowCommands,
+    allowWeb: raw.allowWeb !== false,
     redact: s => redactText(s, providers),
     auditLog,
   })
@@ -113,6 +115,7 @@ function hydrateSession(sessionId, { sessionsDir = defaultSessionsDir(), provide
     cwd: executor.cwd,
     mode: executor.mode,
     allowCommands: executor.allowCommands,
+    allowWeb: executor.allowWeb,
     reasoning: String(raw.reasoning || ''),
     system: String(raw.system || ''),
     executor,
@@ -130,23 +133,33 @@ function hydrateSession(sessionId, { sessionsDir = defaultSessionsDir(), provide
   return session
 }
 
-function buildDefaultSystem({ cwd, mode, allowCommands }) {
-  const perm = mode === 'workspace_write'
-    ? (allowCommands ? 'You may read, write/edit workspace files, and run commands inside the workspace.' : 'You may read and write/edit workspace files, but command execution is disabled.')
-    : 'You are in READ-ONLY mode: only inspect files/directories; do not claim to have modified files.'
-  return [
-    `You are a specialized third-party subagent collaborating with Antigravity inside workspace: ${cwd}.`,
-    perm,
-    'Use the provided tools to verify file contents and results directly instead of guessing. Never fabricate file paths, contents, or command output.',
-    'When finished, respond concisely with the concrete findings, changes made, and verification evidence.',
-  ].join('\n')
+function buildDefaultSystem({ cwd, hasWorkspace, mode, allowCommands, allowWeb }) {
+  const lines = []
+  if (hasWorkspace) {
+    lines.push(`You are a specialized third-party subagent collaborating with Antigravity inside workspace: ${cwd}.`)
+    if (mode === 'workspace_write') {
+      lines.push(allowCommands
+        ? 'You may read, find/search, write/edit/delete workspace files, and run commands inside the workspace.'
+        : 'You may read, find/search, and write/edit/delete workspace files, but command execution is disabled.')
+    } else {
+      lines.push('You are in READ-ONLY workspace mode: only inspect files/directories; do not claim to have modified files.')
+    }
+  } else {
+    lines.push('You are a specialized third-party subagent collaborating with Antigravity (no local workspace attached).')
+  }
+  if (allowWeb) {
+    lines.push('You have internet access via `web_search` and `web_fetch` tools—use them proactively when asked for online information, docs, or URLs.')
+  }
+  lines.push('Use the provided tools directly instead of guessing. Never fabricate file paths, webpage contents, or command output.')
+  lines.push('When finished, respond concisely with concrete findings, changes made, and verification evidence.')
+  return lines.join('\n')
 }
 
-function appendUserMessage(session, text) {
-  if (session.protocol === 'gemini') {
-    session.protocolMessages.push({ role: 'user', parts: [{ text }] })
+export function appendUserMessageToProtocol(protocol, protocolMessages, text) {
+  if (protocol === 'gemini') {
+    protocolMessages.push({ role: 'user', parts: [{ text }] })
   } else {
-    session.protocolMessages.push({ role: 'user', content: text })
+    protocolMessages.push({ role: 'user', content: text })
   }
 }
 
@@ -164,8 +177,8 @@ function appendAssistantFinal(session, res) {
   }
 }
 
-function appendToolRound(session, res, toolResults) {
-  if (session.protocol === 'openai') {
+export function appendToolRoundToProtocol(protocol, protocolMessages, res, toolResults) {
+  if (protocol === 'openai') {
     const toolCallsPayload = res.rawAssistant?.tool_calls?.length
       ? res.rawAssistant.tool_calls
       : res.toolCalls.map(tc => ({
@@ -173,22 +186,22 @@ function appendToolRound(session, res, toolResults) {
         type: 'function',
         function: { name: tc.name, arguments: JSON.stringify(tc.arguments || {}) },
       }))
-    session.protocolMessages.push({
+    protocolMessages.push({
       role: 'assistant',
       content: res.rawAssistant?.content ?? (res.text || null),
       tool_calls: toolCallsPayload,
     })
     for (const tr of toolResults) {
-      session.protocolMessages.push({ role: 'tool', tool_call_id: tr.id, content: tr.output })
+      protocolMessages.push({ role: 'tool', tool_call_id: tr.id, content: tr.output })
     }
     return
   }
-  if (session.protocol === 'openai-responses') {
+  if (protocol === 'openai-responses') {
     if (res.rawOutput?.length) {
-      session.protocolMessages.push(...res.rawOutput)
+      protocolMessages.push(...res.rawOutput)
     } else {
       for (const tc of res.toolCalls) {
-        session.protocolMessages.push({
+        protocolMessages.push({
           type: 'function_call',
           call_id: tc.id,
           name: tc.name,
@@ -197,16 +210,16 @@ function appendToolRound(session, res, toolResults) {
       }
     }
     for (const tr of toolResults) {
-      session.protocolMessages.push({ type: 'function_call_output', call_id: tr.id, output: tr.output })
+      protocolMessages.push({ type: 'function_call_output', call_id: tr.id, output: tr.output })
     }
     return
   }
-  if (session.protocol === 'anthropic') {
+  if (protocol === 'anthropic') {
     const blocks = res.rawContent?.length
       ? res.rawContent
       : res.toolCalls.map(tc => ({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.arguments || {} }))
-    session.protocolMessages.push({ role: 'assistant', content: blocks })
-    session.protocolMessages.push({
+    protocolMessages.push({ role: 'assistant', content: blocks })
+    protocolMessages.push({
       role: 'user',
       content: toolResults.map(tr => ({
         type: 'tool_result',
@@ -220,8 +233,8 @@ function appendToolRound(session, res, toolResults) {
   const modelParts = res.rawParts?.length
     ? res.rawParts
     : res.toolCalls.map(tc => ({ functionCall: { name: tc.name, args: tc.arguments || {} } }))
-  session.protocolMessages.push({ role: 'model', parts: modelParts })
-  session.protocolMessages.push({
+  protocolMessages.push({ role: 'model', parts: modelParts })
+  protocolMessages.push({
     role: 'user',
     parts: toolResults.map(tr => ({
       functionResponse: {
@@ -233,8 +246,8 @@ function appendToolRound(session, res, toolResults) {
 }
 
 async function executeLoop(session, {
-  maxTurns = 12,
-  timeoutMs = 180_000,
+  maxTurns = 20,
+  timeoutMs = 300_000,
   providers,
   onProgress,
   includeReasoning = false,
@@ -242,8 +255,8 @@ async function executeLoop(session, {
   sessionsDir = defaultSessionsDir(),
 } = {}) {
   const startedAt = Date.now()
-  const turnLimit = Math.max(1, Math.min(30, Math.floor(Number(maxTurns) || 12)))
-  const deadlineMs = Math.max(5000, Math.min(600_000, Math.floor(Number(timeoutMs) || 180_000)))
+  const turnLimit = Math.max(1, Math.min(40, Math.floor(Number(maxTurns) || 20)))
+  const deadlineMs = Math.max(5000, Math.min(900_000, Math.floor(Number(timeoutMs) || 300_000)))
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new Error(`子 Agent 运行超时（${Math.round(deadlineMs / 1000)} 秒）`)), deadlineMs)
   const reasoningParts = []
@@ -259,13 +272,14 @@ async function executeLoop(session, {
       turnsUsed = turn
       onProgress?.({ progress: turn, total: turnLimit, message: `第 ${turn}/${turnLimit} 轮：请求 ${session.ref}` })
       const turnStart = Date.now()
-      const res = await completeTurn({
+      const res = await streamTurnWithTools({
         ref: session.provider,
         messages: session.protocolMessages,
         system: session.system,
         reasoning: session.reasoning,
         tools: session.executor.definitions,
         signal: controller.signal,
+        idleTimeoutMs: Math.min(120_000, deadlineMs),
         providers,
       })
       recordSuccess(session.ref, Date.now() - turnStart, healthStore)
@@ -310,7 +324,7 @@ async function executeLoop(session, {
         toolResults.push({ id: tc.id, name: tc.name, ok: result.ok, output: result.output })
         onProgress?.({ progress: turn, total: turnLimit, message: `第 ${turn}/${turnLimit} 轮：完成 ${tc.name} (${result.summary})` })
       }
-      appendToolRound(session, res, toolResults)
+      appendToolRoundToProtocol(session.protocol, session.protocolMessages, res, toolResults)
       session.updatedAt = Date.now()
       persistSession(session, sessionsDir)
     }
@@ -356,13 +370,14 @@ function storeSession(session) {
 export async function runSupplierAgent({
   ref,
   task,
-  cwd,
+  cwd = '',
   mode = 'read_only',
   allowCommands = false,
+  allowWeb = true,
   reasoning = '',
   system = '',
-  maxTurns = 12,
-  timeoutMs = 180_000,
+  maxTurns = 20,
+  timeoutMs = 300_000,
   includeReasoning = false,
   sessionId,
   providers = loadCatalog(),
@@ -379,6 +394,7 @@ export async function runSupplierAgent({
     cwd,
     mode,
     allowCommands,
+    allowWeb,
     redact: s => redactText(s, providers),
     auditLog,
   })
@@ -391,6 +407,7 @@ export async function runSupplierAgent({
     cwd: executor.cwd,
     mode: executor.mode,
     allowCommands: executor.allowCommands,
+    allowWeb: executor.allowWeb,
     reasoning: String(reasoning || ''),
     system: String(system || '').trim() || buildDefaultSystem(executor),
     executor,
@@ -405,15 +422,15 @@ export async function runSupplierAgent({
     updatedAt: Date.now(),
   }
   storeSession(session)
-  appendUserMessage(session, prompt)
+  appendUserMessageToProtocol(session.protocol, session.protocolMessages, prompt)
   return executeLoop(session, { maxTurns, timeoutMs, providers, onProgress, includeReasoning, healthStore, sessionsDir })
 }
 
 export async function continueSupplierAgent({
   sessionId,
   prompt,
-  maxTurns = 12,
-  timeoutMs = 180_000,
+  maxTurns = 20,
+  timeoutMs = 300_000,
   includeReasoning = false,
   providers = loadCatalog(),
   onProgress,
@@ -425,7 +442,7 @@ export async function continueSupplierAgent({
   if (!session) throw new Error(`subagent session not found: ${sessionId}`)
   const text = String(prompt || '').trim()
   if (!text) throw new Error('prompt 不能为空')
-  appendUserMessage(session, text)
+  appendUserMessageToProtocol(session.protocol, session.protocolMessages, text)
   return executeLoop(session, { maxTurns, timeoutMs, providers, onProgress, includeReasoning, healthStore, sessionsDir })
 }
 
@@ -440,6 +457,7 @@ export function getAgentSession(sessionId, { sessionsDir = defaultSessionsDir() 
       cwd: mem.cwd,
       mode: mem.mode,
       allowCommands: mem.allowCommands,
+      allowWeb: mem.allowWeb,
       status: mem.status,
       turnsCompleted: mem.toolTrace.length,
       filesModified: mergedFilesModified(mem),
@@ -460,6 +478,7 @@ export function getAgentSession(sessionId, { sessionsDir = defaultSessionsDir() 
     cwd: raw.cwd,
     mode: raw.mode,
     allowCommands: Boolean(raw.allowCommands),
+    allowWeb: raw.allowWeb !== false,
     status: raw.status,
     turnsCompleted: Array.isArray(raw.toolTrace) ? raw.toolTrace.length : 0,
     filesModified: Array.isArray(raw.filesModified) ? raw.filesModified : [],
