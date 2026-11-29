@@ -960,3 +960,39 @@ test('PR #155 native-host proxy.detect RPC returns detected proxies locally and 
   assert.deepEqual(sshRes.reply, { ok: false, code: 'SSH_UNSUPPORTED' });
   assert.equal(/[\u4e00-\u9fff]/.test(JSON.stringify(sshRes.reply)), false);
 });
+
+test('betaSidebarTitleTranslate and betaSidebarTitleTranslateSince default safely, validate values, and stay non-portable', () => {
+  assert.equal(DEFAULT_SETTINGS.betaSidebarTitleTranslate, false);
+  assert.equal(DEFAULT_SETTINGS.betaSidebarTitleTranslateSince, 0);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('betaSidebarTitleTranslate'), true);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('betaSidebarTitleTranslateSince'), true);
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-title-'));
+  try {
+    const store = createSettingsStore(directory);
+    assert.equal(store.get().betaSidebarTitleTranslate, false);
+    assert.equal(store.get().betaSidebarTitleTranslateSince, 0);
+    store.set({ betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: 1795940000123.9 });
+    const reloaded = createSettingsStore(directory).get();
+    assert.equal(reloaded.betaSidebarTitleTranslate, true);
+    assert.equal(reloaded.betaSidebarTitleTranslateSince, 1795940000123);
+    assert.throws(() => store.set({ betaSidebarTitleTranslate: 'yes' }));
+    assert.throws(() => store.set({ betaSidebarTitleTranslateSince: -1 }));
+    assert.throws(() => store.set({ betaSidebarTitleTranslateSince: '12345' }));
+
+    const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.17.3' });
+    assert.equal('betaSidebarTitleTranslate' in exported.settings, false);
+    assert.equal('betaSidebarTitleTranslateSince' in exported.settings, false);
+
+    const sanitized = sanitizeImportedSettings({
+      format: SETTINGS_EXPORT_FORMAT,
+      schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+      settings: { compact: false, betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: 1795940000000 }
+    });
+    assert.equal('betaSidebarTitleTranslate' in sanitized.patch, false);
+    assert.equal('betaSidebarTitleTranslateSince' in sanitized.patch, false);
+    assert.equal(sanitized.skippedKeys.includes('betaSidebarTitleTranslate'), true);
+    assert.equal(sanitized.skippedKeys.includes('betaSidebarTitleTranslateSince'), true);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

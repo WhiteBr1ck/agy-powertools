@@ -1123,6 +1123,12 @@ test('Issues #141, #145 & PR #143: native-host exposes proxy autoRelaunchState a
   const translateSingleCalls = [];
   let pendingBatchCtrl = null;
   let pendingThinkingCtrl = null;
+  let purgeCacheCalls = 0;
+  const convServiceUpdates = [];
+  const convServiceStore = new Map([
+    ['old-conv', { id: 'old-conv', metadata: { createTime: new Date(Date.now() - 3600_000).toISOString() }, annotations: { title: 'Old Conversation' } }],
+    ['new-conv', { id: 'new-conv', metadata: { createTime: new Date(Date.now() + 60_000).toISOString() }, annotations: { title: 'New English Title' } }]
+  ]);
   try {
     writeFileSync(portFile, '12388\n');
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
@@ -1161,7 +1167,7 @@ test('Issues #141, #145 & PR #143: native-host exposes proxy autoRelaunchState a
     });
 
     const mockTranslator = {
-      purgeCache() {},
+      purgeCache() { purgeCacheCalls += 1; },
       async translate(opts) {
         translateSingleCalls.push(opts);
         if (opts.text === 'HOLD_THINKING') {
@@ -1203,6 +1209,24 @@ test('Issues #141, #145 & PR #143: native-host exposes proxy autoRelaunchState a
       onStatus: () => {},
       discover: async () => [],
       translator: mockTranslator,
+      env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:51234', ANTIGRAVITY_CSRF_TOKEN: 'host-csrf' },
+      conversationServiceFetcher: async (url, init) => {
+        const method = String(url).split('/').pop();
+        const body = JSON.parse(init.body || '{}');
+        if (method === 'ListConversations') {
+          return { ok: true, status: 200, async json() { return { conversations: [...convServiceStore.values()] }; } };
+        }
+        if (method === 'GetConversation') {
+          return { ok: true, status: 200, async json() { return convServiceStore.get(body.conversationId); } };
+        }
+        if (method === 'UpdateConversation') {
+          convServiceUpdates.push(body);
+          const conv = convServiceStore.get(body.conversationId);
+          conv.annotations = { ...conv.annotations, ...body.annotations };
+          return { ok: true, status: 200, async json() { return conv; } };
+        }
+        throw new Error(`Unexpected ConversationService method: ${method}`);
+      },
       scheduleRelaunch: () => ({ scheduled: true, target: join(dataDir, 'Antigravity.exe') }),
       verifyRelaunch: async scheduled => ({ ...scheduled, scheduled: true, confirmed: true, manualRestartRequired: false }),
       connect: async wsUrl => {
@@ -1316,6 +1340,27 @@ test('Issues #141, #145 & PR #143: native-host exposes proxy autoRelaunchState a
     const thinkDone = await thinkingPromise;
     assert.equal(thinkDone.ok, true);
     assert.equal(thinkDone.text, 'DONE');
+
+    // 8. Independent betaSidebarTitleTranslate auto-renames new conversations via ConversationService without touching history or thinking cache
+    assert.equal(convServiceUpdates.length, 0);
+    purgeCacheCalls = 0;
+    const enabledTitleReply = await callRpc(15, {
+      method: 'settings.set',
+      settings: { betaThinkingTranslate: false, betaThinkingTrigger: 'manual', betaSidebarTitleTranslate: true }
+    });
+    assert.ok(enabledTitleReply.betaSidebarTitleTranslateSince > 0, 'Enabling betaSidebarTitleTranslate stamps cutoff');
+    assert.equal(purgeCacheCalls, 1, 'Turning off betaThinkingTranslate still purges thinking cache independently');
+
+    await stop.pollTitleRenamer();
+    assert.equal(convServiceStore.get('old-conv').annotations.title, 'Old Conversation');
+    assert.equal(convServiceStore.get('new-conv').annotations.title, 'ZH:New English Title');
+    assert.equal(convServiceUpdates.length, 1);
+    assert.equal(translateSingleCalls.at(-1).useCache, false);
+    assert.equal(translateSingleCalls.at(-1).kind, 'title');
+
+    purgeCacheCalls = 0;
+    await callRpc(16, { method: 'settings.set', settings: { betaSidebarTitleTranslate: false } });
+    assert.equal(purgeCacheCalls, 0, 'Disabling betaSidebarTitleTranslate does not touch thinking cache');
   } finally {
     await stop?.();
     globalThis.fetch = fetchBefore;

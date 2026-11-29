@@ -3065,6 +3065,67 @@ test('v2.17.2 UI: Progress supports failed/skipped & stops spinning when idle, N
   }
 });
 
+test('Settings Advanced renders independent betaSidebarTitleTranslate card with engine selector and search keywords', () => {
+  const changes = [];
+  const zhUi = createPanelHarness(null, {
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: false,
+    betaSidebarTitleTranslate: false,
+    betaThinkingEngine: 'free'
+  }, { onChange: p => changes.push({ ...p }) });
+  let tree = zhUi.renderSettings();
+  zhUi.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = zhUi.renderSettings();
+
+  const row = zhUi.find(tree, 'agy-setting-row-betaSidebarTitleTranslate');
+  const sw = zhUi.find(tree, 'agy-setting-betaSidebarTitleTranslate');
+  assert.ok(row && sw, 'betaSidebarTitleTranslate must render independently even when betaThinkingTranslate is OFF');
+  assert.equal(zhUi.find(tree, 'agy-setting-row-betaSidebarTitleOptions'), null);
+  const zhText = zhUi.collectText(row);
+  assert.ok(zhText.includes('新会话标题自动翻译'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(zhText), false);
+
+  sw.props.onCheckedChange(true);
+  assert.deepEqual(changes.at(-1), { betaSidebarTitleTranslate: true });
+
+  const openUi = createPanelHarness(null, {
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: false,
+    betaSidebarTitleTranslate: true,
+    betaThinkingEngine: 'free'
+  }, { onChange: p => changes.push({ ...p }) });
+  let openTree = openUi.renderSettings();
+  openUi.find(openTree, 'agy-settings-cat-beta').props.onClick();
+  openTree = openUi.renderSettings();
+  assert.ok(openUi.find(openTree, 'agy-setting-row-betaSidebarTitleOptions'));
+  assert.ok(openUi.find(openTree, 'agy-beta-title-engine-select'));
+  openUi.find(openTree, 'agy-beta-title-engine-select-ai').props.onClick();
+  assert.deepEqual(changes.at(-1), { betaThinkingEngine: 'ai' });
+
+  const enUi = createPanelHarness(null, {
+    enabled: true,
+    language: 'en',
+    betaThinkingTranslate: false,
+    betaSidebarTitleTranslate: true
+  });
+  let enTree = enUi.renderSettings();
+  enUi.find(enTree, 'agy-settings-cat-beta').props.onClick();
+  enTree = enUi.renderSettings();
+  const enText = enUi.collectText(enUi.find(enTree, 'agy-setting-row-betaSidebarTitleTranslate'));
+  assert.ok(enText.includes('Auto-translate new conversation titles'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(enText), false);
+
+  enUi.find(enTree, 'agy-settings-cat-general').props.onClick();
+  enTree = enUi.renderSettings();
+  for (const kw of ['会话标题', '新会话', '重命名', 'sidebar', 'title', 'rename']) {
+    enUi.find(enTree, 'agy-settings-search').props.onChange({ target: { value: kw } });
+    enTree = enUi.renderSettings();
+    assert.ok(enUi.find(enTree, 'agy-setting-row-betaSidebarTitleTranslate'), `Search "${kw}" must match betaSidebarTitleTranslate`);
+  }
+});
+
 test('Issue #160: Overview range picker auto-persists non-custom presets and skips persisting custom', () => {
   const now = Date.now();
   const sampleDash = {

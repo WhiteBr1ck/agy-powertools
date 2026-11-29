@@ -168,8 +168,13 @@ if (isDirectRun) {
     },
     onSetSettings: patch => {
       const prev = settings.get();
-      const next = settings.set(patch);
+      const nextPatch = patch && typeof patch === 'object' ? { ...patch } : patch;
+      if (nextPatch && nextPatch.betaSidebarTitleTranslate === true && !prev.betaSidebarTitleTranslate && !(Number(nextPatch.betaSidebarTitleTranslateSince) > 0)) {
+        nextPatch.betaSidebarTitleTranslateSince = Date.now();
+      }
+      const next = settings.set(nextPatch);
       if (prev.betaThinkingTranslate && !next.betaThinkingTranslate) stop.purgeTranslateCache?.();
+      stop.syncTitleRenamer?.();
       if (next.currency === 'CNY') void fxStore.refresh().catch(() => {});
       return next;
     },
