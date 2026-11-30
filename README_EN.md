@@ -204,6 +204,7 @@ Every option applies live across the 6 categorized tabs in **Powertools -> Setti
 | Sidebar running border beam | Off | Bottom sweep, Inner pulse, or Outer pulse on active sidebar chats (amber on approval wait) |
 | Sidebar running conversations group | Off | Pins active chats, subagents, and approval alerts at the top of the sidebar; hides when idle |
 | Conversations per project | `Default (6)` | Controls visible chats per project in the sidebar (`Default (6)`, `1-10`, or `Show all`) |
+| Show date and project in sidebar titles | Off | Displays the creation date and project, e.g. `12-01 Example project｜Write release notes`, while keeping the saved title |
 | Taskbar unread badge | On | Shows `(N)` unread count in the window and taskbar title when background chats finish |
 | Persistent outline / Keep Overview | On | Keeps the turn navigation rail visible and preserves Overview panel state across chats |
 | Pin Overview in narrow windows | Off | Keeps the right Overview panel docked in narrow windows (also toggleable via the Overview pin) |

@@ -8,6 +8,51 @@ const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.ur
 const monitorSrc = readFileSync(new URL('../lib/native-sidebar-monitor.js', import.meta.url), 'utf8');
 const uiSrc = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
 
+test('sidebar title context is opt-in and clears prefixes on reused rows or disposal', () => {
+  const attributes = new Map();
+  const label = {
+    textContent: 'Write release notes',
+    getAttribute: key => attributes.get(key),
+    setAttribute: (key, value) => attributes.set(key, value),
+    removeAttribute: key => attributes.delete(key)
+  };
+  let id = 'example';
+  const row = {
+    getAttribute: () => id,
+    querySelector: selector => selector === 'span.truncate' ? label : null
+  };
+  const document = {
+    querySelectorAll: selector => selector === '[data-testid="conversation-row-sidebar"][data-cascade-id]' ? [row] : []
+  };
+  const context = vm.createContext({ document, setTimeout, clearTimeout });
+  vm.runInContext(monitorSrc, context);
+  let enabled = false;
+  const monitor = context.__agySidebarMonitor({
+    document,
+    options: () => ({ enabled: true, sidebarTitleContext: enabled }),
+    adapter: { sidebarTitlePrefixes: ids => new Map([...ids].filter(value => value === 'example').map(value => [value, '12-01 Example｜'])) }
+  });
+  const prefix = 'data-agy-sidebar-title-prefix';
+  monitor.sync();
+  assert.equal(attributes.has(prefix), false);
+  enabled = true;
+  monitor.sync();
+  assert.equal(attributes.get(prefix), '12-01 Example｜');
+  assert.equal(label.textContent, 'Write release notes');
+  id = 'unavailable';
+  monitor.sync();
+  assert.equal(attributes.has(prefix), false);
+  id = 'example';
+  monitor.sync();
+  enabled = false;
+  monitor.sync();
+  assert.equal(attributes.has(prefix), false);
+  enabled = true;
+  monitor.sync();
+  monitor.dispose();
+  assert.equal(attributes.has(prefix), false);
+});
+
 function createMiniDom() {
   const makeEl = (tagName = 'DIV', props = {}) => {
     const attrs = new Map();
