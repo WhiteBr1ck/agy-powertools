@@ -9757,3 +9757,124 @@ test('PR #172: sidebarMonitor receives focus/unfocusedFinishedIds/preview helper
 
   p.context.__agyPowertools.dispose();
 });
+
+test('update.status failure does not stall on Preparing and autoInstallUpdates still surfaces failure banner (Issue #177)', async () => {
+  const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+  const intervals = [];
+  let statusReply = { status: 'failed', version: '2.99.0', error: '安装包包含无效或重复路径' };
+  const makeEl = tag => ({
+    tagName: tag.toUpperCase(),
+    dataset: {},
+    style: { setProperty() {}, removeProperty() {} },
+    attributes: new Map(),
+    listeners: new Map(),
+    children: [],
+    textContent: '',
+    isConnected: tag === 'body',
+    setAttribute(k, v) { this.attributes.set(k, String(v)); },
+    getAttribute(k) { return this.attributes.get(k) ?? null; },
+    removeAttribute(k) { this.attributes.delete(k); },
+    append(...nodes) {
+      for (const n of nodes) {
+        if (!n) continue;
+        if (typeof n === 'string') { this.textContent += n; continue; }
+        n.parentNode = this;
+        n.isConnected = this.isConnected;
+        this.children.push(n);
+      }
+    },
+    appendChild(n) { this.append(n); return n; },
+    remove() {
+      this.isConnected = false;
+      if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(c => c !== this);
+    },
+    addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, []); this.listeners.get(type).push(fn); },
+    querySelector: () => null,
+    querySelectorAll: () => []
+  });
+  const body = makeEl('body');
+  const settings = { enabled: true, autoCheckUpdates: true, autoInstallUpdates: true, language: 'zh-CN' };
+  let capturedEnv = null;
+  const ctx = vm.createContext({
+    document: {
+      readyState: 'complete',
+      head: makeEl('head'),
+      body,
+      documentElement: { toggleAttribute() {}, removeAttribute() {}, setAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+      createElement: tag => makeEl(tag),
+      addEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    window: { addEventListener() {}, removeEventListener() {} },
+    navigator: { userAgent: 'Antigravity/2.36.0' },
+    location: { pathname: '/c/conv-upd-177' },
+    AbortController,
+    React: { createElement: () => null, Fragment: 'fragment', useSyncExternalStore: (_, g) => g() },
+    ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+    HC: () => null,
+    __agyPanels: env => { capturedEnv = env; return { dispose() {} }; },
+    __agyInitialSettings: { ...settings },
+    __agyNativeAdapter: {
+      wrap: el => el,
+      installPage: () => true,
+      executionState: () => ({ conversationId: 'conv-upd-177', status: 1 }),
+      runningConversationIds: () => [],
+      capabilities: () => ({}),
+      setEnabled() {}, setStageUpdates() {}, setEfficientIO() {}, setContextLimit() {}, setSidebarProjectLimit() {},
+      dispose() {}
+    },
+    __agyPowertoolsHost: raw => {
+      const msg = JSON.parse(raw);
+      if (msg.method === 'settings.get') ctx.__agyPowertoolsReceive(msg.id, { ...settings });
+      else if (msg.method === 'update.autoCheck') ctx.__agyPowertoolsReceive(msg.id, { status: 'available', version: '2.99.0', canInstall: true, dismissedVersion: '', releaseUrl: 'https://github.com/test/repo/releases/tag/v2.99.0' });
+      else if (msg.method === 'update.install') ctx.__agyPowertoolsReceive(msg.id, { status: 'preparing', version: msg.version });
+      else if (msg.method === 'update.status') ctx.__agyPowertoolsReceive(msg.id, statusReply);
+      else if (msg.method === 'update.dismiss') ctx.__agyPowertoolsReceive(msg.id, { status: 'available', version: '2.99.0', dismissedVersion: msg.version });
+      else ctx.__agyPowertoolsReceive(msg.id, {});
+    },
+    MutationObserver: class { observe() {} disconnect() {} },
+    setInterval: (fn, ms) => { const item = { fn, ms, cleared: false }; intervals.push(item); return intervals.length; },
+    clearInterval: id => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
+    setTimeout: () => 1, clearTimeout() {}
+  });
+  vm.runInContext(source, ctx);
+  await new Promise(r => setImmediate(r));
+
+  const walk = (node, pred) => {
+    if (!node) return null;
+    if (pred(node)) return node;
+    for (const c of node.children || []) { const hit = walk(c, pred); if (hit) return hit; }
+    return null;
+  };
+  const collectText = node => !node ? '' : (node.textContent || '') + (node.children || []).map(collectText).join(' ');
+  const activeBanner = () => body.children.filter(c => c.dataset?.testid === 'agy-update-prompt-banner' && c.isConnected).at(-1) || null;
+
+  // Trigger silent auto-install -> starts 900ms poll, banner stays hidden while preparing
+  await capturedEnv.checkForUpdateNotice({ force: true });
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(activeBanner(), null, 'silent auto-install stays hidden while preparing');
+
+  // First poll receives { status: 'failed', error } without ok:false -> must NOT reject, must stop polling and surface failure banner
+  const pollTimer = intervals.find(i => i.ms === 900 && !i.cleared);
+  assert.ok(pollTimer, 'expected 900ms update status poll timer');
+  pollTimer.fn();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  assert.equal(pollTimer.cleared, true, 'poll timer stops once failed status arrives');
+  const failedBanner = activeBanner();
+  assert.ok(failedBanner, 'autoInstallUpdates failure must surface the error banner instead of staying hidden');
+  assert.match(collectText(failedBanner), /安装包包含无效或重复路径/);
+  assert.ok(walk(failedBanner, n => n.dataset?.testid === 'agy-update-banner-install'), 'retry button should be visible');
+
+  // Clicking Skip version dismisses the failed banner cleanly
+  const dismissBtn = walk(failedBanner, n => n.dataset?.testid === 'agy-update-banner-dismiss');
+  assert.ok(dismissBtn);
+  for (const fn of dismissBtn.listeners.get('click') || []) fn();
+  await new Promise(r => setImmediate(r));
+  assert.equal(activeBanner(), null, 'dismissing a failed update clears the banner');
+
+  ctx.__agyPowertools.dispose();
+});

@@ -5,6 +5,7 @@ import {join,resolve,parse as parsePath} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawn,spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+import {gzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName} from '../lib/package.mjs';
 import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath} from '../lib/lifecycle.mjs';
@@ -644,6 +645,150 @@ test('startUpdate reports RATE_LIMITED explicitly and succeeds via web fallback 
     assert.equal(started.version, newer.version);
     assert.equal(capturedPlan?.asset?.sha256, digest);
   } finally {
+    s.clean();
+  }
+});
+
+test('cross-version package validation allows future top-level entries and retired internal modules while rejecting unsafe paths, collisions, and symlinks', async () => {
+  const s = sandbox();
+  try {
+    const extraA = Buffer.from('{"future":true}\n');
+    const extraB = Buffer.from('export const ok = true;\n');
+    const futureBundle = structuredClone(newer);
+    futureBundle.files.push(
+      { path: 'future_manifest.json', sha256: sha256(extraA), data: extraA.toString('base64') },
+      { path: 'future_dir/module.mjs', sha256: sha256(extraB), data: extraB.toString('base64') }
+    );
+    assert.doesNotThrow(() => validatePackage(futureBundle, newer.version));
+
+    // Unsafe paths, dotfiles, traversal, Windows reserved names, trailing dots/spaces remain rejected
+    for (const unsafe of ['.hidden', '.git/config', '/etc/passwd', '../escape.js', 'future_dir/../escape.js', 'future_dir/NUL.txt', 'future_dir/COM\u00b9.txt', 'future_dir/bad.', 'future_dir/bad ']) {
+      const bad = structuredClone(newer);
+      const data = Buffer.from('x');
+      bad.files.push({ path: unsafe, sha256: sha256(data), data: data.toString('base64') });
+      assert.throws(() => validatePackage(bad, newer.version), /路径/, `Expected unsafe path to be rejected: ${unsafe}`);
+    }
+
+    // NFC Unicode equivalent duplicate paths and file-vs-directory collisions are rejected
+    const nfcDup = structuredClone(newer);
+    const sample = Buffer.from('hello\n');
+    nfcDup.files.push(
+      { path: 'extra/caf\u00e9.txt', sha256: sha256(sample), data: sample.toString('base64') },
+      { path: 'extra/Cafe\u0301.txt', sha256: sha256(sample), data: sample.toString('base64') }
+    );
+    assert.throws(() => validatePackage(nfcDup, newer.version), /重复路径/);
+
+    const dirConflict = structuredClone(newer);
+    dirConflict.files.push(
+      { path: 'extra/node', sha256: sha256(sample), data: sample.toString('base64') },
+      { path: 'extra/node/child.txt', sha256: sha256(sample), data: sample.toString('base64') }
+    );
+    assert.throws(() => validatePackage(dirConflict, newer.version), /文件与目录路径冲突/);
+
+    // Cross-version mode accepts retired internal modules while strict mode still enforces them
+    const refactoredBundle = structuredClone(futureBundle);
+    refactoredBundle.files = refactoredBundle.files.filter(f => f.path !== 'lib/translator.mjs');
+    assert.throws(() => validatePackage(refactoredBundle, newer.version), /缺少必要文件/);
+    assert.doesNotThrow(() => validatePackage(refactoredBundle, newer.version, { crossVersion: true }));
+
+    // runUpdateJob installs a cross-version bundle containing new top-level files and retired internal modules
+    await installPlugin({ home: s.home, bundle: older, stop });
+    const bytes = gzipSync(Buffer.from(JSON.stringify(refactoredBundle)));
+    const job = join(s.paths.data, 'jobs', 'cross-version-job');
+    mkdirSync(job, { recursive: true });
+    await runUpdateJob(
+      { format: 1, home: s.home, version: newer.version, job, asset: { name: releaseName(newer.version), url: 'https://github.com/test/project/releases/download/v2.14.0/pkg.bundle.gz', sha256: sha256(bytes) } },
+      { fetcher: async () => new Response(bytes), verify: async () => {} }
+    );
+    assert.equal(updateStatus(s.home).status, 'completed');
+    assert.equal(readFileSync(join(s.paths.installed, 'future_manifest.json'), 'utf8'), '{"future":true}\n');
+    assert.equal(readFileSync(join(s.paths.installed, 'future_dir', 'module.mjs'), 'utf8'), 'export const ok = true;\n');
+
+    // writePackage rejects symlinks on destination, parent, and inner target before writing any files
+    const external = join(s.root, 'external'), link = join(s.root, 'link'), stage = join(s.root, 'stage');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    mkdirSync(external);
+    symlinkSync(external, link, linkType);
+    assert.throws(() => writePackage(futureBundle, link), /符号链接/);
+    assert.throws(() => writePackage(futureBundle, join(link, 'stage')), /符号链接/);
+    mkdirSync(stage);
+    symlinkSync(external, join(stage, 'future_dir'), linkType);
+    assert.throws(() => writePackage(futureBundle, stage), /符号链接/);
+    assert.deepEqual(readdirSync(external), []);
+  } finally {
+    s.clean();
+  }
+});
+
+test('native-host update.status reads resolvedHome and returns ok:false for failed states; updateStatus detects crashed worker PID with log summary', async () => {
+  const s = sandbox();
+  const fetchBefore = globalThis.fetch;
+  let hostStop;
+  try {
+    mkdirSync(s.paths.data, { recursive: true });
+
+    // 1. Dead worker PID in update.lock + preparing > 5s transitions immediately to failed with worker log summary
+    const staleAt = Date.now() - 10_000;
+    writeFileSync(join(s.paths.data, 'update-state.json'), JSON.stringify({ status: 'preparing', version: newer.version, at: staleAt }));
+    writeFileSync(join(s.paths.data, 'update.lock'), JSON.stringify({ pid: 999999999, nonce: 'dead-worker-test' }));
+    writeFileSync(join(s.paths.data, 'update-worker.log'), 'Error: Cannot find module ./missing.mjs\n    at moduleJob\n');
+    const deadStatus = updateStatus(s.home, older.version);
+    assert.equal(deadStatus.status, 'failed');
+    assert.equal(deadStatus.version, newer.version);
+    assert.match(deadStatus.error || '', /更新进程异常退出/);
+    assert.match(deadStatus.error || '', /Cannot find module/);
+
+    // 2. native-host update.status reads resolvedHome and marks failed/rolled-back states with ok:false
+    const futureVer = '9.99.2';
+    atomicJson(join(s.paths.data, 'update-state.json'), { status: 'failed', version: futureVer, error: '安装包包含无效或重复路径', at: Date.now() });
+    const portFile = join(s.root, 'port');
+    const origin = 'https://127.0.0.1:5131';
+    writeFileSync(portFile, '12351\n');
+    writeFileSync(join(s.paths.data, 'settings.json'), JSON.stringify({ enabled: true }));
+    globalThis.fetch = async () => ({
+      json: async () => [{ id: 'w1', type: 'page', title: 'Antigravity', url: origin + '/c/a', webSocketDebuggerUrl: 'ws://127.0.0.1:12351/devtools/page/a' }]
+    });
+
+    let receiveEvent, lastReply;
+    hostStop = startNativeIntegration({
+      portFile,
+      dataDir: s.paths.data,
+      home: s.home,
+      parseSessionData: () => ({}),
+      onStatus: () => {},
+      discover: async () => [],
+      connect: async () => ({
+        socket: { addEventListener() {}, close() {} },
+        onEvent(cb) { receiveEvent = cb; },
+        async send(method, params) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (params?.expression?.startsWith('globalThis.__agyPowertoolsReceive?.(')) {
+            vm.runInNewContext(params.expression, { __agyPowertoolsReceive: (_id, data) => { lastReply = JSON.parse(JSON.stringify(data)); } });
+          }
+          return { result: { value: false } };
+        }
+      })
+    });
+
+    await hostStop.ready;
+    await receiveEvent({ method: 'Runtime.executionContextCreated', params: { context: { id: 1, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+    await receiveEvent({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agyPowertoolsHost',
+        executionContextId: 1,
+        payload: JSON.stringify({ id: 9, method: 'update.status' })
+      }
+    });
+
+    assert.equal(lastReply?.ok, false);
+    assert.equal(lastReply?.status, 'failed');
+    assert.equal(lastReply?.version, futureVer);
+    assert.equal(lastReply?.error, '安装包包含无效或重复路径');
+  } finally {
+    await hostStop?.();
+    globalThis.fetch = fetchBefore;
     s.clean();
   }
 });

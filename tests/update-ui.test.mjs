@@ -204,3 +204,71 @@ test('About auto-recovers from VERSION_CHANGED (both latest payload & check fall
   assert.equal(checkCalls3, 2);
   assert.ok(ui3.collectText(ui3.find(tree3, 'agy-install-update')).includes('2.16.0'));
 });
+
+test('About defers status polling while update.install is in flight and surfaces failed status with error details', async () => {
+  const states = [], effects = [], intervals = [];
+  let index = 0, resolveInstall;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    Fragment: 'fragment',
+    useState: initial => {
+      const n = index++;
+      if (!(n in states)) states[n] = typeof initial === 'function' ? initial() : initial;
+      return [states[n], value => { states[n] = typeof value === 'function' ? value(states[n]) : value; }];
+    },
+    useEffect: effect => effects.push(effect)
+  };
+  let pollStatus = { status: 'idle' };
+  const context = vm.createContext({
+    React,
+    document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } },
+    URL,
+    setInterval: (fn, ms) => { const item = { fn, ms, cleared: false }; intervals.push(item); return intervals.length; },
+    clearInterval: id => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
+    UP: 'row', TP: 'card', VP: 'section', Uy: 'button', k0: 'disclosure', dq: 'icon'
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), context);
+  const panels = context.__agyPanels({
+    version: '2.17.3',
+    project: { name: 'Agy Powertools' },
+    t: value => value,
+    options: () => ({ language: 'en' }),
+    request: async method => {
+      if (method === 'update.check') return { status: 'available', version: '2.18.0', canInstall: true, releaseUrl: 'https://github.com/test/project/releases/tag/v2.18.0' };
+      if (method === 'update.install') return new Promise(r => { resolveInstall = r; });
+      return pollStatus;
+    }
+  });
+  const render = () => { index = 0; effects.length = 0; return panels.About(); };
+  const find = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (node.props?.['data-testid'] === id) return node;
+    for (const value of [...(node.children || []), node.props?.label, node.props?.description, node.props?.rightElement]) {
+      for (const item of Array.isArray(value) ? value : [value]) { const hit = find(item, id); if (hit) return hit; }
+    }
+    return null;
+  };
+  const collectText = node => node == null || typeof node === 'boolean' ? '' : typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(collectText).join('') : typeof node === 'object' ? collectText(node.children) : '';
+
+  find(render(), 'agy-check-update').props.onClick(); await tick();
+  const treeAvail = render();
+  find(treeAvail, 'agy-install-update').props.onClick();
+  const treeSubmitting = render();
+  assert.ok(collectText(find(treeSubmitting, 'agy-install-status')).includes('Preparing update…'));
+  effects[2]();
+  assert.equal(intervals.length, 0, 'must not start polling interval before update.install settles');
+
+  resolveInstall({ status: 'preparing', version: '2.18.0' });
+  await tick();
+  render();
+  effects[2]();
+  assert.equal(intervals.length, 1, 'starts 1000ms status poll after update.install resolves');
+
+  pollStatus = { ok: false, status: 'failed', version: '2.18.0', error: '安装包包含无效或重复路径' };
+  intervals[0].fn();
+  await tick();
+  const treeFailed = render();
+  assert.match(collectText(find(treeFailed, 'agy-install-status')), /Update failed\. Try again later\. \(安装包包含无效或重复路径\)/);
+  assert.equal(find(treeFailed, 'agy-install-update').props.disabled, false);
+  assert.ok(find(treeFailed, 'agy-about-recheck'));
+});
