@@ -2717,16 +2717,25 @@ test('Cold-start Side Question async hydration never auto-calls model, while per
   controller.sync();
   await flushMicrotasks();
 
-  // DOM steps hydrate after transcript count -> must NOT auto-trigger beta.predictIntent!
+  // DOM steps hydrate after transcript count even with more DOM step nodes (4 > 2) -> must NOT auto-trigger!
   const sqMsgHost = h('div', {},
-    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Old side question')),
-    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Old side reply'))
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Old side question 1')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Old side reply 1')),
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Old side question 2')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Old side reply 2'))
   );
   sqPane.insertBefore(sqMsgHost, sqPane.firstChild);
   controller.sync();
   await flushMicrotasks();
   assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 0, 'Cold hydration of historical side question must never auto-call model');
   assert.equal(sqWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // If React detaches/re-renders a restored overlay on startup, sync() cleanly re-attaches it!
+  const prevMainOverlay = mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.ok(prevMainOverlay);
+  prevMainOverlay.remove();
+  controller.sync();
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Restored main suggestion');
 
   // 2) Switching to another historical Side Question that DID have a persisted prediction restores it via beta.lookupPredict with 0 model calls!
   sqId = 'sq-restored';

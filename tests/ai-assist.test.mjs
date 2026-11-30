@@ -2928,6 +2928,7 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     stop = startNativeIntegration({
       portFile,
       dataDir,
+      home: dir,
       wsl: false,
       onStatus() {},
       parseSessionData: () => ({}),
@@ -3199,6 +3200,24 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     // Verify prediction was persisted to disk with 0600 semantics and reload works across restart
     const persistedRaw = readFileSync(join(dataDir, 'intent-predict-cache.json'), 'utf8');
     assert.ok(persistedRaw.includes('Run the test suite next'));
+
+    // Disk transcript fallback matches persisted prediction even if DOM turns differ on restart
+    const convBetaLogs = join(dir, '.gemini', 'antigravity', 'brain', 'conv-beta', '.system_generated', 'logs');
+    mkdirSync(convBetaLogs, { recursive: true });
+    writeFileSync(join(convBetaLogs, 'transcript.jsonl'), [
+      JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>\nDone with backend\n</USER_REQUEST>' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'Backend is ready.' })
+    ].join('\n') + '\n', 'utf8');
+    const lookupMismatchDom = await rpc({
+      method: 'beta.lookupPredict',
+      conversationId: 'conv-beta',
+      turnId: 'turn-changed-dom',
+      language: 'en',
+      turns: [{ user: 'Done with backend', assistant: 'Backend is ready. [collapsed]' }]
+    });
+    assert.equal(lookupMismatchDom.ok, true);
+    assert.equal(lookupMismatchDom.hit, true);
+    assert.equal(lookupMismatchDom.suggestion, 'Run the test suite next');
 
     const lookupDismissed = await rpc({
       method: 'beta.lookupPredict',
