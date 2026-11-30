@@ -2347,3 +2347,160 @@ test('Inline activity translation translates steps/focus/loading/summaries, pres
   assert.equal(externalTipSpan.getAttribute('data-pt-tip'), 'Native Powertools Tip');
   assert.equal(timers.pendingCount(), 0);
 });
+
+// ---------------------------------------------------------------------------
+// 20. Composer Prompt Enhancer (Augment-style button, in-place rewrite, undo, abort, shortcut)
+// ---------------------------------------------------------------------------
+test('Composer Prompt Enhancer mounts next to Send, rewrites in place, restores via Undo, aborts on cancel/edit, and supports Alt+Shift+E', async () => {
+  const harness = createHarness({
+    betaPromptEnhance: true,
+    betaComposerPredict: false,
+    betaThinkingTranslate: false
+  }, { useFakeTimers: true });
+  const { h, document, timers, requests, flushMicrotasks } = harness;
+
+  const convView = h('div', { 'data-testid': 'conversation-view' });
+  const userStep = h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Check login redirect'));
+  const agentStep = h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Found auth guard in src/router.ts.'));
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const sendBtn = h('button', { type: 'button', 'data-testid': 'send-button', 'aria-label': 'Send message' }, 'Send');
+  const footer = h('div', { className: 'composer-footer' }, sendBtn);
+  const inputBox = h('div', { 'data-testid': 'agent-input-box' }, editor);
+  const card = h('div', { className: 'surface-composer-card' }, inputBox, footer);
+  convView.appendChild(userStep);
+  convView.appendChild(agentStep);
+  convView.appendChild(card);
+  document.body.appendChild(convView);
+
+  let replacedViaAdapter = [];
+  let restoredViaAdapter = [];
+  harness.env.adapter = {
+    workspaceUri: cid => (cid === 'conv-enh' ? 'file:///workspace/demo' : ''),
+    readComposerDraft: el => ({
+      text: el.textContent,
+      snapshot: { json: `{"draft":${JSON.stringify(el.textContent)}}`, text: el.textContent }
+    }),
+    replaceComposerText: (text, el) => {
+      replacedViaAdapter.push(text);
+      el.textContent = text;
+      return true;
+    },
+    restoreComposerSnapshot: (snap, el) => {
+      restoredViaAdapter.push(snap);
+      el.textContent = snap.text;
+      return true;
+    }
+  };
+
+  let pendingEnhance = null;
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.enhancePrompt') {
+      return new Promise(resolve => { pendingEnhance = { resolve, params }; });
+    }
+    return { ok: true };
+  });
+  harness.setConvId('conv-enh');
+
+  const controller = harness.api.mountBetaAi(harness.env);
+
+  // 1. Mounted right before Send button; disabled while composer is empty
+  const bar = document.querySelector('[data-testid="agy-composer-enhance-bar"]');
+  const btn = document.querySelector('[data-testid="agy-composer-enhance-btn"]');
+  const undoBtn = document.querySelector('[data-testid="agy-composer-enhance-undo"]');
+  assert.ok(bar && btn && undoBtn);
+  assert.equal(bar.nextSibling, sendBtn, 'Enhance bar must sit right before Send button');
+  assert.equal(btn.disabled, true);
+  assert.equal(undoBtn.style.display, 'none');
+
+  // 2. Typing enables the button immediately
+  editor.textContent = '帮我修一下登录跳转问题';
+  document.dispatchEvent({ type: 'input', target: editor });
+  assert.equal(btn.disabled, false);
+
+  // 3. Clicking triggers beta.enhancePrompt with draft, workspaceUri, and recent turns
+  btn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.ok(pendingEnhance);
+  assert.equal(pendingEnhance.params.draft, '帮我修一下登录跳转问题');
+  assert.equal(pendingEnhance.params.workspaceUri, 'file:///workspace/demo');
+  assert.equal(pendingEnhance.params.turns.length, 1);
+  assert.equal(btn.getAttribute('data-phase'), 'loading');
+  assert.equal(btn.disabled, false, 'Loading button remains clickable to cancel');
+
+  // 4. Resolve -> replaces draft via adapter and shows Undo button
+  pendingEnhance.resolve({
+    ok: true,
+    enhanced: '排查 src/router.ts 中的登录态重定向逻辑，修复死循环并补充单元测试。'
+  });
+  pendingEnhance = null;
+  await flushMicrotasks();
+  assert.equal(editor.textContent, '排查 src/router.ts 中的登录态重定向逻辑，修复死循环并补充单元测试。');
+  assert.equal(replacedViaAdapter.length, 1);
+  assert.equal(btn.getAttribute('data-phase'), 'idle');
+  assert.equal(undoBtn.style.display, '');
+
+  // 5. Clicking Undo restores exact original snapshot via adapter and hides Undo button
+  undoBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.equal(editor.textContent, '帮我修一下登录跳转问题');
+  assert.equal(restoredViaAdapter.length, 1);
+  assert.equal(restoredViaAdapter[0].json, '{"draft":"帮我修一下登录跳转问题"}');
+  assert.equal(undoBtn.style.display, 'none');
+
+  // 6. Alt+Shift+E shortcut triggers enhance; clicking again while loading aborts cleanly
+  document.activeElement = editor;
+  document.dispatchEvent({
+    type: 'keydown',
+    key: 'E',
+    altKey: true,
+    shiftKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    target: editor,
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  await flushMicrotasks();
+  assert.ok(pendingEnhance);
+  const abortedReqId = pendingEnhance.params.reqId;
+  btn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.ok(requests.some(r => r.method === 'beta.abortEnhance' && r.params.reqId === abortedReqId));
+  // Late resolution after cancel must not overwrite draft
+  pendingEnhance.resolve({ ok: true, enhanced: 'STALE OVERWRITE' });
+  pendingEnhance = null;
+  await flushMicrotasks();
+  assert.equal(editor.textContent, '帮我修一下登录跳转问题');
+
+  // 7. Editing draft while in-flight aborts and preserves user edits
+  btn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.ok(pendingEnhance);
+  const editedReqId = pendingEnhance.params.reqId;
+  editor.textContent = '改成只排查 token 刷新';
+  document.dispatchEvent({ type: 'input', target: editor });
+  assert.ok(requests.some(r => r.method === 'beta.abortEnhance' && r.params.reqId === editedReqId));
+  pendingEnhance.resolve({ ok: true, enhanced: 'STALE AFTER EDIT' });
+  pendingEnhance = null;
+  await flushMicrotasks();
+  assert.equal(editor.textContent, '改成只排查 token 刷新');
+
+  // 8. Error response surfaces inline alert without losing draft, and auto-dismisses
+  btn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  pendingEnhance.resolve({ ok: false, code: 'model-not-configured', error: 'No model' });
+  pendingEnhance = null;
+  await flushMicrotasks();
+  const errEl = document.querySelector('[data-testid="agy-composer-enhance-error"]');
+  assert.equal(errEl.style.display, '');
+  assert.match(errEl.textContent, /自定义 AI 模型/);
+  assert.equal(editor.textContent, '改成只排查 token 刷新');
+  timers.advance(5100);
+  assert.equal(errEl.style.display, 'none');
+
+  // 9. Turn running disables button; dispose removes all injected nodes cleanly
+  harness.setRunning(true);
+  controller.sync();
+  assert.equal(btn.disabled, true);
+  controller.dispose();
+  assert.equal(document.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+  assert.equal(timers.pendingCount(), 0);
+});

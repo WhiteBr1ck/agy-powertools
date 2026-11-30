@@ -6801,9 +6801,16 @@ test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and dispos
   await new Promise(r => setImmediate(r));
   assert.equal(hostCalls.filter(c => c.method === 'beta.ensureLoaded').length, 1);
 
+  // Turning off predict and enabling ONLY betaPromptEnhance keeps Beta AI mounted (and disposes when both off)
+  await env.change({ betaComposerPredict: false });
+  assert.equal(disposeCalls, 2);
+  await env.change({ betaPromptEnhance: true });
+  await new Promise(r => setImmediate(r));
+  assert.equal(hostCalls.filter(c => c.method === 'beta.ensureLoaded').length, 1);
+
   // Master dispose cleans up Beta AI controller
   p.context.__agyPowertools.dispose();
-  assert.equal(disposeCalls, 2);
+  assert.equal(disposeCalls, 3);
 });
 
 test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, custom provider modal, unified model assignment, and bilingual search with zero middle dots', async () => {
@@ -7047,6 +7054,8 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
     ['thinking', 'agy-setting-row-betaThinkingTranslate'],
     ['ghost', 'agy-setting-row-betaComposerPredict'],
     ['预测', 'agy-setting-row-betaComposerPredict'],
+    ['提示词增强', 'agy-setting-row-betaPromptEnhance'],
+    ['enhance', 'agy-setting-row-betaPromptEnhance'],
     ['anthropic', 'agy-ai-providers-section'],
     ['gemini', 'agy-ai-providers-section']
   ]) {

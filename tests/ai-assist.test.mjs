@@ -2622,6 +2622,7 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
   const testCalls = [];
   const translateCalls = [];
   const predictCalls = [];
+  const enhanceCalls = [];
   let capturedClient = null;
   let stop;
 
@@ -2664,6 +2665,19 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
           return { ok: true, suggestion: 'Run the test suite next', cached: false };
         },
         clear() {}
+      },
+      promptEnhancer: {
+        async enhance(args) {
+          enhanceCalls.push(args);
+          if (args.draft === 'trigger-secret-err') {
+            return { ok: false, code: 'request-failed', error: `Auth failed with ${args.aiConfig.apiKey}` };
+          }
+          return {
+            ok: true,
+            enhanced: 'Inspect src/auth.ts and add regression tests for token refresh.',
+            contextUsed: { os: 'macOS', workspace: Boolean(args.includeWorkspaceContext), projectRules: ['AGENTS.md'], globalRules: [] }
+          };
+        }
       },
       connect: async () => {
         const listeners = new Set();
@@ -2837,9 +2851,14 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       betaThinkingTranslate: true,
       betaThinkingEngine: 'ai',
       betaComposerPredict: true,
+      betaPromptEnhance: true,
+      betaPromptEnhanceContext: true,
+      betaPromptEnhanceGlobalRules: false,
+      betaPromptEnhanceInstructions: 'Keep symbols intact',
       betaAiModel: `${antId}::claude-3-5-haiku-latest`,
       betaAiTranslateModel: `${antId}::claude-3-5-haiku-latest`,
-      betaAiPredictModel: `${respId}::gpt-4.1-mini`
+      betaAiPredictModel: `${respId}::gpt-4.1-mini`,
+      betaAiEnhanceModel: `${antId}::claude-3-7-sonnet-20250219`
     });
 
     const trRes = await rpc({
@@ -2876,6 +2895,40 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       apiKey: 'sk-resp-live'
     });
 
+    // 5b. beta.enhancePrompt resolves betaAiEnhanceModel, passes context flags/instructions, redacts key on error, and gates when disabled
+    const enhRes = await rpc({
+      method: 'beta.enhancePrompt',
+      reqId: 'en-1',
+      draft: '修一下 token 刷新',
+      workspaceUri: 'file:///tmp/demo',
+      language: 'zh-CN',
+      turns: [{ user: 'Check auth', assistant: 'Look at src/auth.ts' }]
+    });
+    assert.equal(enhRes.ok, true);
+    assert.equal(enhRes.enhanced, 'Inspect src/auth.ts and add regression tests for token refresh.');
+    assert.equal(enhanceCalls.length, 1);
+    assert.equal(enhanceCalls[0].includeWorkspaceContext, true);
+    assert.equal(enhanceCalls[0].includeGlobalRules, false);
+    assert.equal(enhanceCalls[0].customInstructions, 'Keep symbols intact');
+    assert.deepEqual(enhanceCalls[0].aiConfig, {
+      provider: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      model: 'claude-3-7-sonnet-20250219',
+      apiKey: 'sk-ant-live'
+    });
+
+    const enhErr = await rpc({
+      method: 'beta.enhancePrompt',
+      reqId: 'en-2',
+      draft: 'trigger-secret-err'
+    });
+    assert.equal(enhErr.ok, false);
+    assert.equal(enhErr.error.includes('sk-ant-live'), false);
+    assert.ok(enhErr.error.includes('[REDACTED]'));
+
+    const abortEnhRes = await rpc({ method: 'beta.abortEnhance', reqId: 'en-missing' });
+    assert.deepEqual(abortEnhRes, { ok: true, aborted: false });
+
     // 6. beta.providerDelete uses providerId (never top-level numeric request.id), removes provider, and clears only matching settings
     const delNoId = await rpc({ method: 'beta.providerDelete' });
     assert.equal(delNoId.ok, true);
@@ -2889,7 +2942,14 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     assert.equal(delRes.providers[0].id, respId);
     assert.equal(delRes.settings.betaAiModel, '');
     assert.equal(delRes.settings.betaAiTranslateModel, '');
+    assert.equal(delRes.settings.betaAiEnhanceModel, '');
     assert.equal(delRes.settings.betaAiPredictModel, `${respId}::gpt-4.1-mini`);
+
+    // Disabling betaPromptEnhance returns disabled
+    settingsStore.set({ betaPromptEnhance: false });
+    const enhDisabled = await rpc({ method: 'beta.enhancePrompt', reqId: 'en-3', draft: 'hello' });
+    assert.equal(enhDisabled.ok, false);
+    assert.equal(enhDisabled.code, 'disabled');
 
     // 7. Legacy secret-vault RPCs are removed
     for (const removedMethod of ['beta.aiSecretStatus', 'beta.aiSaveKey', 'beta.aiClearKey']) {
@@ -2917,7 +2977,9 @@ test('all backend AI-assist files and tests contain zero forbidden middle dot ch
     '../lib/native-host.mjs',
     '../lib/translator.mjs',
     '../lib/intent-predictor.mjs',
+    '../lib/prompt-enhancer.mjs',
     './ai-assist.test.mjs',
+    './prompt-enhancer.test.mjs',
     './settings.test.mjs'
   ];
   for (const rel of files) {

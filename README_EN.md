@@ -235,6 +235,7 @@ Every option applies live across the 6 categorized tabs in **Powertools -> Setti
 | --- | --- | --- |
 | Thinking translation | Off | Translates thinking blocks via built-in free engine or custom AI model (translated-only or bilingual, optional step summary translation) |
 | Composer intent prediction | Off | Shows inline `Tab` follow-up suggestions in idle empty composers (requires a custom AI model) |
+| Prompt enhancement | Off | Adds a one-click Enhance button (`Alt+Shift+E`) next to Send to rewrite your draft in place using project rules, workspace context, and optional user global rules, with one-click Restore (requires a custom AI model) |
 | Subagents (Powertools) | Off | Delegates local repository tasks via official MCP to local OpenAI Codex (dynamic models & per-model reasoning effort) or custom providers, with docked pane, native tab, and full-screen workspace |
 | Custom providers & model selection | - | Manage OpenAI, OpenAI Responses, Anthropic, and Gemini providers and assign models per task |
 

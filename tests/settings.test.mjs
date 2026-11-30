@@ -1085,3 +1085,79 @@ test('External subagent settings default safely, validate externalCodexEffort, s
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Composer prompt enhancement settings default safely, validate strictly, and enforce portability boundaries', () => {
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhance, false);
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceContext, true);
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceGlobalRules, false);
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceInstructions, '');
+  assert.equal(DEFAULT_SETTINGS.betaAiEnhanceModel, '');
+
+  for (const key of ['betaPromptEnhance', 'betaPromptEnhanceGlobalRules', 'betaAiEnhanceModel']) {
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has(key), true, `${key} must be non-portable`);
+  }
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('betaPromptEnhanceContext'), false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('betaPromptEnhanceInstructions'), false);
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-enhance-settings-'));
+  try {
+    const store = createSettingsStore(dir);
+    store.set({
+      betaPromptEnhance: true,
+      betaPromptEnhanceContext: false,
+      betaPromptEnhanceGlobalRules: true,
+      betaPromptEnhanceInstructions: '  Keep technical terms in English.\nUse bullets for multi-step tasks.  ',
+      betaAiEnhanceModel: '  prov_0123456789ab::gpt-4.1-mini  '
+    });
+    const saved = createSettingsStore(dir).get();
+    assert.equal(saved.betaPromptEnhance, true);
+    assert.equal(saved.betaPromptEnhanceContext, false);
+    assert.equal(saved.betaPromptEnhanceGlobalRules, true);
+    assert.equal(saved.betaPromptEnhanceInstructions, 'Keep technical terms in English.\nUse bullets for multi-step tasks.');
+    assert.equal(saved.betaAiEnhanceModel, 'prov_0123456789ab::gpt-4.1-mini');
+
+    const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+    for (const bad of [
+      { betaPromptEnhance: 'yes' },
+      { betaPromptEnhanceContext: 1 },
+      { betaPromptEnhanceGlobalRules: 'true' },
+      { betaPromptEnhanceInstructions: 'a'.repeat(1001) },
+      { betaPromptEnhanceInstructions: 'bad\u0000text' },
+      { betaPromptEnhanceInstructions: 123 },
+      { betaAiEnhanceModel: 'prov_1::bad\nmodel' },
+      { betaAiEnhanceModel: 'x'.repeat(241) }
+    ]) {
+      assert.throws(() => store.set(bad), /设置/, `expected rejection for ${JSON.stringify(bad)}`);
+    }
+    assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+    const exported = exportSettingsPayload(saved);
+    for (const key of ['betaPromptEnhance', 'betaPromptEnhanceGlobalRules', 'betaAiEnhanceModel']) {
+      assert.equal(Object.hasOwn(exported.settings, key), false, `exported settings must exclude ${key}`);
+    }
+    assert.equal(exported.settings.betaPromptEnhanceContext, false);
+    assert.equal(exported.settings.betaPromptEnhanceInstructions, 'Keep technical terms in English.\nUse bullets for multi-step tasks.');
+
+    const imported = sanitizeImportedSettings({
+      format: SETTINGS_EXPORT_FORMAT,
+      schemaVersion: 1,
+      settings: {
+        betaPromptEnhance: true,
+        betaPromptEnhanceContext: false,
+        betaPromptEnhanceGlobalRules: true,
+        betaPromptEnhanceInstructions: 'Be concise.',
+        betaAiEnhanceModel: 'prov_123::gpt-4o-mini'
+      }
+    });
+    assert.deepEqual(imported.patch, {
+      betaPromptEnhanceContext: false,
+      betaPromptEnhanceInstructions: 'Be concise.'
+    });
+    assert.deepEqual(
+      imported.skippedKeys.sort(),
+      ['betaAiEnhanceModel', 'betaPromptEnhance', 'betaPromptEnhanceGlobalRules']
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
