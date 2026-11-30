@@ -685,6 +685,11 @@ test('cross-version package validation allows future top-level entries and retir
     );
     assert.throws(() => validatePackage(dirConflict, newer.version), /文件与目录路径冲突/);
 
+    // Case-mismatched core manifest throws validation error instead of TypeError
+    const wrongCaseManifest = structuredClone(newer);
+    wrongCaseManifest.files.find(f => f.path === 'package.json').path = 'Package.json';
+    assert.throws(() => validatePackage(wrongCaseManifest, newer.version, { crossVersion: true }), /缺少必要文件/);
+
     // Cross-version mode accepts retired internal modules while strict mode still enforces them
     const refactoredBundle = structuredClone(futureBundle);
     refactoredBundle.files = refactoredBundle.files.filter(f => f.path !== 'lib/translator.mjs');
@@ -727,16 +732,43 @@ test('native-host update.status reads resolvedHome and returns ok:false for fail
   try {
     mkdirSync(s.paths.data, { recursive: true });
 
-    // 1. Dead worker PID in update.lock + preparing > 5s transitions immediately to failed with worker log summary
-    const staleAt = Date.now() - 10_000;
-    writeFileSync(join(s.paths.data, 'update-state.json'), JSON.stringify({ status: 'preparing', version: newer.version, at: staleAt }));
-    writeFileSync(join(s.paths.data, 'update.lock'), JSON.stringify({ pid: 999999999, nonce: 'dead-worker-test' }));
-    writeFileSync(join(s.paths.data, 'update-worker.log'), 'Error: Cannot find module ./missing.mjs\n    at moduleJob\n');
+    // 1. Dead worker PID in update.lock + preparing > 5s transitions immediately to failed with Node ESM error summary
+    // even when first inspected after the 180s window, persists failed status on disk, and expires cleanly after 600s TTL
+    const staleAt = Date.now() - 200_000;
+    const stateFile = join(s.paths.data, 'update-state.json');
+    const lockFile = join(s.paths.data, 'update.lock');
+    writeFileSync(stateFile, JSON.stringify({ status: 'preparing', version: newer.version, at: staleAt }));
+    writeFileSync(lockFile, JSON.stringify({ pid: 999999999, nonce: 'dead-worker-test' }));
+    writeFileSync(
+      join(s.paths.data, 'update-worker.log'),
+      "Error [ERR_MODULE_NOT_FOUND]: Cannot find module './missing.mjs' imported from /tmp/update-worker.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:241:11)\nNode.js v22.14.0\n"
+    );
     const deadStatus = updateStatus(s.home, older.version);
     assert.equal(deadStatus.status, 'failed');
     assert.equal(deadStatus.version, newer.version);
     assert.match(deadStatus.error || '', /更新进程异常退出/);
+    assert.match(deadStatus.error || '', /ERR_MODULE_NOT_FOUND/);
     assert.match(deadStatus.error || '', /Cannot find module/);
+
+    const persistedDead = JSON.parse(readFileSync(stateFile, 'utf8'));
+    assert.equal(persistedDead.status, 'failed');
+    assert.match(persistedDead.error || '', /ERR_MODULE_NOT_FOUND/);
+
+    writeFileSync(stateFile, JSON.stringify({ ...persistedDead, at: Date.now() - 700_000 }));
+    assert.equal(updateStatus(s.home, older.version).status, 'idle');
+    assert.equal(existsSync(stateFile), false);
+
+    // Timeout (>180s) without dead worker also persists failed status and expires after 600s TTL
+    unlinkSync(lockFile);
+    writeFileSync(stateFile, JSON.stringify({ status: 'preparing', version: newer.version, at: Date.now() - 200_000 }));
+    const timedOut = updateStatus(s.home, older.version);
+    assert.equal(timedOut.status, 'failed');
+    assert.equal(timedOut.error, '更新超时');
+    const persistedTimeout = JSON.parse(readFileSync(stateFile, 'utf8'));
+    assert.equal(persistedTimeout.status, 'failed');
+    writeFileSync(stateFile, JSON.stringify({ ...persistedTimeout, at: Date.now() - 700_000 }));
+    assert.equal(updateStatus(s.home, older.version).status, 'idle');
+    assert.equal(existsSync(stateFile), false);
 
     // 2. native-host update.status reads resolvedHome and marks failed/rolled-back states with ok:false
     const futureVer = '9.99.2';

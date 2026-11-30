@@ -219,6 +219,8 @@ test('About defers status polling while update.install is in flight and surfaces
     useEffect: effect => effects.push(effect)
   };
   let pollStatus = { status: 'idle' };
+  let resolveInitialPoll = null;
+  let statusCalls = 0;
   const context = vm.createContext({
     React,
     document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } },
@@ -236,6 +238,7 @@ test('About defers status polling while update.install is in flight and surfaces
     request: async method => {
       if (method === 'update.check') return { status: 'available', version: '2.18.0', canInstall: true, releaseUrl: 'https://github.com/test/project/releases/tag/v2.18.0' };
       if (method === 'update.install') return new Promise(r => { resolveInstall = r; });
+      if (method === 'update.status' && statusCalls++ === 0) return new Promise(r => { resolveInitialPoll = r; });
       return pollStatus;
     }
   });
@@ -250,7 +253,9 @@ test('About defers status polling while update.install is in flight and surfaces
   };
   const collectText = node => node == null || typeof node === 'boolean' ? '' : typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(collectText).join('') : typeof node === 'object' ? collectText(node.children) : '';
 
-  find(render(), 'agy-check-update').props.onClick(); await tick();
+  const initialTree = render();
+  effects[0]();
+  find(initialTree, 'agy-check-update').props.onClick(); await tick();
   const treeAvail = render();
   find(treeAvail, 'agy-install-update').props.onClick();
   const treeSubmitting = render();
@@ -258,9 +263,14 @@ test('About defers status polling while update.install is in flight and surfaces
   effects[2]();
   assert.equal(intervals.length, 0, 'must not start polling interval before update.install settles');
 
+  // Late mount-time poll resolving AFTER update.install has already resolved must still be ignored by sequence guard
   resolveInstall({ status: 'preparing', version: '2.18.0' });
   await tick();
-  render();
+  resolveInitialPoll({ status: 'idle' });
+  await tick();
+  const treeAfterLatePoll = render();
+  assert.ok(collectText(find(treeAfterLatePoll, 'agy-install-status')).includes('Preparing update…'));
+  assert.equal(find(treeAfterLatePoll, 'agy-install-update').props.disabled, true);
   effects[2]();
   assert.equal(intervals.length, 1, 'starts 1000ms status poll after update.install resolves');
 
