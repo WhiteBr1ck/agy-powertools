@@ -9757,3 +9757,53 @@ test('PR #172: sidebarMonitor receives focus/unfocusedFinishedIds/preview helper
 
   p.context.__agyPowertools.dispose();
 });
+
+test('Requests table formats timestamps as 19-char YYYY-MM-DD HH:mm:ss across locales and clips .pt-date overflow', () => {
+  const styles = [];
+  let opts = { enabled: true, language: 'ko' };
+  const ts1 = new Date(2026, 10, 30, 12, 54, 36).getTime();
+  const ts2 = new Date(2026, 0, 5, 0, 5, 9).getTime();
+  const dashboardData = {
+    requests: [
+      { id: 'req-ko-1', conversationId: 'conv-1', model: 'Gemini 4 Hydrogen (High)', timestampMs: ts1, inputTokens: 100, cacheReadTokens: 200, outputTokens: 50, cacheHitPercent: 66.7, status: 'success', tps: 80, ttftMs: 500, costUsd: 0.01 },
+      { id: 'req-ko-2', conversationId: 'conv-1', model: 'Gemini 4 Hydrogen (High)', timestampMs: ts2, inputTokens: 100, cacheReadTokens: 0, outputTokens: 20, cacheHitPercent: 0, status: 'success', tps: 50, ttftMs: 400, costUsd: 0.005 }
+    ],
+    errors: []
+  };
+  const passThrough = ({ children }) => children;
+  const ctx = vm.createContext({
+    document: { head: { append(el) { styles.push(el); } }, createElement: () => ({ dataset: {}, textContent: '', remove() {} }) },
+    React: {
+      Fragment: Symbol('Fragment'),
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: () => {}
+    },
+    __agyDashboard: {},
+    kT: passThrough, lT: passThrough, mT: passThrough,
+    nT: props => ({ type: 'menu-item', props, children: props.children || [] }),
+    Uy: props => ({ type: 'button', props, children: props.children || [] }),
+    dq: props => ({ type: 'icon', props, children: [] })
+  });
+  vm.runInContext(readFileSync('lib/native-panels.js', 'utf8'), ctx);
+
+  const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type({ ...(node.props || {}), children: node.children })) : { ...node, children: Array.isArray(node.children) ? node.children.map(expand) : node.children };
+  const findByTestId = (node, id) => !node || typeof node !== 'object' ? null : Array.isArray(node) ? node.reduce((hit, n) => hit || findByTestId(n, id), null) : node.props?.['data-testid'] === id ? node : findByTestId(node.children, id);
+  const collectText = node => node == null || typeof node === 'boolean' ? '' : typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(collectText).join(' ') : collectText(node.children);
+
+  const panels = ctx.__agyPanels({ t: s => s, options: () => opts, state: () => ({}), capabilities: () => ({}) });
+
+  // 1. Date cells in the fixed-layout Requests table clip overflow so timestamps cannot overlap the Model column
+  assert.match(styles.map(s => s.textContent).join('\n'), /\.pt-requests \.pt-date\{[^}]*overflow:hidden[^}]*text-overflow:ellipsis/);
+
+  // 2. Timestamps use a fixed 19-char ISO 8601-based local format (YYYY-MM-DD HH:mm:ss) across locales, including zero-padded midnight
+  const renderTableText = () => collectText(findByTestId(expand({ type: panels.EventTable, props: { dashboard: dashboardData }, children: [] }), 'agy-requests-table'));
+  for (const language of ['ko', 'en']) {
+    opts = { enabled: true, language };
+    const text = renderTableText();
+    assert.ok(text.includes('2026-11-30 12:54:36'));
+    assert.ok(text.includes('2026-01-05 00:05:09'));
+    assert.doesNotMatch(text, /\d+시 \d+분 \d+초/);
+  }
+  panels.dispose();
+});
