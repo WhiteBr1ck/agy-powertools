@@ -7074,6 +7074,7 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
     language: 'zh-CN',
     betaThinkingTranslate: false,
     betaThinkingEngine: 'free',
+    betaTranslateTargetLang: '',
     betaThinkingDisplay: 'replace',
     betaThinkingTrigger: 'auto',
     betaComposerPredict: false,
@@ -7296,8 +7297,31 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   tree = renderTree(React.createElement(panels.Settings));
   assert.ok(findById(tree, 'agy-setting-row-betaThinkingOptions'));
   assert.ok(findById(tree, 'agy-beta-engine-select'));
+  assert.ok(findById(tree, 'agy-beta-target-lang-select'));
   assert.ok(findById(tree, 'agy-beta-display-select'));
   assert.ok(findById(tree, 'agy-beta-trigger-select'));
+  assert.match(collectText(findById(tree, 'agy-beta-target-lang-select')), /跟随界面语言/);
+  findById(tree, 'agy-beta-target-lang-select-en').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.equal(opts.betaTranslateTargetLang, 'en');
+  assert.match(collectText(findById(tree, 'agy-beta-target-lang-select')), /English/);
+
+  // Turn ON betaSidebarTitleTranslate -> shares the same target language selector and syncs updates
+  findById(tree, 'agy-setting-betaSidebarTitleTranslate').props.onCheckedChange(true);
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.ok(findById(tree, 'agy-beta-title-engine-select'));
+  assert.ok(findById(tree, 'agy-beta-title-target-lang-select'));
+  assert.match(collectText(findById(tree, 'agy-beta-title-target-lang-select')), /English/);
+  findById(tree, 'agy-beta-title-target-lang-select-').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.equal(opts.betaTranslateTargetLang, '');
+  assert.match(collectText(findById(tree, 'agy-beta-target-lang-select')), /跟随界面语言/);
+  findById(tree, 'agy-setting-betaSidebarTitleTranslate').props.onCheckedChange(false);
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
   findById(tree, 'agy-beta-clear-cache').props.onClick();
   await new Promise(r => setImmediate(r));
   tree = renderTree(React.createElement(panels.Settings));
@@ -7341,6 +7365,8 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   const searchInput = findById(tree, 'agy-settings-search');
   for (const [q, expectedId] of [
     ['翻译', 'agy-setting-row-betaThinkingTranslate'],
+    ['目标语言', 'agy-setting-row-betaThinkingTranslate'],
+    ['target language', 'agy-setting-row-betaSidebarTitleTranslate'],
     ['Translation', 'agy-setting-row-betaSidebarTitleTranslate'],
     ['thinking', 'agy-setting-row-betaThinkingTranslate'],
     ['ghost', 'agy-setting-row-betaComposerPredict'],

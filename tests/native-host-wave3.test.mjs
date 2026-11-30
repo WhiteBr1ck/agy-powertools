@@ -826,3 +826,97 @@ test('nativeSource and startNativeIntegration fingerprint bundles with bundleHas
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('betaTranslateTargetLang resolves host RPC fallbacks and aborts in-flight requests on target change without purging disk cache', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-host-target-lang-'));
+  const portFile = join(dir, 'port');
+  writeFileSync(portFile, '12399\n');
+  const originalFetch = globalThis.fetch;
+  const targets = [
+    { id: 'local-1', type: 'page', title: 'Local - Antigravity', url: 'https://127.0.0.1:5039/c/c-lang', webSocketDebuggerUrl: 'ws://127.0.0.1:12399/devtools/page/local' }
+  ];
+  globalThis.fetch = async () => ({ json: async () => targets });
+
+  let purgeCalls = 0;
+  let abortedInFlight = false;
+  let releasePending = null;
+  const seenThinkingTargets = [];
+  const seenBatchTargets = [];
+
+  const mock = createMockCdpClient({ origin: 'https://127.0.0.1:5039' });
+  let stop;
+  try {
+    stop = startNativeIntegration({
+      portFile,
+      dataDir: dir,
+      onStatus() {},
+      parseSessionData: id => ({ conversationId: id, contextWindow: { usedTokens: 0, maxTokens: 1000, models: [] }, telemetry: {}, turns: [], requests: [], errors: [], progress: { status: 'complete', tasks: [] } }),
+      translator: {
+        purgeCache() { purgeCalls += 1; },
+        async translate(opts) {
+          seenThinkingTargets.push(opts.targetLang);
+          if (opts.text === 'HOLD') {
+            return await new Promise((resolve, reject) => {
+              releasePending = resolve;
+              opts.signal?.addEventListener('abort', () => {
+                abortedInFlight = true;
+                const err = new Error('aborted');
+                err.name = 'AbortError';
+                reject(err);
+              }, { once: true });
+            });
+          }
+          return { ok: true, text: `[${opts.targetLang}] ${opts.text}`, cached: false, skipped: false, engine: opts.engine };
+        },
+        async translateBatch(opts) {
+          seenBatchTargets.push(opts.targetLang);
+          return {
+            ok: true,
+            engine: opts.engine,
+            results: (opts.texts || []).map(t => ({ text: `[${opts.targetLang}] ${t}`, cached: false, skipped: false }))
+          };
+        }
+      },
+      discover: async () => ['sampleNativeName'],
+      connect: async () => mock.client
+    });
+    await stop.ready;
+    await mock.attachContext();
+
+    await mock.rpc(1, {
+      method: 'settings.set',
+      settings: { language: 'zh-CN', betaThinkingTranslate: true, betaActivityTranslate: true, betaTranslateTargetLang: 'ja' }
+    });
+
+    // Omitting request.targetLang falls back to resolveTranslateTargetLang(settings) => 'ja'
+    const trRes = await mock.rpc(2, { method: 'beta.translateThinking', text: 'Inspect cache' });
+    assert.equal(trRes.ok, true);
+    assert.equal(trRes.text, '[ja] Inspect cache');
+    const batchRes = await mock.rpc(3, { method: 'beta.translateBatch', texts: ['Check tests'] });
+    assert.equal(batchRes.ok, true);
+    assert.equal(batchRes.results[0].text, '[ja] Check tests');
+    assert.deepEqual(seenThinkingTargets, ['ja']);
+    assert.deepEqual(seenBatchTargets, ['ja']);
+
+    // Switching betaTranslateTargetLang while a request is in-flight aborts the request WITHOUT purging cache
+    const heldPromise = mock.rpc(4, { method: 'beta.translateThinking', reqId: 'hold-1', text: 'HOLD' });
+    await new Promise(r => setImmediate(r));
+    purgeCalls = 0;
+    await mock.rpc(5, { method: 'settings.set', settings: { betaTranslateTargetLang: 'en' } });
+    const heldReply = await heldPromise;
+    assert.equal(abortedInFlight, true);
+    assert.equal(heldReply.aborted, true);
+    assert.equal(purgeCalls, 0, 'changing betaTranslateTargetLang must preserve disk translation cache');
+    void releasePending;
+
+    // Resetting betaTranslateTargetLang back to '' falls back to UI language (zh-CN)
+    await mock.rpc(6, { method: 'settings.set', settings: { betaTranslateTargetLang: '' } });
+    const fallbackRes = await mock.rpc(7, { method: 'beta.translateThinking', text: 'Inspect cache' });
+    assert.equal(fallbackRes.ok, true);
+    assert.equal(fallbackRes.text, '[zh-CN] Inspect cache');
+  } finally {
+    await stop?.();
+    globalThis.fetch = originalFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
