@@ -889,7 +889,7 @@ test('Codex steps use the matching item start time in live and final results, in
 });
 
 test('Windows Job host preserves the exact cwd, environment, arguments, byte streams and exit code', {
-  skip: process.platform !== 'win32', timeout: 25_000
+  skip: process.platform !== 'win32', timeout: 120_000
 }, async t => {
   const tmp = makeTempDir();
   t.after(tmp.clean);

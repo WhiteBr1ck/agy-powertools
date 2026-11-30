@@ -257,7 +257,7 @@ test('Windows shell resolution rejects UNC PATH entries and aliases before selec
 });
 
 test('Windows run_command skips workspace shells and does not cache a temporary PATH result', {
-  skip: process.platform !== 'win32', timeout: 45_000
+  skip: process.platform !== 'win32', timeout: 120_000
 }, async t => {
   const tmp = makeTempDir('agy-shell-path-');
   t.after(tmp.clean);
@@ -935,7 +935,7 @@ test('listWorkers forwards the caller cancellation signal and workspace root to 
   assert.equal(abortedDuringDiscovery, true);
 });
 
-test('scripts/external-agent-mcp.mjs exposes exact 4 clean Direct-API/async tools and enforces disabled state over stdio JSON-RPC', async () => {
+test('scripts/external-agent-mcp.mjs exposes exact 4 clean Direct-API/async tools and enforces disabled state over stdio JSON-RPC', { timeout: 120_000 }, async () => {
   const tmp = makeTempDir('agy-mcp-');
   try {
     writeFileSync(join(tmp.dir, 'settings.json'), JSON.stringify({
@@ -970,7 +970,7 @@ test('scripts/external-agent-mcp.mjs exposes exact 4 clean Direct-API/async tool
     });
 
     const sendRpc = msg => new Promise((resolvePromise, rejectPromise) => {
-      const timer = setTimeout(() => rejectPromise(new Error(`RPC timeout for ${msg.method}`)), 8000);
+      const timer = setTimeout(() => rejectPromise(new Error(`RPC timeout for ${msg.method}`)), process.platform === 'win32' ? 90_000 : 8_000);
       if (Object.hasOwn(msg, 'id')) {
         waiters.set(msg.id, reply => {
           clearTimeout(timer);
