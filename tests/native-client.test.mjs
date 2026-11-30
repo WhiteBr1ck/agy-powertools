@@ -358,7 +358,8 @@ test('runningConversations rolls up Side Question trajectories, mounted side-que
       querySelectorAll: sel => (sel.includes('Message input') ? [sideQuestionInput, idleSqComposerWithParentProvider] : [])
     }
   });
-  vm.runInContext(source, context);
+  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  vm.runInContext(clientSrc, context);
   const running = JSON.parse(JSON.stringify(context.__agyNativeAdapter.runningConversations()));
   const byId = new Map(running.map(item => [item.id, item]));
 
@@ -1431,6 +1432,78 @@ test('runtime option setters survive early boot before conversation service moun
     Array.from(sentPayloads[0].cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections, p => p.title),
     ['powertools_stage_updates', 'powertools_efficient_io']
   );
+
+  adapter.dispose();
+});
+
+test('sideQuestionSurface detects Side Question fibers and summaries without confusing regular subagents or parent running state', () => {
+  const reduxStore = {
+    getState: () => ({
+      trajectorySummaries: {
+        summaries: {
+          'sq-active': { status: 2, isSideQuestion: true, parentCascadeId: 'main-conv' },
+          'sq-done-summary': { status: 1, trajectoryType: 22, baseTrajectoryIdentifier: { identifier: { value: 'main-conv' } } },
+          'sub-worker': { status: 2, parentConversationId: 'main-conv' }
+        }
+      }
+    }),
+    dispatch() {}
+  };
+  const rootProvider = { tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } }, return: null };
+  const sqInput = {
+    '__reactFiber$sq': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-active' },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'sq-active', status: 2 }) } } } } },
+        return: rootProvider
+      }
+    }
+  };
+  // Idle side-question composer under an active parent provider must report running: false
+  const sqIdleInput = {
+    '__reactFiber$sqIdle': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-done-summary' },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'main-conv', status: 2 }) } } } } },
+        return: rootProvider
+      }
+    }
+  };
+  const subInput = {
+    '__reactFiber$sub': {
+      tag: 0,
+      memoizedProps: { parentConversationId: 'main-conv', conversationId: 'sub-worker' },
+      return: rootProvider
+    }
+  };
+
+  const context = vm.createContext({
+    location: { pathname: '/c/main-conv' },
+    document: { querySelector: () => sqInput, querySelectorAll: () => [] }
+  });
+  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  vm.runInContext(clientSrc, context);
+  const adapter = context.__agyNativeAdapter;
+
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-active',
+    parentId: 'main-conv',
+    running: true
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqIdleInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-done-summary',
+    parentId: 'main-conv',
+    running: false
+  });
+  assert.equal(adapter.sideQuestionSurface(subInput), null);
 
   adapter.dispose();
 });

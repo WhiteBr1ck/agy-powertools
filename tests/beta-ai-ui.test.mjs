@@ -1690,7 +1690,7 @@ test('Accepting via Tab and deleting back to empty restores cached suggestion wi
 // ---------------------------------------------------------------------------
 // 15. Option A Triggering: Idle Switch Guard, Pointerdown/Tab Focus, Blur Abort vs Turn-End, Blank Chat
 // ---------------------------------------------------------------------------
-test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; trusted click/Tab triggers user-focus; blur aborts user-focus without poisoning dedupe but never aborts turn-end', async () => {
+test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; trusted click/Tab triggers user-focus; blur keeps loading animation and request alive for both user-focus and turn-end', async () => {
   const harness = createHarness({
     enabled: true,
     language: 'en',
@@ -1757,19 +1757,23 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
   assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
   const firstUserFocusReqId = deferred.reqId;
 
-  // Let loading appear, then blur composer -> aborts user-focus WITHOUT poisoning dedupe!
+  // Let loading appear, then blur composer -> keeps BOTH loading animation and in-flight user-focus RPC alive!
   timers.advance(160);
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
   document.dispatchEvent({ type: 'focusout', target: editor, relatedTarget: outsideBtn });
-  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === firstUserFocusReqId));
-  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
-  assert.equal(timers.pendingCount(), 0);
+  assert.equal(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === firstUserFocusReqId), false);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
 
-  // Clicking back retries cleanly and mounts ready ghost!
-  deferred = null;
+  // Clicking back while still loading does NOT fire a duplicate RPC
   document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+
+  // Resolving while blurred still mounts ready ghost cleanly!
+  document.dispatchEvent({ type: 'focusout', target: editor, relatedTarget: outsideBtn });
+  deferred.resolve({ ok: true, suggestion: 'Check edge cases next' });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'ready');
   assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Check edge cases next');
 
   // 3) Keyboard Tab -> focusin on another unpredicted idle conversation respects 350ms conv-switch guard & 150ms Tab window
@@ -1782,7 +1786,7 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
   advanceNow(20);
   document.dispatchEvent({ type: 'focusin', isTrusted: true, target: editor });
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
 
   // After > 350ms from conv switch + trusted external Tab within 150ms: triggers!
   advanceNow(400);
@@ -1791,20 +1795,20 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
   nextResp = { ok: false, error: 'provider timeout' };
   document.dispatchEvent({ type: 'focusin', isTrusted: true, target: editor });
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 3);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
 
   // Error cooldown (60s): immediate re-click does NOT spam failing provider
   advanceNow(5000);
   document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 3);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
 
   // After 60s cooldown expires, clicking retries
   advanceNow(61000);
   nextResp = { ok: true, suggestion: 'Retry succeeded' };
   document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 4);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 3);
   assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Retry succeeded');
 
   // 4) Blurring during a turn-end prediction MUST NOT abort it!
@@ -1816,7 +1820,7 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
   harness.setRunning(false);
   harness.emit();
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 5);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 4);
   const turnEndReqId = deferred.reqId;
 
   document.dispatchEvent({ type: 'focusout', target: editor, relatedTarget: outsideBtn });
@@ -2346,4 +2350,154 @@ test('Inline activity translation translates steps/focus/loading/summaries, pres
   assert.equal(i18nSpan.getAttribute('data-agy-original-title'), 'Inspecting database schema');
   assert.equal(externalTipSpan.getAttribute('data-pt-tip'), 'Native Powertools Tip');
   assert.equal(timers.pendingCount(), 0);
+});
+
+// ---------------------------------------------------------------------------
+// 19. Per-Conversation Isolation, Background Pre-Prediction & Side Question
+// ---------------------------------------------------------------------------
+test('Per-conversation running isolation, background session pre-prediction/adoption, and independent Side Question slot work cleanly', async () => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, timers, requests, flushMicrotasks } = harness;
+
+  let curConv = 'conv-a';
+  let runningMain = ['conv-b'];
+  let sqRunning = false;
+  let sqId = 'sq-1';
+  let deferredByConv = new Map();
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', {}, editor);
+  const userBubble = h('div', { 'data-testid': 'user-message-bubble' }, 'Ask conv A');
+  const plannerText = h('div', { 'data-testid': 'planner-response-text' }, 'Reply conv A');
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, userBubble),
+    h('div', { 'data-testid': 'agent-response' }, plannerText),
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  );
+  document.body.appendChild(convView);
+
+  // Side Question panel + unrelated non-side-question subagent pane
+  const sqEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  sqEditor._isSq = true;
+  const sqEditorWrap = h('div', {}, sqEditor);
+  const sqPane = h('div', { 'data-testid': 'subagent-tab-conversation' },
+    h('div', { 'data-testid': 'user-input-step' },
+      h('div', { 'data-testid': 'user-message-bubble' }, 'Side question prompt')
+    ),
+    h('div', { 'data-testid': 'agent-response' },
+      h('div', { 'data-testid': 'planner-response-text' }, 'Side question answer')
+    ),
+    h('div', { 'data-testid': 'agent-input-box' }, sqEditorWrap)
+  );
+  const regularSubEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const regularSubPane = h('div', { 'data-testid': 'subagent-tab-conversation' },
+    h('div', { 'data-testid': 'agent-input-box' }, regularSubEditor)
+  );
+  document.body.appendChild(sqPane);
+  document.body.appendChild(regularSubPane);
+
+  env.currentId = () => curConv;
+  env.isTurnRunning = () => runningMain.length > 0;
+  env.isCurrentTurnRunning = (cid = curConv) => runningMain.includes(cid);
+  env.runningMainConversationIds = () => runningMain;
+  env.adapter = {
+    sideQuestionSurface: el => (el?._isSq ? { isSideQuestion: true, conversationId: sqId, parentId: curConv, running: sqRunning } : null)
+  };
+
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.predictIntent') {
+      return new Promise(resolve => { deferredByConv.set(params.conversationId, resolve); });
+    }
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  await flushMicrotasks();
+
+  // 1) Idle conv-a predicts on click even while conv-b is running in background
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-a').length, 1);
+  deferredByConv.get('conv-a')({ ok: true, suggestion: 'Continue conv A' });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Continue conv A');
+
+  // 2) conv-b finishes in background -> after 400ms settle, background prediction fires cleanly
+  runningMain = [];
+  harness.emit();
+  timers.advance(400);
+  await flushMicrotasks();
+  const bgReq = requests.find(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-b');
+  assert.ok(bgReq, 'Background finish must trigger beta.predictIntent for conv-b');
+  assert.equal(bgReq.params.turns, undefined);
+
+  // Resolve conv-b with matching normalized text signature while still in conv-a
+  userBubble.textContent = 'Ask conv B';
+  plannerText.textContent = 'Reply conv B';
+  // Snapshot conv-a wasn't overwritten in DOM yet for conv-a, so resolve conv-b signature matching DOM text below
+  deferredByConv.get('conv-b')({ ok: true, suggestion: 'Follow up conv B' });
+  await flushMicrotasks();
+
+  // Switch to conv-b -> restores cached background suggestion with 0 extra RPCs
+  curConv = 'conv-b';
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Follow up conv B');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-b').length, 1);
+
+  // 3) Background conv-c finishes, user switches mid-flight -> adopts in-flight request cleanly
+  runningMain = ['conv-c'];
+  harness.emit();
+  runningMain = [];
+  harness.emit();
+  timers.advance(400);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-c').length, 1);
+
+  curConv = 'conv-c';
+  userBubble.textContent = 'Ask conv C';
+  plannerText.textContent = 'Reply conv C';
+  harness.emit();
+  timers.advance(160);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-c').length, 1);
+  deferredByConv.get('conv-c')({ ok: true, suggestion: 'Finish conv C' });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Finish conv C');
+
+  // 4) Non-side-question subagent composer stays ignored; Side Question triggers & renders independently!
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: regularSubEditor });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 3);
+
+  sqRunning = true;
+  controller.sync();
+  sqRunning = false;
+  controller.sync();
+  await flushMicrotasks();
+  const sqReq = requests.find(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-1');
+  assert.ok(sqReq);
+  assert.deepEqual(JSON.parse(JSON.stringify(sqReq.params.turns)), [
+    { user: 'Side question prompt', assistant: 'Side question answer' }
+  ]);
+  deferredByConv.get('sq-1')({ ok: true, suggestion: 'Ask side follow-up' });
+  await flushMicrotasks();
+
+  // Both Main and Side Question ghosts remain visible simultaneously
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Finish conv C');
+  assert.equal(sqEditorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Ask side follow-up');
+
+  // Tab in Side Question inserts ONLY into Side Question and keeps Main ghost intact
+  document.activeElement = sqEditor;
+  document.execCommand = (_cmd, _ui, val) => { sqEditor.textContent = val; return true; };
+  document.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, target: sqEditor });
+  assert.equal(sqEditor.textContent, 'Ask side follow-up');
+  assert.equal(sqEditorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Finish conv C');
+
+  controller.dispose();
 });

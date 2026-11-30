@@ -42,9 +42,11 @@ import {
 
 import {
   buildMinimalContextSummary,
+  buildTurnSignature,
   createIntentPredictor,
   parsePredictedIntent
 } from '../lib/intent-predictor.mjs';
+import { extractRecentTurnsForPredict } from '../lib/session-parser.mjs';
 
 import { createSettingsStore } from '../lib/settings.mjs';
 import { startNativeIntegration } from '../lib/native-host.mjs';
@@ -4565,5 +4567,80 @@ test('all backend AI-assist files and tests contain zero forbidden middle dot ch
   for (const rel of files) {
     const content = readFileSync(new URL(rel, import.meta.url), 'utf8');
     assert.equal(middleDotRe.test(content), false, `Found middle dot character in ${rel}`);
+  }
+});
+
+test('extractRecentTurnsForPredict and buildTurnSignature align background transcript cache with foreground DOM turns', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-bg-predict-'));
+  try {
+    const convId = 'conv-bg-transcript';
+    const logsDir = join(dir, 'brain', convId, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    writeFileSync(join(logsDir, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nEarlier step\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: 'Earlier reply' }),
+      JSON.stringify({ step_index: 2, type: 'USER_INPUT', content: 'The following is a <SYSTEM_MESSAGE>\nInternal wakeup' }),
+      JSON.stringify({ step_index: 3, type: 'USER_INPUT', content: '<USER_REQUEST>\nInspect `package.json` deps\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', thinking: 'hmm', tool_calls: [{ name: 'read_file' }] }),
+      JSON.stringify({ step_index: 5, type: 'PLANNER_RESPONSE', content: 'Checked **[package.json](file:///p)** and deps look clean.' })
+    ].join('\n') + '\n', 'utf8');
+
+    const extracted = extractRecentTurnsForPredict(convId, { appDataDir: dir });
+    assert.equal(extracted.length, 2);
+    assert.equal(extracted[1].user, 'Inspect `package.json` deps');
+    assert.equal(extracted[1].assistant, 'Checked **[package.json](file:///p)** and deps look clean.');
+
+    const domTurns = [
+      { user: 'Earlier step', assistant: 'Earlier reply' },
+      { user: 'Inspect package.json deps', assistant: 'Checked package.json and deps look clean.' }
+    ];
+    const sigBg = buildTurnSignature(extracted);
+    const sigDom = buildTurnSignature(domTurns);
+    assert.ok(sigBg.startsWith('s-'));
+    assert.equal(sigBg, sigDom);
+
+    let fetchCount = 0;
+    const predictor = createIntentPredictor();
+    const aiConfig = {
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4.1-mini',
+      apiKey: 'sk-1'
+    };
+    const fetcher = async () => {
+      fetchCount += 1;
+      return makeJsonResponse({ choices: [{ message: { content: 'Run integration tests now' } }] });
+    };
+
+    const bgRes = await predictor.predict({
+      conversationId: convId,
+      turnId: `bg-${sigBg}`,
+      turnSignature: sigBg,
+      matchSignature: true,
+      turns: extracted,
+      language: 'en',
+      aiConfig,
+      fetcher
+    });
+    assert.equal(bgRes.ok, true);
+    assert.equal(bgRes.suggestion, 'Run integration tests now');
+    assert.equal(fetchCount, 1);
+
+    const fgRes = await predictor.predict({
+      conversationId: convId,
+      turnId: 't4-domhash',
+      turnSignature: sigDom,
+      matchSignature: true,
+      turns: domTurns,
+      language: 'en',
+      aiConfig,
+      fetcher
+    });
+    assert.equal(fgRes.ok, true);
+    assert.equal(fgRes.cached, true);
+    assert.equal(fgRes.suggestion, 'Run integration tests now');
+    assert.equal(fetchCount, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
