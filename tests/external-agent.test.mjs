@@ -1219,6 +1219,180 @@ test('Direct-API ask, runWorker, and continueWorker enable provider web search b
   }
 });
 
+test('Direct-API Gemini multi-turn worker preserves thoughtSignature and native functionCall/functionResponse ids while omitting synthetic ids', async () => {
+  const tmp = makeTempDir('agy-gemini-sig-');
+  try {
+    const dataDir = join(tmp.dir, 'data');
+    const ws = join(tmp.dir, 'ws');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(ws, { recursive: true });
+    writeFileSync(join(ws, 'alpha.txt'), 'alpha content\n', 'utf8');
+    writeFileSync(join(ws, 'beta.txt'), 'beta content\n', 'utf8');
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'prov_gem::gemini-2.5-pro',
+      externalPermission: 'read-only'
+    }), 'utf8');
+
+    const providerStore = {
+      list: () => [{
+        id: 'prov_gem',
+        name: 'Google AI Studio',
+        protocol: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        apiKey: 'gm-test-key',
+        models: ['gemini-2.5-pro']
+      }],
+      get: id => (id === 'prov_gem' ? providerStore.list()[0] : null),
+      resolveModel: ref => {
+        const [pid, model] = ref.split('::');
+        if (pid !== 'prov_gem') return { ok: false, code: 'provider-not-found', error: 'Not found' };
+        return {
+          ok: true,
+          provider: { id: 'prov_gem', name: 'Google AI Studio', protocol: 'gemini' },
+          protocol: 'gemini',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          apiKey: 'gm-test-key',
+          model
+        };
+      },
+      resolveModelAsync: async ref => providerStore.resolveModel(ref)
+    };
+
+    const requests = [];
+    const responses = [
+      // Turn 1, step 1: parallel calls where first carries thoughtSignature and both have native ids
+      {
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [
+              { thought: true, text: 'Inspect both files in parallel.' },
+              {
+                functionCall: { id: 'fc_native_1', name: 'read_file', args: { path: 'alpha.txt' } },
+                thoughtSignature: 'SIG_PRIMARY_PARALLEL'
+              },
+              {
+                functionCall: { id: 'fc_native_2', name: 'read_file', args: { path: 'beta.txt' } }
+              }
+            ]
+          }
+        }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 30 }
+      },
+      // Turn 1, step 2: final answer
+      {
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [{ text: 'Read alpha and beta.' }]
+          }
+        }],
+        usageMetadata: { promptTokenCount: 160, candidatesTokenCount: 12 }
+      },
+      // Turn 2 (continueWorker), step 1: thoughtSignature on preceding thought part, no native call id
+      {
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [
+              { thought: true, text: 'List workspace files.', thoughtSignature: 'SIG_FROM_THOUGHT_PART' },
+              { functionCall: { name: 'list_dir', args: { path: '.' } } }
+            ]
+          }
+        }],
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 20 }
+      },
+      // Turn 2, step 2: final answer
+      {
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [{ text: 'Listed workspace.' }]
+          }
+        }],
+        usageMetadata: { promptTokenCount: 240, candidatesTokenCount: 10 }
+      }
+    ];
+
+    const service = createExternalAgentService({
+      dataDir,
+      providerStore,
+      fetcher: async (_url, init) => {
+        const parsed = JSON.parse(init.body);
+        requests.push(parsed);
+        const next = responses.shift();
+        assert.ok(next, 'Unexpected extra Gemini API request');
+        const body = JSON.stringify(next);
+        return {
+          ok: true,
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          async json() { return next; },
+          async text() { return body; }
+        };
+      }
+    });
+
+    const runRes = await service.runWorker({
+      prompt: 'Read alpha.txt and beta.txt',
+      cwd: ws,
+      permission: 'read-only',
+      enableProviderWebSearch: false
+    });
+    assert.equal(runRes.ok, true);
+    assert.equal(runRes.text, 'Read alpha and beta.');
+    assert.equal(requests.length, 2);
+
+    // Inspect step 2 replay payload for turn 1
+    const step2Contents = requests[1].contents;
+    const modelParts1 = step2Contents.find(c => c.role === 'model')?.parts || [];
+    assert.equal(modelParts1.length, 2);
+    assert.equal(modelParts1[0].functionCall.id, 'fc_native_1');
+    assert.equal(modelParts1[0].functionCall.name, 'read_file');
+    assert.equal(modelParts1[0].thoughtSignature, 'SIG_PRIMARY_PARALLEL');
+    assert.equal(modelParts1[1].functionCall.id, 'fc_native_2');
+    assert.equal(modelParts1[1].functionCall.name, 'read_file');
+    assert.equal(Object.hasOwn(modelParts1[1], 'thoughtSignature'), false);
+
+    const toolParts1 = step2Contents[step2Contents.length - 1]?.parts || [];
+    assert.equal(toolParts1.length, 2);
+    assert.equal(toolParts1[0].functionResponse.id, 'fc_native_1');
+    assert.equal(toolParts1[0].functionResponse.name, 'read_file');
+    assert.equal(toolParts1[1].functionResponse.id, 'fc_native_2');
+    assert.equal(toolParts1[1].functionResponse.name, 'read_file');
+
+    // Continue session and verify persisted metadata survives reload + synthetic ids are omitted
+    const contRes = await service.continueWorker({
+      sessionId: runRes.sessionId,
+      prompt: 'Now list the workspace',
+      enableProviderWebSearch: false
+    });
+    assert.equal(contRes.ok, true);
+    assert.equal(contRes.text, 'Listed workspace.');
+    assert.equal(requests.length, 4);
+
+    const step4Contents = requests[3].contents;
+    const allModelTurns = step4Contents.filter(c => c.role === 'model');
+    // Historical turn 1 tool calls still retain signature + native ids after session persistence
+    assert.equal(allModelTurns[0].parts[0].thoughtSignature, 'SIG_PRIMARY_PARALLEL');
+    assert.equal(allModelTurns[0].parts[0].functionCall.id, 'fc_native_1');
+
+    // Turn 2 tool call carries signature captured from thought part, without fabricating functionCall.id
+    const lastModelParts = allModelTurns[allModelTurns.length - 1].parts;
+    assert.equal(lastModelParts[0].functionCall.name, 'list_dir');
+    assert.equal(lastModelParts[0].thoughtSignature, 'SIG_FROM_THOUGHT_PART');
+    assert.equal(Object.hasOwn(lastModelParts[0].functionCall, 'id'), false);
+
+    const lastUserParts = step4Contents[step4Contents.length - 1].parts;
+    assert.equal(lastUserParts[0].functionResponse.name, 'list_dir');
+    assert.equal(Object.hasOwn(lastUserParts[0].functionResponse, 'id'), false);
+  } finally {
+    tmp.clean();
+  }
+});
+
 test('cleanup invariants: deleted files gone, zero-hook hooks.json, clean mcp_config key, zero middle dots, zero shell-true, zero local paths', () => {
   for (const deleted of [
     'lib/chatgpt-siwc.mjs',
