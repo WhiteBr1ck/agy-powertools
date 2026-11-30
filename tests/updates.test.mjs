@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkForUpdates, compareVersions, createUpdateCheckStore, githubRepository, isSameMajorVersion } from '../lib/updates.mjs';
+import { checkForUpdates, compareVersions, createUpdateCheckStore, extractChangelogSection, extractReleaseNotesForLanguage, githubRepository, isSameMajorVersion } from '../lib/updates.mjs';
 
 test('release comparison uses version numbers and stable/prerelease ordering',()=>{
   assert.equal(compareVersions('v2.11.0','2.9.9'),1);assert.equal(compareVersions('2.11.0','2.11.0'),0);
@@ -295,6 +295,123 @@ test('createUpdateCheckStore preserves cached release notes when web fallback re
     }, { currentVersion: '2.17.1' });
     assert.equal(newerEmpty.version, '2.17.3');
     assert.equal(newerEmpty.notes, '');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('extractReleaseNotesForLanguage filters bilingual release bodies and preserves single-language notes', () => {
+  const bilingual = [
+    '## 中文更新说明',
+    '- **新增功能**：支持子智能体',
+    '',
+    '---',
+    '',
+    '## English Release Notes',
+    '- **Subagents**: Delegates tasks cleanly'
+  ].join('\n');
+
+  const zhCn = extractReleaseNotesForLanguage(bilingual, 'zh-CN');
+  assert.match(zhCn, /^## 中文更新说明/);
+  assert.doesNotMatch(zhCn, /English Release Notes/);
+
+  const zhTw = extractReleaseNotesForLanguage(bilingual, 'zh-TW');
+  assert.match(zhTw, /說明/);
+  assert.doesNotMatch(zhTw, /English Release Notes/);
+
+  for (const lang of ['en', 'vi', 'fr']) {
+    const en = extractReleaseNotesForLanguage(bilingual, lang);
+    assert.match(en, /^## English Release Notes/);
+    assert.doesNotMatch(en, /中文更新说明/);
+  }
+
+  const single = '## 中文说明\n- 新增功能';
+  assert.equal(extractReleaseNotesForLanguage(single, 'en'), single);
+});
+
+test('extractChangelogSection extracts exact version section from docs/README_VI.md without bleeding into older releases', () => {
+  const guideVi = readFileSync(new URL('../docs/README_VI.md', import.meta.url), 'utf8');
+  const section = extractChangelogSection(guideVi, '2.18.0');
+  assert.match(section, /Tác nhân phụ \(Powertools\)/);
+  assert.doesNotMatch(section, /###\s*v?2\.17\./);
+  assert.equal(extractChangelogSection(guideVi, '2.99.99'), '');
+  assert.equal(extractChangelogSection('### v2.18.01\n- Other', '2.18.0'), '');
+});
+
+test('checkForUpdates and createUpdateCheckStore fetch, cache, and fail-open localized release notes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-update-localize-'));
+  try {
+    const releasePayload = {
+      tag_name: 'v2.18.0',
+      body: '## 中文更新说明\n- 新增子智能体\n\n---\n\n## English Release Notes\n- Added Subagents',
+      assets: []
+    };
+    const guidePayload = '## Lịch sử phiên bản\n\n### v2.18.0\n- **Tác nhân phụ**: Hỗ trợ đầy đủ Tiếng Việt.\n\n### v2.17.3\n- Bản cũ';
+
+    let guideHits = 0;
+    const okResult = await checkForUpdates({
+      currentVersion: '2.17.3',
+      language: 'vi',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async url => {
+        if (url === 'https://api.github.com/repos/WhiteBr1ck/agy-powertools/releases/latest') {
+          return new Response(JSON.stringify(releasePayload), { status: 200 });
+        }
+        if (url === 'https://raw.githubusercontent.com/WhiteBr1ck/agy-powertools/v2.18.0/docs/README_VI.md') {
+          guideHits++;
+          return new Response(guidePayload, { status: 200 });
+        }
+        throw new Error('Unexpected URL: ' + url);
+      }
+    });
+    assert.equal(guideHits, 1);
+    assert.equal(okResult.status, 'available');
+    assert.match(okResult.localizedNotes?.vi || '', /Tác nhân phụ/);
+
+    // 404 from raw.githubusercontent.com must fail-open and still return available update
+    const failOpen = await checkForUpdates({
+      currentVersion: '2.17.3',
+      language: 'vi',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async url => {
+        if (url.startsWith('https://api.github.com/')) return new Response(JSON.stringify(releasePayload), { status: 200 });
+        return new Response('Not found', { status: 404 });
+      }
+    });
+    assert.equal(failOpen.status, 'available');
+    assert.equal(failOpen.localizedNotes, undefined);
+
+    // Store caches localizedNotes and serves cached entry without extra network fetches
+    let storeFetches = 0;
+    const store = createUpdateCheckStore(dir);
+    store.recordResult({
+      status: 'available',
+      version: '2.18.0',
+      releaseUrl: 'https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.18.0',
+      notes: releasePayload.body,
+      canInstall: true
+    }, { currentVersion: '2.17.3' });
+
+    const fetched = await store.localizeNotes({
+      version: '2.18.0',
+      language: 'vi',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async () => {
+        storeFetches++;
+        return new Response(guidePayload, { status: 200 });
+      }
+    });
+    assert.equal(storeFetches, 1);
+    assert.match(fetched.notes, /Tác nhân phụ/);
+
+    const cached = await store.localizeNotes({
+      version: '2.18.0',
+      language: 'vi',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async () => { throw new Error('Should use cached localizedNotes'); }
+    });
+    assert.equal(cached.notes, fetched.notes);
+    assert.match(store.snapshot('2.17.3').localizedNotes?.vi || '', /Tác nhân phụ/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

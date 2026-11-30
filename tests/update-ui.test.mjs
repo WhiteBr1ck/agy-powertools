@@ -204,3 +204,103 @@ test('About auto-recovers from VERSION_CHANGED (both latest payload & check fall
   assert.equal(checkCalls3, 2);
   assert.ok(ui3.collectText(ui3.find(tree3, 'agy-install-update')).includes('2.16.0'));
 });
+
+test('About displays localized release notes when available and falls back to English section of bilingual notes', async () => {
+  const bilingualNotes = [
+    '## 中文更新说明',
+    '- **子智能体**：新增中文说明',
+    '',
+    '---',
+    '',
+    '## English Release Notes',
+    '- **Subagents**: English summary'
+  ].join('\n');
+
+  function makeUi({ lang = 'vi', release, onLocalize }) {
+    const states = [], effects = [], calls = [];
+    let index = 0;
+    const React = {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      Fragment: 'fragment',
+      useState: initial => {
+        const n = index++;
+        if (!(n in states)) states[n] = typeof initial === 'function' ? initial() : initial;
+        return [states[n], value => { states[n] = typeof value === 'function' ? value(states[n]) : value; }];
+      },
+      useEffect: effect => effects.push(effect)
+    };
+    const context = vm.createContext({ React, document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } }, URL, setInterval: () => 1, clearInterval() {}, UP: 'row', TP: 'card', VP: 'section', Uy: 'button', k0: 'disclosure', dq: 'icon' });
+    vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), context);
+    const panels = context.__agyPanels({
+      version: '2.17.3',
+      project: { name: 'Agy Powertools' },
+      t: value => value,
+      options: () => ({ language: lang }),
+      request: async (method, payload) => {
+        calls.push({ method, payload });
+        if (method === 'update.check') return release;
+        if (method === 'update.localizeNotes') return onLocalize ? onLocalize(payload) : { notes: '' };
+        return { status: 'idle' };
+      }
+    });
+    const render = () => { index = 0; effects.length = 0; return panels.About(); };
+    function find(node, id) {
+      if (!node || typeof node !== 'object') return null;
+      if (node.props?.['data-testid'] === id) return node;
+      for (const value of [...(node.children || []), node.props?.label, node.props?.description, node.props?.rightElement]) {
+        const values = Array.isArray(value) ? value : [value];
+        for (const item of values) { const found = find(item, id); if (found) return found; }
+      }
+      return null;
+    }
+    function collectText(node) {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(collectText).join('');
+      if (typeof node === 'object') return collectText(node.children);
+      return '';
+    }
+    return { calls, render, find, collectText, effects };
+  }
+
+  // 1. Bilingual fallback hides Chinese heading for non-ZH UI and fetches localized notes via effect
+  const ui1 = makeUi({
+    lang: 'vi',
+    release: { status: 'available', version: '2.18.0', canInstall: true, notes: bilingualNotes, releaseUrl: 'https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.18.0' },
+    onLocalize: () => ({ version: '2.18.0', language: 'vi', notes: '- **Tác nhân phụ**: Hỗ trợ Tiếng Việt' })
+  });
+  ui1.find(ui1.render(), 'agy-check-update').props.onClick();
+  await tick();
+  const fallbackTree = ui1.render();
+  const fallbackText = ui1.collectText(ui1.find(fallbackTree, 'agy-release-notes-body'));
+  assert.match(fallbackText, /English Release Notes/);
+  assert.doesNotMatch(fallbackText, /中文更新说明/);
+
+  // Trigger localize effect
+  ui1.effects[3]?.();
+  await tick();
+  const localizedTree = ui1.render();
+  const localizedText = ui1.collectText(ui1.find(localizedTree, 'agy-release-notes-body'));
+  assert.match(localizedText, /Tác nhân phụ/);
+  assert.ok(ui1.calls.some(c => c.method === 'update.localizeNotes' && c.payload.language === 'vi'));
+
+  // 2. When localizedNotes.vi is already embedded, renders Vietnamese immediately without extra RPC
+  const ui2 = makeUi({
+    lang: 'vi',
+    release: {
+      status: 'available',
+      version: '2.18.0',
+      canInstall: true,
+      notes: bilingualNotes,
+      localizedNotes: { vi: '- **Bản dịch sẵn**: Hiển thị ngay' },
+      releaseUrl: 'https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.18.0'
+    }
+  });
+  ui2.find(ui2.render(), 'agy-check-update').props.onClick();
+  await tick();
+  const preloadedTree = ui2.render();
+  assert.match(ui2.collectText(ui2.find(preloadedTree, 'agy-release-notes-body')), /Bản dịch sẵn/);
+  ui2.effects[3]?.();
+  await tick();
+  assert.equal(ui2.calls.some(c => c.method === 'update.localizeNotes'), false);
+});
