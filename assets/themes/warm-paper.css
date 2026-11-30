@@ -59,14 +59,14 @@ body.theme-dark {
   line-height: 1.65;
 }
 
-:where([data-markdown-root], [data-testid="user-message-content"]) :is(h1, h2, h3, h4, h5, h6) {
+:is([data-markdown-root], [data-testid="user-message-content"]) :is(h1, h2, h3, h4, h5, h6) {
   color: var(--agy-warm-paper-heading);
-  font-weight: 700;
+  font-weight: 700 !important;
 }
 
-:where([data-markdown-root], [data-testid="user-message-content"]) :is(strong, b) {
+:is([data-markdown-root], [data-testid="user-message-content"]) :is(strong, b) {
   color: var(--agy-warm-paper-emphasis);
-  font-weight: 650;
+  font-weight: 650 !important;
 }
 
 [data-testid="conversation-row-sidebar"] span.truncate {
