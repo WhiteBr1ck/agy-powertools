@@ -3853,6 +3853,55 @@ test('first-byte budget outlasts idle budget until the first body chunk, includi
   }
 });
 
+test('aborting an uncooperative provider clears both request timers before notifying it', async t => {
+  const timeoutMs = 60_001;
+  const firstByteTimeoutMs = 25;
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const timers = new Set();
+  t.mock.method(globalThis, 'setTimeout', (...args) => {
+    const timer = set(...args);
+    if ([timeoutMs, firstByteTimeoutMs].includes(args[1])) timers.add(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', timer => {
+    timers.delete(timer);
+    clear(timer);
+  });
+  t.after(() => { for (const timer of timers) clear(timer); });
+
+  for (const mode of ['parent abort', 'first byte', 'stalled body']) {
+    await t.test(mode, { timeout: 2_000 }, async () => {
+      const parent = new AbortController();
+      const never = new Promise(() => {});
+      let queuedTimers;
+      let timersAtAbort;
+      let returned = false;
+      const result = await runAgentRegression('openai', (_url, { signal }) => {
+        queuedTimers = timers.size;
+        signal.addEventListener('abort', () => { timersAtAbort = timers.size; }, { once: true });
+        if (mode === 'parent abort') queueMicrotask(() => parent.abort('cancel stalled fetch'));
+        if (mode !== 'stalled body') return never;
+        return {
+          ok: true,
+          headers: { 'content-type': 'text/event-stream' },
+          body: {
+            [Symbol.asyncIterator]() { return this; },
+            next: () => never,
+            return() { returned = true; return never; }
+          }
+        };
+      }, { signal: parent.signal, timeoutMs, firstByteTimeoutMs });
+      assertAgentStreamFailure(result, mode === 'parent abort' ? 'ABORT_ERR' : 'TIMEOUT');
+      assert.match(result.error, mode === 'parent abort' ? /cancel stalled fetch/ : /for the first byte/);
+      assert.equal(queuedTimers, 2);
+      assert.equal(timersAtAbort, 0, 'timers must be cleared synchronously on abort');
+      assert.equal(timers.size, 0);
+      assert.equal(returned, mode === 'stalled body');
+    });
+  }
+});
+
 test('Anthropic SSE sums cache tokens once and recovers text citations_delta for web search', async () => {
   const startUsage = { input_tokens: 17, cache_creation_input_tokens: 23, cache_read_input_tokens: 31, output_tokens: 1 };
   const citation = { type: 'web_search_result_location', url: 'https://example.com/cited', title: 'Cited result' };

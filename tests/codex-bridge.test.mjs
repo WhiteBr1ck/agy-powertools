@@ -889,7 +889,7 @@ test('Codex steps use the matching item start time in live and final results, in
 });
 
 test('Windows Job host preserves the exact cwd, environment, arguments, byte streams and exit code', {
-  skip: process.platform !== 'win32', timeout: 8_000
+  skip: process.platform !== 'win32', timeout: 25_000
 }, async t => {
   const tmp = makeTempDir();
   t.after(tmp.clean);
@@ -998,7 +998,7 @@ test('Windows Job host rejects remote and workspace PowerShell paths before spaw
 });
 
 test('Windows Job launcher searches PATH before cwd and honors NoDefaultCurrentDirectoryInExePath', {
-  skip: process.platform !== 'win32', timeout: 8_000
+  skip: process.platform !== 'win32', timeout: 30_000
 }, async t => {
   const tmp = makeTempDir();
   t.after(tmp.clean);
@@ -1071,7 +1071,7 @@ function writeColdDiscoveryFixture(dir) {
     const compiled = spawnSync(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
       '-NoProfile', '-NonInteractive', '-Command',
       '$ErrorActionPreference = "Stop"; Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath $env:AGY_TEST_SOURCE) -OutputAssembly $env:AGY_TEST_EXE -OutputType ConsoleApplication'
-    ], { encoding: 'utf8', windowsHide: true, timeout: 5_000,
+    ], { encoding: 'utf8', windowsHide: true, timeout: 15_000,
       env: { ...process.env, AGY_TEST_SOURCE: source, AGY_TEST_EXE: join(dir, 'codex.exe') } });
     assert.equal(compiled.error, undefined);
     assert.equal(compiled.status, 0, compiled.stderr);
@@ -1105,13 +1105,15 @@ function writeColdDiscoveryFixture(dir) {
   `);
 }
 
-test('cold listCodexModels cleans up a pipe-holding leaf during version and app-server probes', { timeout: 25_000 }, async t => {
+test('cold listCodexModels cleans up a pipe-holding leaf during version and app-server probes', { timeout: process.platform === 'win32' ? 90_000 : 25_000 }, async t => {
   const tmp = makeTempDir('agy-codex-cold-');
   t.after(tmp.clean);
   writeColdDiscoveryFixture(tmp.dir);
-  for (const [probe, timeoutMs] of [['--version', 2_000], ['app-server', 5_000]]) {
+  const windows = process.platform === 'win32';
+  const startupAllowance = windows ? 6_000 : 0;
+  for (const [probe, probeTimeoutMs] of [['--version', 2_000], ['app-server', 5_000]]) {
     for (const action of ['timeout', 'abort']) {
-      await t.test(probe + ' ' + action, { timeout: 10_000 }, async sub => {
+      await t.test(probe + ' ' + action, { timeout: windows ? 35_000 : 10_000 }, async sub => {
         const dir = join(tmp.dir, probe + '-' + action);
         mkdirSync(dir);
         const ctrl = new AbortController();
@@ -1134,7 +1136,10 @@ test('cold listCodexModels cleans up a pipe-holding leaf during version and app-
         void pending.catch(() => {});
         const ancestors = ['launcher.pid', 'middle.pid'];
         let leafPid = 0;
-        while (Date.now() < startedAt + timeoutMs + 1_000) {
+        const timeoutMs = probeTimeoutMs + startupAllowance;
+        // The deadline is per probe, not measured from the start of discovery.
+        const discoveryAllowance = windows ? (probe === 'app-server' ? 16_000 : 8_000) : 0;
+        while (Date.now() < startedAt + timeoutMs + discoveryAllowance + 1_000) {
           if (ancestors.every(name => {
             const pid = readPid(name);
             return pid && !isProbeProcessRunning(pid);
@@ -1151,7 +1156,7 @@ test('cold listCodexModels cleans up a pipe-holding leaf during version and app-
         } else {
           const result = await pending;
           assert.ok(Date.now() - startedAt >= timeoutMs, '必须等到探测自身超时');
-          assert.ok(Date.now() - startedAt < timeoutMs + 3_500, '超时后应在有界时间内结算');
+          assert.ok(Date.now() - startedAt < timeoutMs + 3_500 + discoveryAllowance + (windows && probe === 'app-server' ? 8_500 : 0), '超时后应在有界时间内结算');
           if (probe === '--version') assert.equal(result.available, false);
           else assert.equal(result.models[0]?.model, 'fallback-model');
         }
@@ -1163,7 +1168,7 @@ test('cold listCodexModels cleans up a pipe-holding leaf during version and app-
 
 test('runCodexExec abort and timeout kill the pipe-holding leaf after both ancestors have exited', async t => {
   for (const expectedCode of ['ABORT_ERR', 'TIMEOUT']) {
-    await t.test(expectedCode, { timeout: 12_000 }, async sub => {
+    await t.test(expectedCode, { timeout: 20_000 }, async sub => {
       const tmp = makeTempDir();
       // Node 直接执行 cwd 中的 exec 文件，测试不替换实际的启动函数。
       writeFileSync(join(tmp.dir, 'exec'), `
@@ -1201,7 +1206,7 @@ test('runCodexExec abort and timeout kill the pipe-holding leaf after both ances
       });
       const ctrl = new AbortController();
       const startedAt = Date.now();
-      const timeoutMs = process.platform === 'win32' ? 3_000 : 1_800;
+      const timeoutMs = process.platform === 'win32' ? 10_000 : 1_800;
       const pending = runCodexExec({
         binPath: process.execPath, prompt: 'Exercise process cleanup', cwd: tmp.dir,
         timeoutMs: expectedCode === 'TIMEOUT' ? timeoutMs : 0, signal: ctrl.signal

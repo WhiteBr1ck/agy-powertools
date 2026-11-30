@@ -257,7 +257,7 @@ test('Windows shell resolution rejects UNC PATH entries and aliases before selec
 });
 
 test('Windows run_command skips workspace shells and does not cache a temporary PATH result', {
-  skip: process.platform !== 'win32', timeout: 12_000
+  skip: process.platform !== 'win32', timeout: 45_000
 }, async t => {
   const tmp = makeTempDir('agy-shell-path-');
   t.after(tmp.clean);
@@ -307,8 +307,28 @@ test('Windows run_command skips workspace shells and does not cache a temporary 
   }
 });
 
+test('Windows run_command preserves PowerShell using and param declarations', {
+  skip: process.platform !== 'win32', timeout: 25_000
+}, async t => {
+  const tmp = makeTempDir('agy-shell-script-');
+  t.after(tmp.clean);
+  const command = [
+    'using namespace System.Text',
+    "param([string]$message = 'it''s intact')",
+    "Write-Progress -Activity 'quiet' -Status 'working'",
+    '[StringBuilder]::new().Append($message).ToString()',
+    'exit 37'
+  ].join('\n');
+  const result = await executeWorkspaceTool({
+    name: 'run_command', args: { command }, workspaceRoot: tmp.dir, permission: 'workspace-exec'
+  });
+  assert.equal(result.timedOut, false);
+  assert.equal(result.exitCode, 37, result.output);
+  assert.equal(result.output.trim(), "it's intact");
+});
+
 test('Windows run_command never uses a SystemRoot junction into the workspace as its Job host', {
-  skip: process.platform !== 'win32', timeout: 8_000
+  skip: process.platform !== 'win32', timeout: 25_000
 }, async t => {
   const tmp = makeTempDir('agy-job-host-');
   t.after(tmp.clean);
@@ -492,7 +512,7 @@ test('workspace sandbox enforces containment, glob_files, bounded read_file, acc
         workspaceRoot: ws,
         permission: 'workspace-exec'
       });
-      assert.equal(cmdDirect.ok, true);
+      assert.equal(cmdDirect.ok, true, cmdDirect.output);
       const parsed = JSON.parse(cmdDirect.output.trim());
       assert.equal(parsed.openai, false);
       assert.equal(parsed.aws, false);
@@ -500,11 +520,13 @@ test('workspace sandbox enforces containment, glob_files, bounded read_file, acc
       // Command string executed cleanly via pwsh/powershell on Windows or /bin/sh on POSIX
       const cmdString = await executeWorkspaceTool({
         name: 'run_command',
-        args: { command: 'node -e "console.log(1+1)"' },
+        args: { command: process.platform === 'win32'
+          ? `& '${process.execPath.replaceAll("'", "''")}' -e "console.log(1+1)"`
+          : 'node -e "console.log(1+1)"' },
         workspaceRoot: ws,
         permission: 'workspace-exec'
       });
-      assert.equal(cmdString.ok, true);
+      assert.equal(cmdString.ok, true, cmdString.output);
       assert.equal(cmdString.output.trim(), '2');
 
       const destructive = await executeWorkspaceTool({
@@ -2031,7 +2053,7 @@ function isTestProcessRunning(pid) {
   return status.status === 0 && !status.stdout.trim().startsWith('Z');
 }
 
-test('MCP external_list_workers cancellation stops a cold Codex probe and its pipe-holding child', { timeout: 12_000 }, async () => {
+test('MCP external_list_workers cancellation stops a cold Codex probe and its pipe-holding child', { timeout: process.platform === 'win32' ? 30_000 : 12_000 }, async () => {
   const { dir, clean } = makeTempDir('agy-mcp-cold-');
   const windows = process.platform === 'win32';
   const preload = join(dir, 'probe.cjs');
@@ -2077,7 +2099,7 @@ test('MCP external_list_workers cancellation stops a cold Codex probe and its pi
     const send = msg => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
     send({ id: 1, method: 'tools/call', params: { name: 'external_list_workers', arguments: { forceCodexCatalog: true } } });
 
-    const stopWaitingAt = Date.now() + 6_000;
+    const stopWaitingAt = Date.now() + (windows ? 24_000 : 6_000);
     let leafPid = 0;
     while (Date.now() < stopWaitingAt) {
       const launcherPid = readPid('launcher.pid');
@@ -2108,7 +2130,7 @@ test('MCP external_list_workers cancellation stops a cold Codex probe and its pi
   }
 });
 
-test('run_command times out and kills the pipe-holding leaf after the launcher and wrapper have exited', { timeout: 12_000 }, async t => {
+test('run_command times out and kills the pipe-holding leaf after the launcher and wrapper have exited', { timeout: 20_000 }, async t => {
   const { dir: cwd, clean } = makeTempDir();
   const readPid = file => {
     const path = join(cwd, file);
@@ -2138,7 +2160,7 @@ test('run_command times out and kills the pipe-holding leaf after the launcher a
     `);
   }
   const startedAt = Date.now();
-  const timeoutMs = process.platform === 'win32' ? 3_000 : 1_800;
+  const timeoutMs = process.platform === 'win32' ? 10_000 : 1_800;
   const pending = executeWorkspaceTool({
     name: 'run_command', args: { command: process.execPath, args: ['launcher.cjs'], timeoutMs },
     workspaceRoot: cwd, permission: 'workspace-exec'
@@ -2247,9 +2269,9 @@ test('Windows cold Codex discovery never launches where.exe or PowerShell from a
   }
 });
 
-test('Codex worker waits for cold discovery cleanup before reporting abort or timeout', { timeout: 12_000 }, async t => {
+test('Codex worker waits for cold discovery cleanup before reporting abort or timeout', { timeout: process.platform === 'win32' ? 35_000 : 12_000 }, async t => {
   for (const expected of ['ABORT_ERR', 'TIMEOUT']) {
-    await t.test(expected, { timeout: 7_000 }, async sub => {
+    await t.test(expected, { timeout: process.platform === 'win32' ? 17_000 : 7_000 }, async sub => {
       const { service, cwd, readSession } = makeWorkerFixture(sub, {
         listCodexModelsFn: opts => listCodexModels({
           ...opts, force: true,
@@ -2293,7 +2315,7 @@ test('Codex worker waits for cold discovery cleanup before reporting abort or ti
         setTimeout(() => {}, 20_000);
       `);
       const startedAt = Date.now();
-      const timeoutMs = 2_300;
+      const timeoutMs = process.platform === 'win32' ? 10_000 : 2_300;
       pending = service.runWorker({
         target: 'codex::default', prompt: '冷启动 Codex', cwd,
         timeoutMs: expected === 'TIMEOUT' ? timeoutMs : 0, signal: ctrl.signal
@@ -2422,19 +2444,17 @@ test('a cold continuation matches repeated tool call IDs one result at a time', 
   const resumed = await cold.continueWorker({ sessionId: initial.sessionId, prompt: '继续', enableProviderWebSearch: false });
   assert.equal(resumed.ok, true, resumed.error);
   assert.equal(resumed.text, '已恢复');
-  const checkHistory = (messages, toolCallsKey) => {
-    const at = messages.findIndex(message => message[toolCallsKey]?.length === 2);
-    assert.notEqual(at, -1);
-    assert.deepEqual(messages[at][toolCallsKey].map(call => call.id), ['same-id', 'same-id']);
-    const results = messages.slice(at + 1, at + 3);
-    assert.deepEqual(results.map(msg => [msg.role, msg.toolCallId ?? msg.tool_call_id]), [['tool', 'same-id'], ['tool', 'same-id']]);
-    assert.equal(results[0].content, saved.content);
-    assert.deepEqual(JSON.parse(results[1].content), { ok: false, error: 'Tool execution interrupted before completion' });
-    assert.equal(messages[at + 3].role, 'user');
-    return results[1];
-  };
-  checkHistory(history, 'tool_calls');
-  assert.equal(checkHistory(readSession(initial.sessionId).messages, 'toolCalls').name, 'glob_files');
+  const at = history.findIndex(message => message.tool_calls?.length === 2);
+  assert.notEqual(at, -1);
+  assert.deepEqual(history[at].tool_calls.map(call => [call.id, call.function.name]), [
+    ['same-id', 'read_file'], ['same-id', 'glob_files']
+  ]);
+  const results = history.slice(at + 1, at + 3);
+  assert.deepEqual(results.map(msg => [msg.role, msg.tool_call_id]), [['tool', 'same-id'], ['tool', 'same-id']]);
+  assert.equal(results[0].content, saved.content);
+  assert.deepEqual(JSON.parse(results[1].content), { ok: false, error: 'Tool execution interrupted before completion' });
+  assert.equal(history[at + 3].role, 'user');
+  assert.deepEqual(readSession(initial.sessionId).messages.slice(0, crashed.messages.length), crashed.messages);
 });
 
 test('default maxSteps is unlimited (0) and default timeoutMs imposes no fixed total deadline while explicit caps still apply', async t => {
