@@ -1268,3 +1268,19 @@ test('autoAllow settings validate cleanly and keep autoAllow strictly non-portab
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('themePreset setting supports default and claude with export/import roundtrip', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-theme-preset-'));
+  try {
+    const store = createSettingsStore(dir);
+    assert.equal(store.get().themePreset, 'default');
+    assert.equal(store.set({ themePreset: 'claude' }).themePreset, 'claude');
+    assert.throws(() => store.set({ themePreset: 'unknown' }));
+    const exported = exportSettingsPayload(store.get());
+    assert.equal(exported.settings.themePreset, 'claude');
+    const imported = sanitizeImportedSettings(exported);
+    assert.equal(imported.patch.themePreset, 'claude');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
