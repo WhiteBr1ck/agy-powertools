@@ -21,7 +21,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { atomicWriteFile } from '../lib/atomic-fs.mjs';
-import { listCodexModels } from '../lib/codex-bridge.mjs';
+import { listCodexModels, spawnManagedProcess } from '../lib/codex-bridge.mjs';
 import {
   computeLineDiffStats,
   computeTelemetrySnapshot,
@@ -1916,7 +1916,8 @@ test('last tool is visible with a stable ID and user cancellation cannot complet
   });
   const launched = await service.startWorker({ prompt: 'Run a slow command', cwd, maxSteps: 1 });
   const marker = join(cwd, 'started.flag');
-  const stopWaitingAt = Date.now() + 4_000;
+  // When run alone on Windows, this test can pay for the cold Job host compile.
+  const stopWaitingAt = Date.now() + (process.platform === 'win32' ? 15_000 : 4_000);
   while (!existsSync(marker) && Date.now() < stopWaitingAt) await sleep(20);
   try {
     assert.ok(existsSync(marker), 'The child must actually be running when canceled');
@@ -2191,7 +2192,7 @@ test('run_command times out and kills the pipe-holding leaf after the launcher a
 });
 
 test('Windows cold Codex discovery never launches where.exe or PowerShell from a SystemRoot junction into the worker workspace', {
-  skip: process.platform !== 'win32', timeout: 8_000
+  skip: process.platform !== 'win32', timeout: 20_000
 }, async t => {
   const { dir, clean } = makeTempDir('agy-codex-job-host-');
   t.after(clean);
@@ -2211,6 +2212,11 @@ test('Windows cold Codex discovery never launches where.exe or PowerShell from a
   assert.equal(fs.realpathSync.native(alias), fs.realpathSync.native(fakeRoot));
   const rel = win32.relative(fs.realpathSync.native(process.cwd()), fs.realpathSync.native(cwd));
   assert.ok(rel === '..' || rel.startsWith('..\\') || win32.isAbsolute(rel), '工作区必须在服务工作目录之外');
+
+  // Populate the real DLL cache when this test runs in isolation, before installing placeholder hosts.
+  const warmup = spawnManagedProcess(process.execPath, ['--version'], { stdio: 'ignore' });
+  t.after(warmup.terminate);
+  assert.deepEqual(await once(warmup.child, 'close'), [0, null]);
 
   const launches = [];
   const saved = [process.env.SystemRoot, process.env.WINDIR];

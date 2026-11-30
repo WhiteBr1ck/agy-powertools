@@ -899,12 +899,15 @@ test('Windows Job host preserves the exact cwd, environment, arguments, byte str
   const script = `
     process.stdin.pipe(process.stdout);
     process.stderr.write(JSON.stringify({
-      cwd: process.cwd(), env: process.env.PSModulePath, path: process.env.Path, args: process.argv.slice(1)
+      cwd: process.cwd(), env: process.env.PSModulePath, path: process.env.Path, args: process.argv.slice(1),
+      hasHostDll: Object.keys(process.env).some(key => key.toUpperCase() === 'AGY_JOB_HOST_DLL_B64')
     }));
     process.exitCode = 37;
   `;
   const { child, terminate } = spawnManagedProcess(process.execPath, ['-e', script, '--', ...args], {
-    cwd, env: { PSModulePath: '原始值;仍然不变', Path: '' }, stdio: ['pipe', 'pipe', 'pipe']
+    cwd,
+    env: { PSModulePath: '原始值;仍然不变', Path: '', AGY_JOB_HOST_DLL_B64: 'caller-value', agy_Job_Host_Dll_B64: 'mixed-case-value' },
+    stdio: ['pipe', 'pipe', 'pipe']
   });
   t.after(terminate);
   const closed = once(child, 'close');
@@ -920,13 +923,14 @@ test('Windows Job host preserves the exact cwd, environment, arguments, byte str
   assert.deepEqual(await closed, [37, null]);
   assert.deepEqual(Buffer.concat(outputs[0]), input);
   assert.deepEqual(JSON.parse(Buffer.concat(outputs[1]).toString('utf8')), {
-    cwd: realpathSync(cwd), env: '原始值;仍然不变', path: '', args
+    cwd: realpathSync(cwd), env: '原始值;仍然不变', path: '', args, hasHostDll: false
   });
 });
 
 test('Windows Job host rejects remote and workspace PowerShell paths before spawning', {
   skip: process.platform !== 'win32'
-}, t => {
+}, async t => {
+  const { spawnManagedProcess: spawnWithColdCache } = await import('../lib/codex-bridge.mjs?job-host-path-test');
   const cwd = String.raw`C:\work`;
   const unsafeRoot = String.raw`D:\system-alias`;
   const fallback = String.raw`D:\Windows`;
@@ -948,7 +952,17 @@ test('Windows Job host rejects remote and workspace PowerShell paths before spaw
     [unsafeRoot, new Map([[hostFile(unsafeRoot), String.raw`c:\WORK\fake-system\powershell.exe`]])]
   ];
 
-  let aliases;
+  let aliases = new Map();
+  // Base64 lengths are multiples of four. Test both sides of the 32,767-character limit.
+  const dllB64 = Buffer.alloc(24_573).toString('base64');
+  assert.equal(dllB64.length, 32_764);
+  const compile = t.mock.method(childProcess, 'spawnSync', (_file, _args, { env }) => {
+    const count = compile.mock.callCount();
+    if (count === 0) return { error: new Error('mock compiler failure') };
+    const dll = Buffer.alloc(count === 1 ? 24_574 : 24_573);
+    writeFileSync(join(env.TEMP, 'AgyJobHost.dll'), dll);
+    return { status: 0 };
+  });
   // 用假文件系统和宿主记录启动参数，绝不访问测试中的网络共享。
   const realpath = t.mock.method(realpathSync, 'native', path => aliases.get(path) ?? path);
   const stat = t.mock.method(fs, 'statSync', () => ({ isFile: () => true }));
@@ -959,16 +973,55 @@ test('Windows Job host rejects remote and workspace PowerShell paths before spaw
   });
   syncBuiltinESMExports();
   try {
+    process.env.SystemRoot = share;
+    process.env.WINDIR = share;
+    const opts = { cwd, env: {}, stdio: 'ignore' };
+    const rejectWorkspaceHost = () => assert.throws(
+      () => spawnWithColdCache(outside, [], { ...opts, workspaceRoot: defaultRoot }),
+      { code: 'WINDOWS_JOB_HOST_UNAVAILABLE' }
+    );
+    rejectWorkspaceHost();
+    assert.equal(compile.mock.callCount(), 0);
+    assert.equal(spawnHost.mock.callCount(), 0);
+
     process.env.WINDIR = fallback;
+    const savedTemp = process.env.TEMP;
+    try {
+      process.env.TEMP = share;
+      assert.equal(tmpdir(), share);
+      assert.throws(() => spawnWithColdCache(outside, [], opts), {
+        code: 'WINDOWS_JOB_HOST_COMPILE_FAILED', message: /temporary directory must be a local drive-absolute path/
+      });
+      assert.ok(realpath.mock.calls.every(({ arguments: [path] }) => path !== share));
+      assert.equal(compile.mock.callCount(), 0);
+    } finally {
+      if (savedTemp === undefined) delete process.env.TEMP;
+      else process.env.TEMP = savedTemp;
+    }
+
+    aliases.set(tmpdir(), cwd);
+    assert.throws(() => spawnWithColdCache(outside, [], opts), {
+      code: 'WINDOWS_JOB_HOST_COMPILE_FAILED', message: /temporary directory must be outside/
+    });
+    aliases.delete(tmpdir());
+    assert.equal(compile.mock.callCount(), 0);
+    assert.throws(() => spawnWithColdCache(outside, [], opts), {
+      code: 'WINDOWS_JOB_HOST_COMPILE_FAILED', message: /mock compiler failure/
+    });
+    assert.throws(() => spawnWithColdCache(outside, [], opts), {
+      code: 'WINDOWS_JOB_HOST_COMPILE_FAILED', message: /exceeds the Windows environment value limit \(32767 characters\)/
+    });
+    assert.equal(compile.mock.callCount(), 2);
+    assert.equal(spawnHost.mock.callCount(), 0);
     const run = root => {
-      const { child } = spawnManagedProcess(outside, [], { cwd, env: {}, stdio: 'ignore' });
+      const { child } = spawnWithColdCache(outside, [], opts);
       child.emit('exit', 0);
       child.emit('close', 0);
-      const [file, args, opts] = spawnHost.mock.calls.at(-1).arguments;
+      const [file, args, hostOpts] = spawnHost.mock.calls.at(-1).arguments;
       assert.equal(file, hostFile(root));
       assert.equal(args[3], '-EncodedCommand');
-      assert.equal(opts.cwd, hostDir(root));
-      assert.deepEqual(opts.env, { SystemRoot: root, WINDIR: root });
+      assert.equal(hostOpts.cwd, hostDir(root));
+      assert.deepEqual(hostOpts.env, { SystemRoot: root, WINDIR: root, AGY_JOB_HOST_DLL_B64: dllB64 });
     };
     for (const [root, paths] of cases) {
       aliases = paths;
@@ -981,8 +1034,19 @@ test('Windows Job host rejects remote and workspace PowerShell paths before spaw
     aliases = new Map();
     run(defaultRoot);
 
+    rejectWorkspaceHost();
     aliases.set(hostFile(defaultRoot), win32.join(cwd, 'powershell.exe'));
-    assert.throws(() => spawnManagedProcess(outside, [], { cwd, env: {} }), { code: 'WINDOWS_JOB_HOST_UNAVAILABLE' });
+    assert.throws(() => spawnWithColdCache(outside, [], opts), { code: 'WINDOWS_JOB_HOST_UNAVAILABLE' });
+    assert.equal(compile.mock.callCount(), 3);
+    for (const { arguments: [file, args, compilerOpts] } of compile.mock.calls) {
+      const { TEMP, TMP } = compilerOpts.env;
+      assert.equal(file, hostFile(fallback));
+      assert.match(Buffer.from(args[4], 'base64').toString('utf16le'), /Add-Type.*-OutputAssembly/);
+      assert.match(win32.basename(TEMP), /^agy-job-host-/);
+      assert.deepEqual(compilerOpts.env, { SystemRoot: fallback, WINDIR: fallback, TEMP, TMP: TEMP });
+      assert.equal(TMP, TEMP);
+      assert.equal(existsSync(TEMP), false);
+    }
     assert.equal(spawnHost.mock.callCount(), cases.length + 1);
     assert.ok(realpath.mock.calls.every(({ arguments: [path] }) => /^[A-Za-z]:\\/.test(path)));
   } finally {
@@ -992,6 +1056,7 @@ test('Windows Job host rejects remote and workspace PowerShell paths before spaw
     }
     realpath.mock.restore();
     stat.mock.restore();
+    compile.mock.restore();
     spawnHost.mock.restore();
     syncBuiltinESMExports();
   }
@@ -1071,7 +1136,7 @@ function writeColdDiscoveryFixture(dir) {
     const compiled = spawnSync(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
       '-NoProfile', '-NonInteractive', '-Command',
       '$ErrorActionPreference = "Stop"; Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath $env:AGY_TEST_SOURCE) -OutputAssembly $env:AGY_TEST_EXE -OutputType ConsoleApplication'
-    ], { encoding: 'utf8', windowsHide: true, timeout: 15_000,
+    ], { encoding: 'utf8', windowsHide: true, timeout: 60_000,
       env: { ...process.env, AGY_TEST_SOURCE: source, AGY_TEST_EXE: join(dir, 'codex.exe') } });
     assert.equal(compiled.error, undefined);
     assert.equal(compiled.status, 0, compiled.stderr);
@@ -1105,7 +1170,10 @@ function writeColdDiscoveryFixture(dir) {
   `);
 }
 
-test('cold listCodexModels cleans up a pipe-holding leaf during version and app-server probes', { timeout: process.platform === 'win32' ? 90_000 : 25_000 }, async t => {
+test('cold listCodexModels cleans up a pipe-holding leaf during version and app-server probes', {
+  // Include fixture compilation in the outer budget without changing the probe deadlines.
+  timeout: process.platform === 'win32' ? 135_000 : 25_000
+}, async t => {
   const tmp = makeTempDir('agy-codex-cold-');
   t.after(tmp.clean);
   writeColdDiscoveryFixture(tmp.dir);
