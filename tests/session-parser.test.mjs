@@ -32,7 +32,7 @@ const rates = [
 ];
 const closeTo = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10, `${actual} != ${expected}`);
 
-function fixture(t, steps, seed) {
+function fixture(t, steps, seed, { withPayload = false } = {}) {
   const root = mkdtempSync(join(process.cwd(), '.agy-test-compact-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const logs = join(root, 'brain', 'compact', '.system_generated', 'logs');
@@ -48,9 +48,17 @@ function fixture(t, steps, seed) {
   const write = (seed, init = false) => {
     const db = new DatabaseSync(join(root, 'conversations', 'compact.db'));
     try {
-      if (init) db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);');
-      const step = db.prepare('INSERT INTO steps VALUES (?, ?, 3, ?)');
+      if (init) {
+        db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);');
+        if (withPayload) db.exec('ALTER TABLE steps ADD COLUMN step_payload BLOB');
+      }
+      const step = db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, 3, ?)');
       const gen = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+      const contextGen = (idx, { used, refs = [], usage = [], error = '' }) => {
+        const context = pack(uint(1, used), uint(4, 512000));
+        const chat = pack(field(21, neon), field(9, field(10, context)), ...(usage.length ? [field(4, pack(...usage))] : []));
+        gen.run(idx, pack(field(1, chat), ...refs.map(ref => uint(2, ref)), ...(error ? [field(5, error)] : [])));
+      };
       const chat = (idx, model = neon, refs = [idx], modelEnum = 1532) => {
         step.run(idx, 15, pack(time(idx), end(idx + 5)));
         gen.run(idx, pack(field(1, pack(uint(3, modelEnum), field(4, pack(uint(2, 100), uint(3, 300), uint(5, 900))),
@@ -60,7 +68,11 @@ function fixture(t, steps, seed) {
         const usage = pack(uint(1, model), uint(2, input), uint(3, output), uint(5, cache), uint(9, 5), field(7, id));
         step.run(idx, 23, pack(time(idx), end(idx + elapsed), field(9, usage)));
       };
-      seed({ chat, checkpoint });
+      const checkpointSummary = (idx, summary) => {
+        checkpoint(idx);
+        db.prepare('UPDATE steps SET step_payload = ? WHERE idx = ?').run(field(30, field(5, summary)), idx);
+      };
+      seed({ chat, checkpoint, contextGen, checkpointSummary });
     } finally {
       db.close();
     }
@@ -195,4 +207,71 @@ test('a generation reference in a transcript gap does not hide a later in-range 
   assert.deepEqual(parsed.requests.map(r => [r.stepIndex, r.turnStepIndexStart]), [[5, 4], [8, null], [7, 9]]);
   priced.turns.forEach(assertGenerationTurn);
   closeTo(priced.costUsd, 3 * neonRequestCost);
+});
+
+for (const [kind, used, error] of [
+  ['cancellation', 441594, 'request failed: context canceled by user'],
+  ['429', 183953, 'transport error (ResourceExhausted: HTTP 429)']
+]) {
+  test(`manual /compact preserves context after a step-less ${kind}`, t => {
+    const usage = [uint(2, 73560), uint(5, 400000), uint(3, 500)];
+    const parse = fixture(t, [
+      [547, 'USER_INPUT', 'long task'], [548, 'PLANNER_RESPONSE', 'working'],
+      [549, 'GENERIC', 'tool result'], [550, 'ERROR_MESSAGE', error],
+      [551, 'USER_INPUT', '/compact'], [552, 'CHECKPOINT', ''],
+      [553, 'USER_INPUT', 'continue'], [554, 'ERROR_MESSAGE', error],
+      [555, 'USER_INPUT', 'retry'], [556, 'PLANNER_RESPONSE', 'done']
+    ], ({ contextGen }) => {
+      contextGen(194, { used: 440674, refs: [548, 549], usage });
+      contextGen(195, { used, error });
+    }, { withPayload: true });
+
+    const before = parse(4);
+    assert.ok(before.requests.some(r => r.error === error));
+    const tokens = ({ inputTokens, cacheReadTokens, outputTokens }) => [inputTokens, cacheReadTokens, outputTokens];
+    assert.equal(before.contextWindow.source, 'provider-usage');
+    assert.equal(before.contextWindow.usedTokens, 473560);
+    assert.equal(before.contextWindow.compactions, 0);
+    assert.deepEqual(tokens(before.contextWindow), [73560, 400000, 500]);
+
+    // 21,777 ASCII characters decode to an estimated 5,731 summary tokens.
+    parse.write(({ checkpointSummary }) => checkpointSummary(552, 's'.repeat(21777)));
+    const pending = parse(6).contextWindow;
+    assert.equal(pending.compactedPending, true);
+    assert.equal(pending.source, 'post-compact-estimate');
+    assert.equal(pending.preCompactUsedTokens, 473560);
+    assert.equal(pending.usedTokens, 23731);
+    assert.equal(pending.compactions, 1);
+    assert.deepEqual(tokens(pending), [73560, 400000, 500]);
+    assert.deepEqual(pending.models.map(m => [m.fullName, m.isCurrent, m.usedTokens, m.usedPercent]),
+      [[neon, true, pending.usedTokens, pending.usedPercent]]);
+
+    parse.write(({ contextGen }) => contextGen(196, { used, error }));
+    const afterFailure = parse(8).contextWindow;
+    assert.equal(afterFailure.compactedPending, true);
+    assert.deepEqual(afterFailure, pending);
+
+    parse.write(({ contextGen }) => contextGen(197, {
+      used: 30000, refs: [556], usage: [uint(2, 8000), uint(5, 20000), uint(3, 250)]
+    }));
+    const after = parse().contextWindow;
+    assert.equal(after.compactedPending, false);
+    assert.equal(after.source, 'provider-usage');
+    assert.equal(after.usedTokens, 28000);
+    assert.equal(after.compactions, 1);
+    assert.equal(after.models.find(m => m.isCurrent)?.usedTokens, 28000);
+    assert.deepEqual(tokens(after), [8000, 20000, 250]);
+  });
+}
+
+test('the first canceled request still supplies a client context estimate', t => {
+  const parse = fixture(t, [[0, 'USER_INPUT', 'first request']], ({ contextGen }) => {
+    contextGen(0, { used: 12000, error: 'request failed: context canceled by user' });
+  });
+  const { contextWindow: context } = parse();
+  assert.equal(context.compactedPending, false);
+  assert.equal(context.source, 'client-estimate');
+  assert.equal(context.usedTokens, 12000);
+  assert.equal(context.maxTokens, 512000);
+  assert.deepEqual(context.models.map(m => [m.fullName, m.isCurrent, m.usedTokens]), [[neon, true, 12000]]);
 });
