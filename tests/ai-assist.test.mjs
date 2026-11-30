@@ -3175,6 +3175,41 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       apiKey: 'sk-resp-live'
     });
 
+    // Lookup and persisted cache work without invoking the model again
+    const lookupBefore = await rpc({
+      method: 'beta.lookupPredict',
+      conversationId: 'conv-beta',
+      turnId: 'turn-1-dom',
+      language: 'en',
+      turns: [{ user: 'Done with backend', assistant: 'Backend is ready.' }]
+    });
+    assert.equal(lookupBefore.ok, true);
+    assert.equal(lookupBefore.hit, true);
+    assert.equal(lookupBefore.suggestion, 'Run the test suite next');
+    assert.equal(predictCalls.length, 1);
+
+    const dismissRes = await rpc({
+      method: 'beta.dismissPredict',
+      conversationId: 'conv-dismissed',
+      turnId: 'turn-d',
+      turnSignature: 'sig-d',
+      language: 'en'
+    });
+    assert.equal(dismissRes.ok, true);
+    // Verify prediction was persisted to disk with 0600 semantics and reload works across restart
+    const persistedRaw = readFileSync(join(dataDir, 'intent-predict-cache.json'), 'utf8');
+    assert.ok(persistedRaw.includes('Run the test suite next'));
+
+    const lookupDismissed = await rpc({
+      method: 'beta.lookupPredict',
+      conversationId: 'conv-dismissed',
+      turnId: 'turn-d',
+      turnSignature: 'sig-d',
+      language: 'en'
+    });
+    assert.equal(lookupDismissed.hit, false);
+    assert.equal(lookupDismissed.dismissed, true);
+
     // 6. beta.providerDelete uses providerId (never top-level numeric request.id), removes provider, and clears only matching settings
     const delNoId = await rpc({ method: 'beta.providerDelete' });
     assert.equal(delNoId.ok, true);

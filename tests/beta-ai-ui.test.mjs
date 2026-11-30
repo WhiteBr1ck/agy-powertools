@@ -2654,3 +2654,86 @@ test('Per-conversation running isolation, background session pre-prediction/adop
 
   controller.dispose();
 });
+
+test('Cold-start Side Question async hydration never auto-calls model, while persisted predictions restore cleanly across restarts', async () => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  let curConv = 'main-cold';
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const mainWrap = h('div', {}, mainEditor);
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Main ask')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Main reply')),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  );
+  document.body.appendChild(convView);
+
+  const sqEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  sqEditor._isSq = true;
+  const sqWrap = h('div', {}, sqEditor);
+  const sqPane = h('div', { 'data-testid': 'side-question-pane' },
+    h('div', { 'data-testid': 'side-question-tab-composer' },
+      h('div', { 'data-testid': 'agent-input-box' }, sqWrap)
+    )
+  );
+  document.body.appendChild(sqPane);
+
+  let sqId = 'sq-cold';
+  let sqStepCount = 0;
+  env.currentId = () => curConv;
+  env.isTurnRunning = () => false;
+  env.isCurrentTurnRunning = () => false;
+  env.runningMainConversationIds = () => [];
+  env.adapter = {
+    sideQuestionSurface: el => (el?._isSq ? { isSideQuestion: true, conversationId: sqId, parentId: curConv, running: false } : null),
+    sideQuestionTurns: el => (el?._isSq ? { turns: [], stepCount: sqStepCount } : null)
+  };
+
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.lookupPredict') {
+      if (params.conversationId === 'main-cold') {
+        return { ok: true, hit: true, suggestion: 'Restored main suggestion' };
+      }
+      if (params.conversationId === 'sq-restored') {
+        return { ok: true, hit: true, suggestion: 'Restored side suggestion' };
+      }
+      return { ok: true, hit: false, suggestion: '' };
+    }
+    return { ok: true };
+  });
+
+  // 1) Mount on cold startup: sq-cold initially has 0 steps, then stepCount / DOM steps hydrate asynchronously
+  const controller = api.mountBetaAi(env);
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Restored main suggestion');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 0);
+
+  sqStepCount = 2;
+  controller.sync();
+  await flushMicrotasks();
+
+  // DOM steps hydrate after transcript count -> must NOT auto-trigger beta.predictIntent!
+  const sqMsgHost = h('div', {},
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Old side question')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Old side reply'))
+  );
+  sqPane.insertBefore(sqMsgHost, sqPane.firstChild);
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 0, 'Cold hydration of historical side question must never auto-call model');
+  assert.equal(sqWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // 2) Switching to another historical Side Question that DID have a persisted prediction restores it via beta.lookupPredict with 0 model calls!
+  sqId = 'sq-restored';
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(sqWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Restored side suggestion');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 0);
+
+  controller.dispose();
+});
