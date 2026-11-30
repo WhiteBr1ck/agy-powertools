@@ -2499,19 +2499,74 @@ test('Per-conversation running isolation, background session pre-prediction/adop
   assert.equal(sqEditorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Finish conv C');
 
-  // Side Question DOM streaming cue (.animate-shimmer-text / stop-button) triggers turn-end even if Fiber running reads false
+  // Visible stop-button streaming cue triggers Side Question turn-end even if Fiber running reads false
   sqEditor.textContent = '';
   sqPane.querySelector('[data-testid="planner-response-text"]').textContent = 'Streaming second side reply';
-  const shimmer = h('span', { className: 'animate-shimmer-text' }, 'Thinking');
-  sqPane.appendChild(shimmer);
+  const stopBtn = h('button', { 'data-testid': 'stop-button' }, 'Stop');
+  sqPane.appendChild(stopBtn);
   controller.sync();
-  shimmer.remove();
+  stopBtn.remove();
   controller.sync();
   await flushMicrotasks();
   assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-1').length, 2);
   deferredByConv.get('sq-1')({ ok: true, suggestion: 'Next side question' });
   await flushMicrotasks();
   assert.equal(sqEditorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Next side question');
+
+  // Switch to another visible Side Question tab (sq-2) that already has a reply, lingering .animate-shimmer-text,
+  // and a hidden stop-button, plus an earlier hidden Side Question tab in DOM:
+  // clicking outer [data-testid="agent-input-box"] triggers user-focus (even with lingering shimmer), while buttons do not
+  sqId = 'sq-2';
+  sqPane.querySelector('[data-testid="user-message-bubble"]').textContent = 'Side two question 1';
+  sqPane.querySelector('[data-testid="planner-response-text"]').textContent = 'Side two answer 1';
+  const sqInputBox = sqPane.querySelector('[data-testid="agent-input-box"]');
+  sqPane.appendChild(h('span', { className: 'animate-shimmer-text' }, 'Thought for 2s'));
+  sqPane.appendChild(h('button', { 'data-testid': 'stop-button', hidden: true }, 'Hidden Stop'));
+  const sendStubBtn = h('button', { type: 'button' }, 'Mic');
+  sqInputBox.appendChild(sendStubBtn);
+  const hiddenSqEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  hiddenSqEditor._isSq = true;
+  const hiddenSqPane = h('div', { 'data-testid': 'subagent-tab-conversation', style: { display: 'none' } },
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Hidden SQ')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Hidden Reply')),
+    h('div', { 'data-testid': 'agent-input-box' }, hiddenSqEditor)
+  );
+  document.body.insertBefore(hiddenSqPane, sqPane);
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-2').length, 0);
+
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sendStubBtn });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-2').length, 0);
+
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sqInputBox });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-2').length, 1);
+  deferredByConv.get('sq-2')({ ok: true, suggestion: 'Manual click side question' });
+  await flushMicrotasks();
+  assert.equal(sqEditorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Manual click side question');
+
+  // New Side Question reply turn detected via lastTurnId change even without a running pulse
+  sqPane.querySelector('[data-testid="user-message-bubble"]').textContent = 'Side two question 2';
+  sqPane.querySelector('[data-testid="planner-response-text"]').textContent = 'Side two answer 2';
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-2').length, 2);
+  deferredByConv.get('sq-2')({ ok: true, suggestion: 'Turn 2 side suggestion' });
+  await flushMicrotasks();
+  assert.equal(sqEditorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Turn 2 side suggestion');
+
+  // Clicking Main composer outer [data-testid="agent-input-box"] in an uncached conversation also triggers user-focus
+  curConv = 'conv-d';
+  userBubble.textContent = 'Ask conv D';
+  plannerText.textContent = 'Reply conv D';
+  harness.emit();
+  await flushMicrotasks();
+  const mainInputBox = convView.querySelector('[data-testid="agent-input-box"]');
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: mainInputBox });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-d').length, 1);
 
   controller.dispose();
 });
