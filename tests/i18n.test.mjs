@@ -28,6 +28,229 @@ test('native settings translations preserve product names and English input term
  assert.equal(t('Turbo','zh-CN'),'Turbo');assert.equal(t('当前会话','en'),'Current conversation');
 });
 
+test('WSL 环境提示随语言切换并保留发行版名称', () => {
+  const title = 'Windows Subsystem for Linux';
+  const description = 'Run the app against a Linux environment. Connecting relaunches the app into the selected WSL distro.';
+  const makeNode = (text, excluded = false) => ({
+    nodeType: 3, nodeValue: text, isConnected: true,
+    parentElement: { closest: selector => excluded && selector.includes('[data-testid="user-input-step"]') }
+  });
+  const nodes = [makeNode(title), makeNode(description), makeNode('Ubuntu'), makeNode(description, true)];
+  let observerCallback;
+  const document = {
+    nodeType: 9,
+    createTreeWalker() { let i = 0; return { nextNode: () => nodes[i++] || null }; },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({
+    document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    __agyInitialSettings: { language: 'zh-CN' },
+    MutationObserver: class { constructor(callback) { observerCallback = callback; } observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+
+  const simplified = ['适用于 Linux 的 Windows 子系统', '在 Linux 环境中运行应用。连接后，应用将重新启动并进入所选的 WSL 发行版。'];
+  assert.deepEqual(nodes.map(node => node.nodeValue), [...simplified, 'Ubuntu', description]);
+  const inserted = makeNode(description);
+  nodes.push(inserted);
+  observerCallback([{ type: 'childList', target: { nodeType: 1, closest: () => null }, addedNodes: [inserted] }]);
+  assert.equal(inserted.nodeValue, simplified[1]);
+
+  context.__agyLocalization.apply('zh-TW', false);
+  assert.deepEqual(nodes.map(node => node.nodeValue), [...simplified.map(toZhTw), 'Ubuntu', description, toZhTw(simplified[1])]);
+  context.__agyLocalization.apply('en', false);
+  assert.deepEqual(nodes.map(node => node.nodeValue), [title, description, 'Ubuntu', description, description]);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = getLocalePack(language);
+    if (!pack) continue;
+    context.__agyLocalePack = pack;
+    context.__agyLocalization.apply(language, false);
+    assert.deepEqual(nodes.map(node => node.nodeValue), [pack.entries[title], pack.entries[description], 'Ubuntu', description, pack.entries[description]]);
+  }
+  context.__agyLocalization.apply('zh-CN', false);
+  context.__agyLocalization.dispose();
+  assert.deepEqual(nodes.map(node => node.nodeValue), [title, description, 'Ubuntu', description, description]);
+});
+
+test('设置和自动化空状态中的文案随语言切换', () => {
+  const entries = [
+    ['Enter always submits. This adds a second shortcut.', '按 Enter 始终提交，此设置可添加第二个快捷键。'],
+    ['Terminal: Add to Chat', '终端：添加到聊天'],
+    ['Terminal: Select All', '终端：全选'],
+    ["Run a prompt on a schedule, like a morning summary of yesterday's changes. Runs show up here.", '按计划运行提示词，例如每天早上汇总昨天的变更。运行记录会显示在这里。'],
+    ['Settings for conversations outside of projects.', '未关联项目的会话设置。']
+  ];
+  const parent = { closest: () => null, matches: () => false };
+  const nodes = entries.map(([text]) => ({ nodeType: 3, nodeValue: text, isConnected: true, parentElement: parent }));
+  const heading = { closest: () => null, matches: selector => selector === '[data-testid="sidecar-list-empty"] > p:first-child' };
+  const parts = ['No ', 'automations', ' yet'].map(text => ({ nodeType: 3, nodeValue: text, isConnected: true, parentElement: heading }));
+  heading.childNodes = [parts[0], { nodeType: 8 }, parts[1], { nodeType: 8 }, parts[2]];
+  const unrelated = ['No ', 'automations', ' yet'].map(text => ({ nodeType: 3, nodeValue: text, isConnected: true, parentElement: parent }));
+  nodes.push(...parts, ...unrelated);
+  let observerCallback;
+  const document = {
+    nodeType: 9,
+    createTreeWalker() { let i = 0; return { nextNode: () => nodes[i++] || null }; },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({
+    document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    __agyInitialSettings: { language: 'zh-CN' },
+    MutationObserver: class { constructor(callback) { observerCallback = callback; } observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.deepEqual(nodes.slice(0, entries.length).map(node => node.nodeValue), entries.map(([, translation]) => translation));
+  assert.equal(parts.map(node => node.nodeValue).join(''), '暂无自动化任务');
+  assert.equal(unrelated.map(node => node.nodeValue).join(''), 'No automations yet');
+  const dynamicHeading = { closest: () => null, matches: selector => selector === '[data-testid="sidecar-list-empty"] > p:first-child' };
+  const dynamicParts = ['No ', 'automations', ' yet'].map(text => ({ nodeType: 3, nodeValue: text, isConnected: true, parentElement: dynamicHeading }));
+  dynamicHeading.childNodes = dynamicParts;
+  nodes.push(...dynamicParts);
+  observerCallback([{ type: 'childList', target: { nodeType: 1, closest: () => null }, addedNodes: dynamicParts }]);
+  assert.equal(dynamicParts.map(node => node.nodeValue).join(''), '暂无自动化任务');
+  context.__agyLocalization.apply('zh-TW', false);
+  assert.equal(parts.map(node => node.nodeValue).join(''), '暫無自動化任務');
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = getLocalePack(language);
+    if (!pack) continue;
+    context.__agyLocalePack = pack;
+    context.__agyLocalization.apply(language, false);
+    assert.equal(parts.map(node => node.nodeValue).join(''), pack.entries['No automations yet']);
+    assert.equal(dynamicParts.map(node => node.nodeValue).join(''), pack.entries['No automations yet']);
+  }
+  context.__agyLocalization.apply('en', false);
+  assert.deepEqual(parts.map(node => node.nodeValue), ['No ', 'automations', ' yet']);
+  assert.deepEqual(dynamicParts.map(node => node.nodeValue), ['No ', 'automations', ' yet']);
+  assert.deepEqual(nodes.slice(0, entries.length).map(node => node.nodeValue), entries.map(([source]) => source));
+  context.__agyLocalization.apply('zh-CN', false);
+  context.__agyLocalization.dispose();
+  assert.deepEqual(parts.map(node => node.nodeValue), ['No ', 'automations', ' yet']);
+});
+
+test('侧栏收起和模型切换提示随语言翻译', () => {
+  const entries = [
+    ['Show Less', '收起'],
+    ['Applies to /btw and messages sent after this turn', '适用于 /btw 和本轮结束后发送的消息'],
+    ['Applies to messages sent after this turn', '适用于本轮结束后发送的消息']
+  ];
+  const makeNode = (text, area = '') => ({
+    nodeType: 3, nodeValue: text, isConnected: true,
+    parentElement: { closest: selector => (area === 'protected' && selector.includes('[data-testid="user-input-step"]')) || (area === 'button' && selector.split(',').includes('button')) ? {} : null }
+  });
+  const nodes = entries.map(([source], i) => makeNode(source, i === 0 ? 'button' : ''));
+  nodes.push(makeNode('Show Less', 'protected'), makeNode('Show Less'));
+  let observerCallback;
+  const document = {
+    nodeType: 9,
+    createTreeWalker() { let i = 0; return { nextNode: () => nodes[i++] || null }; },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    __agyInitialSettings: { language: 'zh-CN' }, MutationObserver: class { constructor(callback) { observerCallback = callback; } observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.deepEqual(nodes.map(node => node.nodeValue), [...entries.map(([, translated]) => translated), 'Show Less', 'Show Less']);
+  const tooltip = makeNode(entries[1][0]);
+  nodes.push(tooltip);
+  observerCallback([{ type: 'childList', target: { nodeType: 1, closest: () => null }, addedNodes: [tooltip] }]);
+  assert.equal(tooltip.nodeValue, entries[1][1]);
+  context.__agyLocalization.apply('zh-TW', false);
+  assert.deepEqual(nodes.map(node => node.nodeValue), [...entries.map(([, translated]) => toZhTw(translated)), 'Show Less', 'Show Less', toZhTw(entries[1][1])]);
+  context.__agyLocalization.apply('en', false);
+  assert.deepEqual(nodes.map(node => node.nodeValue), [...entries.map(([source]) => source), 'Show Less', 'Show Less', entries[1][0]]);
+  assert.equal(context.__agyI18n.t('收起', 'en'), 'See less');
+});
+
+test('终端快捷键行翻译但终端输出保持原样', () => {
+  const makeNode = (text, testId) => ({
+    nodeType: 3, nodeValue: text, isConnected: true,
+    parentElement: { closest: selector => selector.includes('[data-testid*="terminal"]') && testId.includes('terminal') && !selector.includes(`:not([data-testid="${testId}"])`) ? {} : null }
+  });
+  const nodes = [
+    makeNode('Terminal: Add to Chat', 'shortcut-row-terminal.sendSelectionToAgent'),
+    makeNode('Terminal: Select All', 'shortcut-row-terminalSelectAll'),
+    makeNode('Terminal: Add to Chat', 'terminal-output'),
+    makeNode('Terminal: Select All', 'terminal-output')
+  ];
+  let observerCallback;
+  const document = {
+    nodeType: 9,
+    createTreeWalker() { let i = 0; return { nextNode: () => nodes[i++] || null }; },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    __agyInitialSettings: { language: 'zh-CN' }, MutationObserver: class { constructor(callback) { observerCallback = callback; } observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.deepEqual(nodes.map(node => node.nodeValue), ['终端：添加到聊天', '终端：全选', 'Terminal: Add to Chat', 'Terminal: Select All']);
+  const inserted = makeNode('Terminal: Select All', 'shortcut-row-terminalSelectAll');
+  nodes.push(inserted);
+  observerCallback([{ type: 'childList', target: { nodeType: 1, closest: () => null }, addedNodes: [inserted] }]);
+  assert.equal(inserted.nodeValue, '终端：全选');
+  context.__agyLocalization.apply('zh-TW', false);
+  assert.deepEqual(nodes.map(node => node.nodeValue), ['終端：新增到聊天', '終端：全選', 'Terminal: Add to Chat', 'Terminal: Select All', '終端：全選']);
+  context.__agyLocalization.apply('en', false);
+  assert.deepEqual(nodes.map(node => node.nodeValue), ['Terminal: Add to Chat', 'Terminal: Select All', 'Terminal: Add to Chat', 'Terminal: Select All', 'Terminal: Select All']);
+});
+
+test('删除项目提示保留项目名称并翻译动态会话数量', () => {
+  const nodes = [];
+  const makeNode = (text, parentElement) => {
+    const node = { nodeType: 3, nodeValue: text, isConnected: true, parentElement };
+    nodes.push(node);
+    return node;
+  };
+  const makeRow = (name, count) => {
+    const row = { querySelector: selector => selector === '[data-testid="delete-project-button"]' ? {} : null };
+    const content = { parentElement: row };
+    const description = { tagName: 'SPAN', closest: selector => selector === 'div' ? content : null };
+    const strong = () => ({ nodeType: 1, tagName: 'STRONG', parentElement: description, closest: description.closest });
+    const project = strong(), conversations = strong();
+    const parts = [makeNode('Permanently delete', description), makeNode(' ', description), makeNode(name, project)];
+    description.children = [project];
+    description.childNodes = [parts[0], parts[1], project];
+    if (count !== null) {
+      parts.push(makeNode(' including ', description), makeNode(count, conversations));
+      description.children.push(conversations);
+      description.childNodes.push(parts[3], conversations);
+    }
+    parts.push(makeNode('.', description));
+    description.childNodes.push(parts.at(-1));
+    return parts;
+  };
+  const label = makeNode('Delete project', { closest: () => null });
+  const parts = makeRow('Settings', '5 active conversations');
+  const mixed = makeRow('AI', '1 active conversation and 2 archived conversations');
+  const archived = makeRow('Docs', '1 archived conversation');
+  const empty = makeRow('Work', null);
+  const button = { closest: () => null, matches: selector => selector === '[data-testid="delete-project-button"]' };
+  const buttonParts = [makeNode('Delete ', button), makeNode('Project', button)];
+  button.childNodes = [buttonParts[0], { nodeType: 8 }, buttonParts[1]];
+  const document = {
+    nodeType: 9,
+    createTreeWalker() { let i = 0; return { nextNode: () => nodes[i++] || null }; },
+    querySelectorAll: () => []
+  };
+  let observerCallback;
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    __agyInitialSettings: { language: 'zh-CN' }, MutationObserver: class { constructor(callback) { observerCallback = callback; } observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const value = items => items.map(node => node.nodeValue).join('');
+  assert.equal(label.nodeValue, '删除项目');
+  assert.equal(value(parts), '永久删除 Settings，包括 5 个活动会话。');
+  assert.equal(value(mixed), '永久删除 AI，包括 1 个活动会话和 2 个已归档会话。');
+  assert.equal(value(archived), '永久删除 Docs，包括 1 个已归档会话。');
+  assert.equal(value(empty), '永久删除 Work。');
+  assert.equal(value(buttonParts), '删除项目');
+  parts[4].nodeValue = '6 active conversations';
+  observerCallback([{ type: 'characterData', target: parts[4] }]);
+  assert.equal(value(parts), '永久删除 Settings，包括 6 个活动会话。');
+  context.__agyLocalization.apply('zh-TW', false);
+  assert.equal(value(parts), '永久刪除 Settings，包括 6 個活動會話。');
+  context.__agyLocalization.apply('en', false);
+  assert.equal(value(parts), 'Permanently delete Settings including 6 active conversations.');
+  assert.equal(value(buttonParts), 'Delete Project');
+  assert.equal(label.nodeValue, 'Delete project');
+});
+
 test('Traditional Chinese (zh-TW) uses Taiwan IT terminology, converts UI strings cleanly, and persists in settings',()=>{
   const document={nodeType:9,createTreeWalker:()=>({nextNode:()=>null}),querySelectorAll:()=>[]};
   const context=vm.createContext({document,NodeFilter:{SHOW_TEXT:4},MutationObserver:class{observe(){} disconnect(){}},__agyToZhTw:toZhTw});
