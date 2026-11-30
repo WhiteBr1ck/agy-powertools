@@ -2504,3 +2504,81 @@ test('Composer Prompt Enhancer mounts next to Send, rewrites in place, restores 
   assert.equal(document.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
   assert.equal(timers.pendingCount(), 0);
 });
+
+test('Composer Prompt Enhancer stays aligned in the right toolbar when empty composer renders Voice button instead of Send', async () => {
+  const harness = createHarness({
+    betaPromptEnhance: true,
+    betaComposerPredict: false,
+    betaThinkingTranslate: false
+  }, { useFakeTimers: true });
+  const { h, document, computedStyles } = harness;
+
+  const convView = h('div', { 'data-testid': 'conversation-view' });
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const inputBox = h('div', { 'data-testid': 'agent-input-box' }, editor);
+
+  const plusBtn = h('button', { type: 'button', 'aria-label': 'Add context' }, '+');
+  const modelBtn = h('button', { type: 'button', 'data-testid': 'model-selector-trigger' }, 'Gemini 4 Neon');
+  const modelWrap = h('div', { className: 'model-selector-wrapper' }, modelBtn);
+  const leftGroup = h('div', { className: 'composer-left' }, plusBtn, modelWrap);
+
+  const turboBtn = h('button', { type: 'button' }, 'Turbo');
+  const micBtn = h('button', { type: 'button', 'aria-label': 'Dictate' }, 'Mic');
+  const voiceBtn = h('button', { type: 'button', 'aria-label': '开启语音模式', 'data-agy-original-aria-label': 'Start Voice mode' }, 'Voice');
+  const voiceWrap = h('span', { className: 'voice-tooltip-wrap' }, voiceBtn);
+  const rightGroup = h('div', { className: 'composer-right' }, turboBtn, micBtn, voiceWrap);
+
+  const toolbarRow = h('div', { className: 'composer-toolbar' }, leftGroup, rightGroup);
+  const card = h('div', { className: 'surface-composer-card' }, inputBox, toolbarRow);
+  convView.appendChild(card);
+  document.body.appendChild(convView);
+
+  computedStyles.set(card, { display: 'flex', flexDirection: 'column' });
+  computedStyles.set(toolbarRow, { display: 'flex', flexDirection: 'row' });
+  computedStyles.set(leftGroup, { display: 'flex', flexDirection: 'row' });
+  computedStyles.set(modelWrap, { display: 'block' });
+  computedStyles.set(rightGroup, { display: 'flex', flexDirection: 'row' });
+  computedStyles.set(voiceWrap, { display: 'inline-block' });
+
+  const controller = harness.api.mountBetaAi(harness.env);
+
+  // 1. Empty composer with Voice button (no send-button): button sits inline in rightGroup before voiceWrap, NOT under modelBtn
+  const bar = document.querySelector('[data-testid="agy-composer-enhance-bar"]');
+  const btn = document.querySelector('[data-testid="agy-composer-enhance-btn"]');
+  assert.ok(bar && btn);
+  assert.equal(bar.parentElement, rightGroup, 'Empty composer must mount enhance bar in right horizontal flex row');
+  assert.equal(bar.nextSibling, voiceWrap, 'Enhance bar must sit immediately before the rightmost Voice button wrapper');
+  assert.equal(modelWrap.querySelector('[data-testid="agy-composer-enhance-bar"]'), null, 'Must never drop beneath model selector');
+  assert.equal(btn.disabled, true);
+
+  // 2. Typing text swaps Voice button to Send button -> stays in rightGroup right before sendBtn and becomes enabled
+  const sendBtn = h('button', { type: 'button', 'data-testid': 'send-button', 'aria-label': '发送消息' }, 'Send');
+  rightGroup.removeChild(voiceWrap);
+  rightGroup.appendChild(sendBtn);
+  editor.textContent = '1';
+  document.dispatchEvent({ type: 'input', target: editor });
+  controller.sync();
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, sendBtn);
+  assert.equal(btn.disabled, false);
+
+  // 3. Clearing text swaps Send button back to Voice button -> stays aligned in rightGroup before voiceWrap and disables cleanly
+  rightGroup.removeChild(sendBtn);
+  rightGroup.appendChild(voiceWrap);
+  editor.textContent = '';
+  document.dispatchEvent({ type: 'input', target: editor });
+  controller.sync();
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, voiceWrap);
+  assert.equal(btn.disabled, true);
+
+  // 4. Fallback when right action buttons are absent: walks out of non-flex modelWrap into horizontal leftGroup
+  toolbarRow.removeChild(rightGroup);
+  leftGroup.removeChild(plusBtn);
+  controller.sync();
+  assert.equal(bar.parentElement, leftGroup, 'Fallback must walk out of non-flex modelWrap into horizontal flex toolbar');
+  assert.equal(modelWrap.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+
+  controller.dispose();
+  assert.equal(document.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+});
