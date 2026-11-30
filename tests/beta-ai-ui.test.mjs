@@ -1208,10 +1208,20 @@ test('Composer ghost text aborts on typing, compositionstart, and chat switch, f
   assert.ok(pendingPredict);
   const secondReqId = pendingPredict.reqId;
 
-  // Switch conversation while in-flight -> aborts prediction
+  // Switch conversation while in-flight -> detaches foreground overlay WITHOUT aborting background generation,
+  // and switching back adopts or resolves the prediction cleanly
   harness.setConvId('conv-2');
   harness.emit();
-  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === secondReqId));
+  assert.equal(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === secondReqId), false);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  pendingPredict.resolve({ ok: true, suggestion: 'Commit conv-1 safely' });
+  await flushMicrotasks();
+  harness.setConvId('conv-1');
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Commit conv-1 safely');
+  harness.setConvId('conv-2');
+  harness.emit();
 
   // New turn in conv-2 completes -> shows ghost -> test fallback to beforeinput (no execCommand)
   pendingPredict = null;
@@ -2557,7 +2567,8 @@ test('Per-conversation running isolation, background session pre-prediction/adop
   await flushMicrotasks();
   assert.equal(sqEditorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Turn 2 side suggestion');
 
-  // Clicking Main composer outer [data-testid="agent-input-box"] in an uncached conversation also triggers user-focus
+  // Clicking Main composer outer [data-testid="agent-input-box"] in an uncached conversation triggers user-focus;
+  // switching away (conv-d -> conv-a) and returning (conv-a -> conv-d) keeps conv-d's in-flight request alive & resumes loading!
   curConv = 'conv-d';
   userBubble.textContent = 'Ask conv D';
   plannerText.textContent = 'Reply conv D';
@@ -2567,6 +2578,26 @@ test('Per-conversation running isolation, background session pre-prediction/adop
   document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: mainInputBox });
   await flushMicrotasks();
   assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-d').length, 1);
+  timers.advance(160);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
+
+  curConv = 'conv-a';
+  userBubble.textContent = 'Ask conv A';
+  plannerText.textContent = 'Reply conv A';
+  harness.emit();
+  assert.equal(requests.some(r => r.method === 'beta.abortPredict'), false);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Continue conv A');
+
+  curConv = 'conv-d';
+  userBubble.textContent = 'Ask conv D';
+  plannerText.textContent = 'Reply conv D';
+  harness.emit();
+  timers.advance(160);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-d').length, 1);
+  deferredByConv.get('conv-d')({ ok: true, suggestion: 'Resumed conv D prediction' });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Resumed conv D prediction');
 
   controller.dispose();
 });

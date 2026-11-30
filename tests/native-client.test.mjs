@@ -1521,6 +1521,33 @@ test('sideQuestionSurface detects Side Question fibers and summaries without con
     parentId: 'main-conv',
     running: false
   });
+
+  // Finished Side Question with latestExecutorTerminationReason=2 + notFullyIdle=true + parent fiber isRunning=true must stay idle
+  summariesObj['sq-done-lter'] = {
+    status: 1,
+    latestExecutorTerminationReason: 2,
+    notFullyIdle: true,
+    trajectoryType: 22,
+    parentCascadeId: 'main-conv'
+  };
+  const sqDoneLterInput = {
+    '__reactFiber$sqLter': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-done-lter' },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { conversationId: 'main-conv', isRunning: true, isStreaming: true },
+        return: rootProvider
+      }
+    }
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqDoneLterInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-done-lter',
+    parentId: 'main-conv',
+    running: false
+  });
   assert.equal(adapter.sideQuestionSurface(subInput), null);
 
   // Main trajectory ignores active Side Questions when determining its own running state,
