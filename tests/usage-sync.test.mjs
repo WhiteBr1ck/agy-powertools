@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -22,7 +22,8 @@ import {
   SYNC_MAX_PEER_FILES,
   SYNC_MAX_REQUESTS,
   SYNC_SCHEMA_VERSION,
-  writePeerSnapshot
+  writePeerSnapshot,
+  writePeerSnapshotAsync
 } from '../lib/usage-sync.mjs';
 import { runSyncCli } from '../scripts/sync.mjs';
 
@@ -447,6 +448,114 @@ test('scripts/sync.mjs CLI supports init, set-dir, add-ssh, remove-ssh, sync, st
     assert.match(promptRes.payload.prompt, /--ssh "nas-tailscale"/);
     assert.match(promptRes.payload.prompt, /--privacy on/);
     assert.equal(promptRes.payload.prompt.includes('\u00b7'), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('set-dir and add-ssh with --disable save settings without syncing (Issue #180)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-cli-disabled-'));
+  try {
+    const home = join(root, 'home');
+    const dataDir = join(root, 'data');
+    const syncDir = join(root, 'do-not-publish');
+    ensureDeviceIdentity(dataDir, { hostnameFn: () => 'Test-Device' });
+    const { payload } = await runSyncCli(['set-dir', syncDir, '--disable', '--home', home, '--data-dir', dataDir], { env: {} });
+    assert.equal(payload.ok, true);
+    assert.equal(payload.status.enabled, false);
+    assert.equal(payload.status.resolvedSyncDir, syncDir);
+    assert.equal(statSafeExists(syncDir), false);
+
+    const add = await runSyncCli(['add-ssh', 'nas.example.invalid', '--disable', '--home', home, '--data-dir', dataDir], { env: {} });
+    assert.equal(add.payload.ok, true);
+    assert.equal(add.payload.status.enabled, false);
+    assert.deepEqual(add.payload.status.sshHosts, ['nas.example.invalid']);
+    assert.equal(add.payload.status.lastSyncedAtMs, 0);
+    assert.equal(statSafeExists(syncDir), false);
+    assert.equal(statSafeExists(join(dataDir, 'sync-peers')), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('disabling sync skips manual requests and stops SSH collection already in flight (Issue #180)', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-sync-disabled-ssh-'));
+  try {
+    const settings = createSettingsStore(dataDir);
+    settings.set({ syncEnabled: false, syncSshHosts: 'nas, backup' });
+    const remoteStarted = Promise.withResolvers();
+    const remoteResponse = Promise.withResolvers();
+    const requested = [];
+    const coordinator = createUsageSyncCoordinator({
+      dataDir,
+      settingsGetter: () => settings.get(),
+      remoteBridge: {
+        dashboard(host) {
+          requested.push(host);
+          remoteStarted.resolve();
+          return remoteResponse.promise;
+        }
+      }
+    });
+    const disabled = await coordinator.syncNow();
+    assert.equal(disabled.status.enabled, false);
+    assert.deepEqual(requested, []);
+
+    settings.set({ syncEnabled: true });
+    const pending = coordinator.syncNow();
+    await remoteStarted.promise;
+    settings.set({ syncEnabled: false });
+    remoteResponse.resolve({ requests: [] });
+    const interrupted = await pending;
+    assert.equal(interrupted.status.enabled, false);
+    assert.deepEqual(interrupted.sshCollected, []);
+    assert.deepEqual(requested, ['nas']);
+    assert.equal(statSafeExists(join(dataDir, 'sync-peers')), false);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('a staged snapshot is discarded when publication is no longer allowed (Issue #180)', async () => {
+  const syncDir = mkdtempSync(join(tmpdir(), 'agy-sync-staged-'));
+  try {
+    const snapshot = buildPeerSnapshot({ deviceId: 'old-device', deviceName: 'Test', requests: [] });
+    let staged = false;
+    const result = await writePeerSnapshotAsync(syncDir, 'device-old-device.json', snapshot, {
+      canPublish() {
+        staged = readdirSync(syncDir).some(file => file.endsWith('.tmp'));
+        return !staged;
+      }
+    });
+    assert.equal(staged, true);
+    assert.deepEqual(result, { written: false, skipped: true });
+    assert.deepEqual(readdirSync(syncDir), []);
+  } finally {
+    rmSync(syncDir, { recursive: true, force: true });
+  }
+});
+
+test('queued background and manual exports cannot publish a stale privacy setting (Issue #180)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-privacy-race-'));
+  try {
+    const dataDir = join(root, 'data');
+    const syncDir = join(root, 'shared');
+    const settings = createSettingsStore(dataDir);
+    settings.set({ syncEnabled: true, syncDir, syncPrivacyMode: false });
+    const coordinator = createUsageSyncCoordinator({ dataDir, settingsGetter: () => settings.get() });
+
+    coordinator.mergedDashboard();
+    const previous = coordinator.syncNow();
+    settings.set({ syncPrivacyMode: true });
+    const current = coordinator.syncNow();
+
+    const [previousResult, currentResult] = await Promise.all([previous, current]);
+    await coordinator.flushPendingSync();
+    assert.equal(previousResult.exported.skipped, true);
+    assert.equal(currentResult.exported.written, true);
+    const snapshot = JSON.parse(readFileSync(currentResult.exported.path, 'utf8'));
+    assert.equal(snapshot.privacyMode, true);
+    assert.deepEqual(readdirSync(syncDir), [`device-${snapshot.deviceId}.json`]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

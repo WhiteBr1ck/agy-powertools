@@ -135,6 +135,27 @@ export async function runSyncCli(argv = process.argv.slice(2), { env = process.e
     multiAccount: Boolean(settings.get().multiAccount),
     knownAccountCount: quota.accounts().length
   });
+  const syncReport = async () => {
+    const acctOpts = accountSyncOpts();
+    const syncResult = await coordinator.syncNow({
+      activeEmail: flags.email,
+      fallbackEmail: flags.email,
+      forceSsh: true,
+      forceDashboard: true,
+      ...acctOpts
+    });
+    const merged = coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: flags.email, ...acctOpts });
+    return {
+      ...syncResult,
+      command,
+      status: await coordinator.status(),
+      localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
+      totalMergedRequests: merged.totalRequests
+    };
+  };
+  const configurationReport = async nextSettings => nextSettings.syncEnabled
+    ? syncReport()
+    : { ok: true, command, status: await coordinator.status() };
 
   try {
     let payload;
@@ -166,72 +187,20 @@ export async function runSyncCli(argv = process.argv.slice(2), { env = process.e
       if (flags.disable) patch.syncEnabled = false;
       else if (flags.enable || flags.dir || flags.ssh) patch.syncEnabled = true;
 
-      const nextSettings = Object.keys(patch).length ? settings.set(patch) : settings.get();
-      if (nextSettings.syncEnabled) {
-        const acctOpts = accountSyncOpts();
-        const syncResult = await coordinator.syncNow({
-          activeEmail: flags.email,
-          fallbackEmail: flags.email,
-          forceSsh: true,
-          forceDashboard: true,
-          ...acctOpts
-        });
-        const merged = coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: flags.email, ...acctOpts });
-        payload = {
-          ...syncResult,
-          command,
-          status: await coordinator.status(),
-          localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
-          totalMergedRequests: merged.totalRequests
-        };
-      } else {
-        payload = { ok: true, command, status: await coordinator.status() };
-      }
+      payload = await configurationReport(Object.keys(patch).length ? settings.set(patch) : settings.get());
     } else if (command === 'set-dir') {
       const rawDir = args[0] || flags.dir;
       if (!rawDir) throw new Error('Usage: sync.mjs set-dir <path>');
       const resolved = resolveSyncDir(rawDir, { home: paths.home, env });
       if (!resolved) throw new Error('Sync folder must be an absolute path');
-      settings.set({ syncDir: resolved, syncEnabled: !flags.disable });
-      const acctOpts = accountSyncOpts();
-      const syncResult = await coordinator.syncNow({
-        activeEmail: flags.email,
-        fallbackEmail: flags.email,
-        forceSsh: true,
-        forceDashboard: true,
-        ...acctOpts
-      });
-      const merged = coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: flags.email, ...acctOpts });
-      payload = {
-        ...syncResult,
-        command,
-        status: await coordinator.status(),
-        localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
-        totalMergedRequests: merged.totalRequests
-      };
+      payload = await configurationReport(settings.set({ syncDir: resolved, syncEnabled: !flags.disable }));
     } else if (command === 'add-ssh') {
       const rawHost = args[0];
       if (!rawHost) throw new Error('Usage: sync.mjs add-ssh <host>');
       const host = validateSshDestination(rawHost);
       const currentHosts = parseSyncSshHosts(settings.get().syncSshHosts);
       if (!currentHosts.includes(host)) currentHosts.push(host);
-      settings.set({ syncSshHosts: currentHosts.join(', '), syncEnabled: !flags.disable });
-      const acctOpts = accountSyncOpts();
-      const syncResult = await coordinator.syncNow({
-        activeEmail: flags.email,
-        fallbackEmail: flags.email,
-        forceSsh: true,
-        forceDashboard: true,
-        ...acctOpts
-      });
-      const merged = coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: flags.email, ...acctOpts });
-      payload = {
-        ...syncResult,
-        command,
-        status: await coordinator.status(),
-        localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
-        totalMergedRequests: merged.totalRequests
-      };
+      payload = await configurationReport(settings.set({ syncSshHosts: currentHosts.join(', '), syncEnabled: !flags.disable }));
     } else if (command === 'remove-ssh') {
       const rawHost = args[0];
       if (!rawHost) throw new Error('Usage: sync.mjs remove-ssh <host>');
@@ -240,22 +209,7 @@ export async function runSyncCli(argv = process.argv.slice(2), { env = process.e
       settings.set({ syncSshHosts: remaining.join(', ') });
       payload = { ok: true, command, status: await coordinator.status() };
     } else if (command === 'sync' || command === 'export') {
-      const acctOpts = accountSyncOpts();
-      const syncResult = await coordinator.syncNow({
-        activeEmail: flags.email,
-        fallbackEmail: flags.email,
-        forceSsh: true,
-        forceDashboard: true,
-        ...acctOpts
-      });
-      const merged = coordinator.mergedDashboard({ maxAgeMs: 5000, activeEmail: flags.email, ...acctOpts });
-      payload = {
-        ...syncResult,
-        command,
-        status: await coordinator.status(),
-        localRequestCount: merged.requests.filter(r => !r.isRemotePeer).length,
-        totalMergedRequests: merged.totalRequests
-      };
+      payload = await syncReport();
     } else if (command === 'prompt') {
       const st = await coordinator.status();
       const prompt = buildAgentSyncPrompt({
