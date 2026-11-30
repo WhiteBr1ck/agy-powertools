@@ -1548,6 +1548,69 @@ test('sideQuestionSurface detects Side Question fibers and summaries without con
     parentId: 'main-conv',
     running: false
   });
+
+  // Idle agentState for the side question itself overrides stale fiberActive prop
+  summariesObj['sq-idle-agent'] = { status: 1, trajectoryType: 22, parentCascadeId: 'main-conv' };
+  const sqIdleAgentInput = {
+    '__reactFiber$sqIdleAgent': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-idle-agent', isRunning: true },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'sq-idle-agent', status: 1 }) } } } } },
+        return: rootProvider
+      }
+    }
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqIdleAgentInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-idle-agent',
+    parentId: 'main-conv',
+    running: false
+  });
+
+  // sideQuestionTurns extracts turns from trajectorySlice and falls back to summary.stepCount when slice is empty
+  summariesObj['sq-with-turns'] = { status: 1, stepCount: 2, trajectoryType: 22, parentCascadeId: 'main-conv' };
+  const sqTurnsInput = {
+    '__reactFiber$sqTurns': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-with-turns' },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: {
+          value: {
+            cascadeContext: {
+              state: {
+                agentStateProvider: {
+                  getState: () => ({
+                    conversationId: 'sq-with-turns',
+                    status: 1,
+                    trajectorySlice: {
+                      stepsInSlice: [
+                        { step: { case: 'userInput', value: { items: [{ chunk: { case: 'text', value: 'Hello side' } }] } } },
+                        { step: { case: 'plannerResponse', value: { response: 'Hi from side' } } }
+                      ]
+                    }
+                  })
+                }
+              }
+            }
+          }
+        },
+        return: rootProvider
+      }
+    }
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionTurns(sqTurnsInput))), {
+    turns: [{ user: 'Hello side', assistant: 'Hi from side' }],
+    stepCount: 2
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionTurns(sqIdleAgentInput))), {
+    turns: [],
+    stepCount: 0
+  });
   assert.equal(adapter.sideQuestionSurface(subInput), null);
 
   // Main trajectory ignores active Side Questions when determining its own running state,

@@ -2599,5 +2599,58 @@ test('Per-conversation running isolation, background session pre-prediction/adop
   await flushMicrotasks();
   assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Resumed conv D prediction');
 
+  // Side Question nested inside [data-testid="conversation-view"] still resolves cleanly without leaking into Main
+  hiddenSqPane.remove();
+  sqPane.remove();
+  sqId = 'sq-nested';
+  sqPane.querySelector('[data-testid="user-message-bubble"]').textContent = 'Nested SQ prompt';
+  sqPane.querySelector('[data-testid="planner-response-text"]').textContent = 'Nested SQ answer';
+  convView.appendChild(sqPane);
+  controller.sync();
+  await flushMicrotasks();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sqInputBox });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-nested').length, 1);
+
+  // Side Question composer wrapped in [data-testid="side-question-tab-composer"] (no steps inside composer)
+  // must walk up to the sibling step container rather than stopping at side-question-tab-composer!
+  sqPane.remove();
+  sqId = 'sq-real-layout';
+  const sqRealEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  sqRealEditor._isSq = true;
+  const sqComposerBox = h('div', { 'data-testid': 'side-question-tab-composer' },
+    h('div', { 'data-testid': 'agent-input-box' }, sqRealEditor)
+  );
+  const sqRealPane = h('div', { 'data-testid': 'side-question-pane' },
+    h('div', {},
+      h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Real layout ask')),
+      h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Real layout reply'))
+    ),
+    sqComposerBox
+  );
+  document.body.appendChild(sqRealPane);
+  controller.sync();
+  await flushMicrotasks();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sqRealEditor });
+  await flushMicrotasks();
+  const realSqReq = requests.find(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-real-layout');
+  assert.ok(realSqReq, 'findSideQuestionScope must skip side-question-tab-composer to find sibling steps');
+  assert.deepEqual(JSON.parse(JSON.stringify(realSqReq.params.turns)), [
+    { user: 'Real layout ask', assistant: 'Real layout reply' }
+  ]);
+
+  // If Side Question DOM has 0 step nodes, sideQuestionTurns transcript stepCount fallback still triggers predictIntent
+  sqRealPane.querySelector('[data-testid="user-input-step"]').remove();
+  sqRealPane.querySelector('[data-testid="agent-response"]').remove();
+  sqId = 'sq-transcript-fallback';
+  env.adapter.sideQuestionTurns = el => (el?._isSq ? { turns: [], stepCount: 2 } : null);
+  controller.sync();
+  await flushMicrotasks();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sqRealEditor });
+  await flushMicrotasks();
+  const fbReq = requests.find(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-transcript-fallback');
+  assert.ok(fbReq);
+  assert.equal(fbReq.params.turns, undefined);
+
   controller.dispose();
 });
