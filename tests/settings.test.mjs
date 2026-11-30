@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   AUTO_ALLOW_SCOPES,
+  AUTO_COLLAPSE_MCP_MODES,
   COMPOSER_HALO_TONES,
   COMPOSER_INDICATOR_TONES,
   createSettingsStore,
@@ -1354,6 +1355,66 @@ test('updateChannel defaults to stable, validates stable|beta, and round-trips a
 
     assert.equal(store.reset().updateChannel, 'stable');
     assert.equal(store.get().updateChannel, 'stable');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #218: fold control settings default off, validate autoCollapseMcpMode, and round-trip cleanly', () => {
+  assert.deepEqual([...AUTO_COLLAPSE_MCP_MODES], ['always', 'done']);
+  assert.equal(Object.isFrozen(AUTO_COLLAPSE_MCP_MODES), true);
+  assert.equal(DEFAULT_SETTINGS.autoExpandThinking, false);
+  assert.equal(DEFAULT_SETTINGS.autoCollapseMcp, false);
+  assert.equal(DEFAULT_SETTINGS.autoCollapseMcpMode, 'always');
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('autoExpandThinking'), false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('autoCollapseMcp'), false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('autoCollapseMcpMode'), false);
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-fold-controls-'));
+  try {
+    const store = createSettingsStore(dir);
+    assert.equal(store.get().autoExpandThinking, false);
+    assert.equal(store.get().autoCollapseMcp, false);
+    assert.equal(store.get().autoCollapseMcpMode, 'always');
+
+    store.set({ autoExpandThinking: true, autoCollapseMcp: true, autoCollapseMcpMode: 'done' });
+    const saved = createSettingsStore(dir).get();
+    assert.equal(saved.autoExpandThinking, true);
+    assert.equal(saved.autoCollapseMcp, true);
+    assert.equal(saved.autoCollapseMcpMode, 'done');
+
+    const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+    for (const bad of [
+      { autoExpandThinking: 'yes' },
+      { autoCollapseMcp: 1 },
+      { autoCollapseMcpMode: 'never' },
+      { autoCollapseMcpMode: '' },
+      { autoCollapseMcpMode: 1 }
+    ]) {
+      assert.throws(() => store.set(bad), /设置/, `expected throw for ${JSON.stringify(bad)}`);
+    }
+    assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+    const exported = exportSettingsPayload(saved, { pluginVersion: '2.19.3' });
+    assert.equal(exported.settings.autoExpandThinking, true);
+    assert.equal(exported.settings.autoCollapseMcp, true);
+    assert.equal(exported.settings.autoCollapseMcpMode, 'done');
+
+    const imported = sanitizeImportedSettings({
+      format: SETTINGS_EXPORT_FORMAT,
+      schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+      settings: {
+        autoExpandThinking: true,
+        autoCollapseMcp: true,
+        autoCollapseMcpMode: 'done'
+      }
+    });
+    assert.deepEqual(imported.patch, {
+      autoExpandThinking: true,
+      autoCollapseMcp: true,
+      autoCollapseMcpMode: 'done'
+    });
+    assert.deepEqual(imported.skippedKeys, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

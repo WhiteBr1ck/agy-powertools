@@ -11098,3 +11098,61 @@ test('same-version bundleHash mismatch disposes and re-initializes native-ui and
   assert.equal(p.context.__agyPowertools, undefined);
   assert.equal(adapterB.active, false);
 });
+
+test('Issue #218: native-ui syncs fold-control defaults, wires installFoldControls, calls sync on changes, and disposes cleanly', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-fold-1';
+  let capturedEnv = null;
+  let capturedFoldOpts = null;
+  let syncCount = 0;
+  let disposedCtrl = false;
+  p.context.installFoldControls = (doc, opts) => {
+    capturedFoldOpts = { doc, ...opts };
+    return {
+      sync() { syncCount++; },
+      dispose() { disposedCtrl = true; }
+    };
+  };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => {
+    capturedEnv = env;
+    return { Page: () => null, Sidebar: () => null, dispose() {} };
+  };
+  let currentSettings = {
+    enabled: true,
+    autoExpandThinking: false,
+    autoCollapseMcp: false,
+    autoCollapseMcpMode: 'always'
+  };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') p.context.__agyPowertoolsReceive(req.id, currentSettings);
+      else if (req.method === 'settings.set') {
+        currentSettings = { ...currentSettings, ...req.settings };
+        p.context.__agyPowertoolsReceive(req.id, currentSettings);
+      } else p.context.__agyPowertoolsReceive(req.id, { ok: true });
+    });
+  };
+  p.context.__agyInitialSettings = { ...currentSettings };
+  vm.runInContext(source, p.context);
+  await new Promise(r => setTimeout(r, 25));
+
+  assert.equal(capturedEnv.defaults.autoExpandThinking, false);
+  assert.equal(capturedEnv.defaults.autoCollapseMcp, false);
+  assert.equal(capturedEnv.defaults.autoCollapseMcpMode, 'always');
+  assert.ok(capturedFoldOpts);
+  assert.equal(capturedFoldOpts.doc, p.document);
+  assert.ok(syncCount >= 1);
+
+  const prevSync = syncCount;
+  await capturedEnv.change({ autoExpandThinking: true, autoCollapseMcp: true, autoCollapseMcpMode: 'done' });
+  assert.ok(syncCount > prevSync);
+  assert.equal(capturedFoldOpts.getOptions().autoExpandThinking, true);
+  assert.equal(capturedFoldOpts.getOptions().autoCollapseMcp, true);
+  assert.equal(capturedFoldOpts.getOptions().autoCollapseMcpMode, 'done');
+
+  p.context.__agyPowertools.dispose();
+  assert.equal(disposedCtrl, true);
+  assert.equal(capturedFoldOpts.signal.aborted, true);
+});

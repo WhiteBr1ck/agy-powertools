@@ -5840,3 +5840,49 @@ test('GPT P1.2: scoped per-conversation view strictly excludes legacy unscoped r
   await new Promise(r => setImmediate(r));
   assert.deepEqual(clearCalls.at(-1), {}, 'Clearing in All conversations scope sends unscoped clear request');
 });
+
+test('Issue #218: autoExpandThinking and autoCollapseMcp Settings UI, mode drawer, and search discovery', () => {
+  const changes = [];
+  let opts = {
+    enabled: true,
+    language: 'zh-CN',
+    autoExpandThinking: false,
+    autoCollapseMcp: false,
+    autoCollapseMcpMode: 'always'
+  };
+  const ui = createPanelHarness(null, opts, {
+    onChange: patch => {
+      changes.push(patch);
+      opts = { ...opts, ...patch };
+    }
+  });
+
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-features').props.onClick();
+  tree = ui.renderSettings();
+
+  assert.ok(ui.find(tree, 'agy-setting-row-autoExpandThinking'));
+  assert.ok(ui.find(tree, 'agy-setting-row-autoCollapseMcp'));
+  assert.equal(ui.find(tree, 'agy-setting-row-autoCollapseMcpMode'), null, 'mode drawer hidden when OFF');
+
+  ui.find(tree, 'agy-setting-autoExpandThinking').props.onCheckedChange(true);
+  assert.deepEqual({ ...changes.at(-1) }, { autoExpandThinking: true });
+
+  ui.find(tree, 'agy-setting-autoCollapseMcp').props.onCheckedChange(true);
+  tree = ui.renderSettings();
+  assert.ok(ui.find(tree, 'agy-setting-row-autoCollapseMcpMode'));
+  assert.ok(ui.find(tree, 'agy-auto-collapse-mcp-mode-select-always'));
+  assert.ok(ui.find(tree, 'agy-auto-collapse-mcp-mode-select-done'));
+  ui.find(tree, 'agy-auto-collapse-mcp-mode-select-done').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { autoCollapseMcpMode: 'done' });
+
+  for (const [q, expectedId] of [
+    ['thinking', 'agy-setting-row-autoExpandThinking'],
+    ['mcp', 'agy-setting-row-autoCollapseMcp']
+  ]) {
+    ui.find(tree, 'agy-settings-search').props.onChange({ target: { value: q } });
+    tree = ui.renderSettings();
+    assert.ok(ui.find(tree, expectedId), `Search "${q}" must find ${expectedId}`);
+  }
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(tree)), false);
+});
