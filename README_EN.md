@@ -192,7 +192,7 @@ Every option applies live across the 6 categorized tabs in **Powertools -> Setti
 | Local font and weight | Client defaults | Search local fonts and set independent font weight (built-in terminal keeps client font) |
 | Compact layout | On | Tightens line height (`1.4`), block spacing, and tool rows while keeping client font size |
 | Tint user message bubbles | Off | Adds tint and border to user bubbles (Accent, 5 presets, custom color, `10%-100%` blend slider) |
-| Custom CSS | Off | Saves local `custom.css` preserved across plugin updates with hot reload and one-click AI prompt helper |
+| Custom CSS | Off | Saves local `custom.css` across plugin updates and supports hot reload, the Warm Paper preset, and a one-click AI prompt helper |
 | Titlebar quick overview | Off | Adds a top-right titlebar trigger to open the full 6-tab popover over your current chat |
 
 ### Motion & Sidebar

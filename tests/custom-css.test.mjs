@@ -257,6 +257,8 @@ test('CustomCssSetting renders inline safety/recovery hint and formats AI prompt
     ['de', 'Recovery tip', text => text.includes('Help me customize my Antigravity UI') && !text.includes('请帮我')]
   ]) {
     let copied = '';
+    let saved;
+    const warmPaper = readFileSync(new URL('../assets/themes/warm-paper.css', import.meta.url), 'utf8');
     const hookMap = new Map();
     let activeKey = '';
     let hookIndex = 0;
@@ -326,8 +328,8 @@ test('CustomCssSetting renders inline safety/recovery hint and formats AI prompt
       defaults: DEFAULT_SETTINGS,
       options: () => ({ ...DEFAULT_SETTINGS, language: lang, enabled: true, customCssEnabled: true }),
       customCssText: () => '.demo { color: red; }',
-      loadCustomCss: async () => ({ ok: true, css: '.demo { color: red; }', path: '/tmp/custom.css', maxBytes: CUSTOM_CSS_MAX_BYTES }),
-      saveCustomCss: async css => ({ ok: true, css }),
+      loadCustomCss: async () => ({ ok: true, css: '.demo { color: red; }', warmPaper, path: '/tmp/custom.css', maxBytes: CUSTOM_CSS_MAX_BYTES }),
+      saveCustomCss: async css => { saved = css; return { ok: true, css }; },
       change: async () => {},
       subscribe: () => () => {},
       revision: () => 0,
@@ -359,6 +361,22 @@ test('CustomCssSetting renders inline safety/recovery hint and formats AI prompt
     copyBtn.props.onClick();
     await new Promise(r => setImmediate(r));
     assert.ok(expectedPromptCheck(copied), `${lang}: unexpected AI prompt: ${copied}`);
+    if (lang === 'en') {
+      const find = (tree, id) => findNodes(tree, node => node.props?.['data-testid'] === id)[0];
+      find(settingsPage, 'agy-custom-css-reload').props.onClick();
+      await new Promise(r => setImmediate(r));
+      const render = () => renderTree(React.createElement(panels.Settings, {}));
+      const custom = '.demo { color: red; }\n.draft { color: blue; }';
+      find(render(), 'agy-custom-css-textarea').props.onChange({ target: { value: custom } });
+      find(render(), 'agy-custom-css-insert-warm-paper').props.onClick();
+      const inserted = render();
+      assert.equal(find(inserted, 'agy-custom-css-textarea').props.value, custom + '\n\n' + warmPaper);
+      assert.equal(find(inserted, 'agy-custom-css-insert-warm-paper').props.disabled, true);
+      assert.equal(saved, undefined, 'insertion only updates the draft');
+      find(inserted, 'agy-custom-css-save').props.onClick();
+      await new Promise(r => setImmediate(r));
+      assert.equal(saved, custom + '\n\n' + warmPaper);
+    }
     panels.dispose();
   }
 });
@@ -599,6 +617,7 @@ test('native-host customCss.get/set RPCs work even when disabled and hot-reload 
     const initReply = await invokeRpc(1, { method: 'customCss.get' });
     assert.equal(initReply.ok, true);
     assert.equal(initReply.css, '');
+    assert.equal(initReply.warmPaper, readFileSync(new URL('../assets/themes/warm-paper.css', import.meta.url), 'utf8'));
     assert.equal(initReply.path, join(tmp.dir, 'custom.css'));
     assert.equal(initReply.revision, 0);
 

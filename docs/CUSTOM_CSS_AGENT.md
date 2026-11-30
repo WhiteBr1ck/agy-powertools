@@ -34,6 +34,10 @@ Agy Powertools supports persistent, hot-reloaded user CSS stored outside the plu
 
 ## Common Recipes
 
+### Warm Paper preset
+
+Open **Powertools → Settings → General → Custom CSS**, enable Custom CSS, and choose **Insert Warm Paper**. The preset follows the light or dark scheme and uses Microsoft YaHei for chat text and sidebar titles when available. Inserting it appends to the editor draft. Select **Save & apply** to use it, or remove the preset block to revert it while retaining your other CSS. [View the stylesheet](../assets/themes/warm-paper.css)
+
 ### 1. Hide sidebar hover Archive button (keep it in the `...` menu)
 
 ```css

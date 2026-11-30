@@ -1,0 +1,75 @@
+/* Agy Powertools: Warm Paper */
+:root,
+body {
+  --background: #fcfcfb !important;
+  --foreground: #1f1e1d !important;
+  --sidebar: #f7f5f0 !important;
+  --sidebar-secondary: #ece9e1 !important;
+  --sidebar-muted: #f2efe7 !important;
+  --sidebar-border: rgb(0 0 0 / 35%) !important;
+  --border: rgb(0 0 0 / 38%) !important;
+  --card: #fff !important;
+  --primary: #d97757 !important;
+  --primary-foreground: #211915 !important;
+  --secondary-foreground: #0a0a0a !important;
+  --muted-foreground: #1a1a1a !important;
+  --agy-warm-paper-text: #222;
+  --agy-warm-paper-heading: #050505;
+  --agy-warm-paper-emphasis: #000;
+}
+
+/* Follow Antigravity's active color scheme. */
+:root.dark,
+:root.dark body,
+body.dark,
+body.theme-dark {
+  --background: #242320 !important;
+  --foreground: #f3f0e4 !important;
+  --sidebar: #1b1a18 !important;
+  --sidebar-secondary: rgb(243 240 228 / 8%) !important;
+  --sidebar-muted: rgb(243 240 228 / 5%) !important;
+  --sidebar-border: rgb(243 240 228 / 10%) !important;
+  --border: rgb(243 240 228 / 9%) !important;
+  --card: #2b2a26 !important;
+  --primary: #d97757 !important;
+  --primary-foreground: #211915 !important;
+  --secondary: rgb(243 240 228 / 7%) !important;
+  --secondary-foreground: #dad5c5 !important;
+  --muted: rgb(243 240 228 / 5%) !important;
+  --muted-foreground: #a39e8d !important;
+  --color-link: #dfa07e !important;
+  --agy-warm-paper-text: #f3f0e4;
+  --agy-warm-paper-heading: #fffbf2;
+  --agy-warm-paper-emphasis: #fff;
+}
+
+/* Keep the reading font scoped to chat content and sidebar titles. */
+:where([data-markdown-root], [data-testid="user-message-content"]),
+[data-testid="conversation-row-sidebar"] span.truncate {
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+:where([data-markdown-root], [data-testid="user-message-content"]) {
+  --font-mono: "Cascadia Code", Consolas, "Courier New", monospace;
+}
+
+:where([data-markdown-root], [data-testid="user-message-content"]) :is(p, li, blockquote) {
+  color: var(--agy-warm-paper-text);
+  font-weight: 400;
+  line-height: 1.65;
+}
+
+:where([data-markdown-root], [data-testid="user-message-content"]) :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--agy-warm-paper-heading);
+  font-weight: 700;
+}
+
+:where([data-markdown-root], [data-testid="user-message-content"]) :is(strong, b) {
+  color: var(--agy-warm-paper-emphasis);
+  font-weight: 650;
+}
+
+[data-testid="conversation-row-sidebar"] span.truncate {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .005em;
+}
