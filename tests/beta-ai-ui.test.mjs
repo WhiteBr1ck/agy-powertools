@@ -2499,5 +2499,19 @@ test('Per-conversation running isolation, background session pre-prediction/adop
   assert.equal(sqEditorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Finish conv C');
 
+  // Side Question DOM streaming cue (.animate-shimmer-text / stop-button) triggers turn-end even if Fiber running reads false
+  sqEditor.textContent = '';
+  sqPane.querySelector('[data-testid="planner-response-text"]').textContent = 'Streaming second side reply';
+  const shimmer = h('span', { className: 'animate-shimmer-text' }, 'Thinking');
+  sqPane.appendChild(shimmer);
+  controller.sync();
+  shimmer.remove();
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-1').length, 2);
+  deferredByConv.get('sq-1')({ ok: true, suggestion: 'Next side question' });
+  await flushMicrotasks();
+  assert.equal(sqEditorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Next side question');
+
   controller.dispose();
 });

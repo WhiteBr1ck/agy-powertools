@@ -1437,16 +1437,15 @@ test('runtime option setters survive early boot before conversation service moun
 });
 
 test('sideQuestionSurface detects Side Question fibers and summaries without confusing regular subagents or parent running state', () => {
+  const summariesObj = {
+    'main-conv': { status: 1, terminationReason: 2 },
+    'sq-active': { status: 2, isSideQuestion: true, parentCascadeId: 'main-conv' },
+    'sq-summary-only': { status: 2, trajectoryType: 22, parentCascadeId: 'main-conv' },
+    'sq-done-summary': { status: 1, trajectoryType: 22, baseTrajectoryIdentifier: { identifier: { value: 'main-conv' } } },
+    'sub-worker': { status: 2, parentConversationId: 'main-conv' }
+  };
   const reduxStore = {
-    getState: () => ({
-      trajectorySummaries: {
-        summaries: {
-          'sq-active': { status: 2, isSideQuestion: true, parentCascadeId: 'main-conv' },
-          'sq-done-summary': { status: 1, trajectoryType: 22, baseTrajectoryIdentifier: { identifier: { value: 'main-conv' } } },
-          'sub-worker': { status: 2, parentConversationId: 'main-conv' }
-        }
-      }
-    }),
+    getState: () => ({ trajectorySummaries: { summaries: summariesObj } }),
     dispatch() {}
   };
   const rootProvider = { tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } }, return: null };
@@ -1458,6 +1457,19 @@ test('sideQuestionSurface detects Side Question fibers and summaries without con
         tag: 10,
         type: {},
         memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'sq-active', status: 2 }) } } } } },
+        return: rootProvider
+      }
+    }
+  };
+  // Running via summary status=2 OR fiber isRunning even if agentState status still reads 1
+  const sqSummaryActiveInput = {
+    '__reactFiber$sqSum': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-summary-only', isRunning: true },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'sq-summary-only', status: 1 }) } } } } },
         return: rootProvider
       }
     }
@@ -1497,6 +1509,12 @@ test('sideQuestionSurface detects Side Question fibers and summaries without con
     parentId: 'main-conv',
     running: true
   });
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqSummaryActiveInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-summary-only',
+    parentId: 'main-conv',
+    running: true
+  });
   assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqIdleInput))), {
     isSideQuestion: true,
     conversationId: 'sq-done-summary',
@@ -1504,6 +1522,12 @@ test('sideQuestionSurface detects Side Question fibers and summaries without con
     running: false
   });
   assert.equal(adapter.sideQuestionSurface(subInput), null);
+
+  // Main trajectory ignores active Side Questions when determining its own running state,
+  // while still counting real running non-side-question subagents.
+  assert.equal(adapter.isMainTrajectoryRunning('main-conv'), true, 'sub-worker is a real non-SQ running subagent');
+  summariesObj['sub-worker'].status = 1;
+  assert.equal(adapter.isMainTrajectoryRunning('main-conv'), false, 'Active Side Questions must not mark idle main conversation as running');
 
   adapter.dispose();
 });
