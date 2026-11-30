@@ -513,6 +513,7 @@ test('listCodexModels falls back to debug models and then config.toml static def
     assert.equal(staticRes.models.length, 1);
     assert.equal(staticRes.models[0].model, 'cpa/Custom-Static-Model');
     assert.equal(staticRes.models[0].isDefault, true);
+    assert.equal(staticRes.models[0].contextWindow, null, 'A synthetic catalog entry must not claim a physical limit');
   } finally {
     tmp.clean();
   }
@@ -539,6 +540,48 @@ test('buildCodexResumeCommand and buildCodexChildEnv behave safely', () => {
   assert.equal(Object.hasOwn(scrubbed, 'CODEX_SESSION_ID'), false);
   assert.equal(Object.hasOwn(scrubbed, 'codex_thread_id'), false);
   assert.equal(scrubbed.NO_COLOR, '1');
+});
+
+test('Codex retries an unsupported context override only before execution', async () => {
+  for (const event of [null, 'thread.started', 'turn.started', 'item.started', 'tool.call']) {
+    const calls = [];
+    const updates = [];
+    const result = runCodexExec({
+      binPath: 'codex', prompt: 'Task', requestedContextWindow: 512_000,
+      onStepUpdate: snap => updates.push(snap),
+      spawnFn: (_command, args, opts) => {
+        calls.push(args);
+        assert.equal(opts.shell, false);
+        const child = new EventEmitter();
+        child.stdin = new PassThrough();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        queueMicrotask(() => {
+          if (args.includes('model_context_window=512000')) {
+            if (event) child.stdout.write(`${JSON.stringify({ type: event })}\n`);
+            child.stderr.write('Unknown configuration key: model_context_window');
+            child.emit('close', 1);
+          } else {
+            child.stdout.write(`${JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Done' } })}\n`);
+            child.emit('close', 0);
+          }
+        });
+        return child;
+      }
+    });
+    if (event) {
+      await assert.rejects(result, { code: 'codex-exec-failed' });
+      assert.equal(calls.length, 1);
+    } else {
+      const done = await result;
+      assert.equal(done.contextWindowFallback, true);
+      assert.match(done.warnings[0], /native context window/);
+      assert.ok(updates.some(snap => snap.contextWindowFallback));
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].some(arg => arg.includes('model_context_window')), false);
+    }
+    assert.deepEqual(calls[0].slice(-3), ['-c', 'model_context_window=512000', '-']);
+  }
 });
 
 test('runCodexExec streams JSONL events for new and resume runs, preserves exact case & sandbox_mode, computes telemetry, and handles stdin errors explicitly', async () => {
@@ -660,6 +703,7 @@ test('runCodexExec streams JSONL events for new and resume runs, preserves exact
       permission: 'read-only',
       model: 'cpa/GPT-6.2-Astra',
       reasoningEffort: 'xhigh',
+      requestedContextWindow: 512_000,
       platform: 'win32',
       sessionId: 'thr_abc12345',
       spawnFn: makeFakeSpawnForNodeScript(mockCodex, fakeBin)
@@ -675,6 +719,7 @@ test('runCodexExec streams JSONL events for new and resume runs, preserves exact
       '-c', 'windows.sandbox="unelevated"',
       '-m', 'cpa/GPT-6.2-Astra',
       '-c', 'model_reasoning_effort="xhigh"',
+      '-c', 'model_context_window=512000',
       'thr_abc12345',
       '-'
     ]);

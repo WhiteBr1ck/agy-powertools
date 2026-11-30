@@ -259,6 +259,10 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
     Fragment: 'fragment',
     useId: () => 'tip-1',
+    useRef: initial => {
+      if (!componentStates.has(activeComponent)) componentStates.set(activeComponent, []);
+      return componentStates.get(activeComponent)[hookIdx++] ??= { current: initial };
+    },
     useState: init => {
       if (!componentStates.has(activeComponent)) componentStates.set(activeComponent, []);
       const states = componentStates.get(activeComponent);
@@ -4842,6 +4846,160 @@ test('Subagent drawer shows loading on the first frame for a known session witho
   const empty = ui.renderSubagentWorkspace({});
   assert.ok(ui.find(empty, 'agy-subws-empty'));
   assert.equal(ui.find(empty, 'agy-subws-loading'), null);
+});
+
+test('Overview and workspace share clear state, preserve the running selection, and ignore late polls', async () => {
+  const first = { sessionId: 'sub_first', role: 'First running', status: 'running' };
+  const live = { sessionId: 'sub_live', role: 'Keep running', status: 'running' };
+  const active = [first, live];
+  const stale = { sessionId: 'sub_stale', role: 'Stale history', status: 'stale' };
+  const old = { ok: true, active, recent: [stale] };
+  const late = Promise.withResolvers();
+  let nextClear = Promise.withResolvers();
+  let clearCalls = 0;
+  const effects = [];
+  const ui = createPanelHarness(null, { externalSubagents: true }, {
+    useEffect: effect => { effects.push(effect); },
+    externalWorkers: () => old,
+    getExternalWorkerStatus: () => late.promise,
+    clearExternalWorkers: () => { clearCalls++; return nextClear.promise; }
+  });
+  const overview = () => ui.renderOverviewExternalWorkers();
+  const workspace = () => ui.renderSubagentWorkspace({ initialSessionId: live.sessionId });
+  const findOv = id => ui.find(overview(), `agy-external-overview-${id}`);
+  const findWs = id => ui.find(workspace(), `agy-subws-${id}`);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const click = node => node.props.onClick();
+  click(findOv('toggle'));
+  const collapsed = overview();
+  const clean = ui.find(collapsed, 'agy-external-overview-clear');
+  const toggle = ui.find(collapsed, 'agy-external-overview-toggle');
+  assert.equal(toggle.props['aria-expanded'], false);
+  assert.ok(ui.findAll(collapsed, n => n.children?.includes(clean) && n.children?.includes(toggle)).length);
+  assert.ok(findWs('clear'), 'Running work never blocks clearing history');
+  const cleanups = effects.splice(0).map(effect => effect()).filter(fn => typeof fn === 'function');
+  try {
+    click(clean);
+    click(findWs('clear'));
+    assert.equal(clearCalls, 1);
+    assert.equal(findOv('clear').props.disabled, true);
+    assert.equal(findWs('clear').props.disabled, true);
+    nextClear.resolve({ ok: false, error: 'Could not read snapshot' });
+    await tick();
+    assert.ok(findOv('clear-error'));
+    assert.ok(findWs('clear-error'));
+    assert.ok(findWs('side-row-sub_stale'));
+    assert.equal(findOv('toggle').props['aria-expanded'], false);
+
+    nextClear = Promise.withResolvers();
+    click(findOv('clear'));
+    nextClear.resolve({ ok: true, active });
+    await tick();
+    late.resolve(old);
+    await tick();
+    assert.equal(clearCalls, 2);
+    assert.equal(findOv('toggle').props['aria-expanded'], false);
+    assert.equal(findOv('clear'), null);
+    assert.equal(findWs('clear'), null);
+    assert.equal(findWs('side-row-sub_stale'), null);
+    assert.equal(findWs('side-row-sub_live').props['data-active'], 'true');
+    assert.ok(ui.find(workspace(), 'agy-ext-subagent-stop'));
+  } finally { cleanups.forEach(fn => fn()); }
+
+  const staleUi = createPanelHarness(null, { externalSubagents: true }, {
+    externalWorkers: () => ({ active: [], recent: [stale] }),
+    clearExternalWorkers: async () => ({ ok: true, active: [] }),
+    externalWorkerDetail: () => ({ ...stale, status: 'running', turns: [{ status: 'running', prompt: 'Saved prompt' }] })
+  });
+  const history = staleUi.renderSubagentWorkspace({ initialSessionId: stale.sessionId });
+  assert.ok(staleUi.find(history, 'agy-subws-clear'));
+  assert.ok(staleUi.find(history, 'agy-subws-prompt-0'));
+  assert.equal(staleUi.find(history, 'agy-ext-subagent-stop'), null);
+  click(staleUi.find(history, 'agy-subws-clear'));
+  await tick();
+  assert.equal(staleUi.renderOverviewExternalWorkers(), null);
+});
+
+test('clearing history retains the selected stale session and accepts its pending detail', async t => {
+  const stale = { sessionId: 'sub_retained', role: 'Retained stale', status: 'stale' };
+  const done = { sessionId: 'sub_deleted', role: 'Removed completion', status: 'completed' };
+  const pending = Promise.withResolvers();
+  const effects = [];
+  let queued = [];
+  let requests = 0;
+  const ui = createPanelHarness(null, { enabled: true, externalSubagents: true }, {
+    useEffect: (effect, deps) => queued.push({ effect, deps }),
+    externalWorkers: () => ({ active: [], recent: [stale, done] }),
+    getExternalWorkerDetail: () => { requests++; return pending.promise; },
+    clearExternalWorkers: async () => ({ ok: true, active: [], recent: [stale] })
+  });
+  t.after(() => effects.forEach(entry => entry.cleanup?.()));
+  const render = () => {
+    queued = [];
+    const tree = ui.renderSubagentWorkspace({ initialSessionId: stale.sessionId });
+    queued.forEach(({ effect, deps }, i) => {
+      const prev = effects[i];
+      if (deps && prev?.deps?.length === deps.length && deps.every((dep, j) => Object.is(dep, prev.deps[j]))) return;
+      prev?.cleanup?.();
+      effects[i] = { deps, cleanup: effect() };
+    });
+    return tree;
+  };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const tree = render();
+  assert.equal(requests, 1);
+  ui.find(tree, 'agy-subws-clear').props.onClick();
+  await tick();
+  render(); // Apply the selection effect for the clear response.
+  const cleared = render();
+  assert.equal(ui.find(cleared, 'agy-subws-side-row-sub_deleted'), null);
+  assert.equal(ui.find(cleared, 'agy-subws-side-row-sub_retained').props['data-active'], 'true');
+  pending.resolve({ ok: true, session: { ...stale, turns: [{ prompt: 'Retained prompt' }] } });
+  await tick();
+  assert.equal(ui.collectText(ui.find(render(), 'agy-subws-prompt-0')), 'Retained prompt');
+  ui.unmountComponent('subagent-workspace');
+  const reopened = ui.renderSubagentWorkspace({ initialSessionId: stale.sessionId });
+  assert.equal(ui.collectText(ui.find(reopened, 'agy-subws-prompt-0')), 'Retained prompt');
+  assert.ok(ui.find(ui.renderOverviewExternalWorkers(), 'agy-external-worker-row-sub_retained'));
+});
+
+test('opening a new session from Overview does not replay an earlier clear', async t => {
+  const a = { sessionId: 'sub_retained_a', role: 'Retained A', status: 'stale' };
+  const b = { sessionId: 'sub_new_b', role: 'New B', status: 'running' };
+  let status = { ok: true, active: [], recent: [a] };
+  let openedId;
+  const effects = [];
+  const cleanups = [];
+  const ui = createPanelHarness(null, { enabled: true, externalSubagents: true }, {
+    useEffect: effect => effects.push(effect),
+    externalWorkers: () => status,
+    getExternalWorkerStatus: async () => status,
+    clearExternalWorkers: async () => status,
+    openExternalSubagent: id => { openedId = id; }
+  });
+  t.after(() => cleanups.reverse().forEach(cleanup => cleanup()));
+  const flushEffects = () => {
+    for (const effect of effects.splice(0)) {
+      const cleanup = effect();
+      if (typeof cleanup === 'function') cleanups.push(cleanup);
+    }
+  };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  ui.find(ui.renderOverviewExternalWorkers(), 'agy-external-overview-clear').props.onClick();
+  await tick();
+
+  status = { ...status, active: [b] };
+  ui.renderOverviewExternalWorkers();
+  flushEffects();
+  await tick();
+  ui.find(ui.renderOverviewExternalWorkers(), `agy-external-worker-row-${b.sessionId}`).props.onClick();
+  assert.equal(openedId, b.sessionId);
+  effects.length = 0;
+
+  const workspace = () => ui.renderSubagentWorkspace({ initialSessionId: openedId });
+  assert.equal(ui.find(workspace(), `agy-subws-side-row-${b.sessionId}`).props['data-active'], 'true');
+  flushEffects();
+  assert.equal(ui.find(workspace(), `agy-subws-side-row-${b.sessionId}`).props['data-active'], 'true');
 });
 
 test('Subagent drawer isolates manual tool groups across sessions with NativeK0 and details', () => {

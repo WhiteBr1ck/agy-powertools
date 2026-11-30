@@ -46,6 +46,123 @@ function makeTempDir(prefix = 'agy-ext-test-') {
   };
 }
 
+test('context budgets inherit, reset, and reject hard limits before launching', async t => {
+  let calls = 0;
+  let endpoint = 'https://fixture.example';
+  const { service, cwd, readSession, sessionPath } = makeWorkerFixture(t, {
+    providerStore: { resolveModel: () => ({ ok: true, model: 'gpt-6.2-astra', protocol: 'openai', baseUrl: endpoint, modelMeta: { contextWindow: 900_000 } }) },
+    completeAgentTurnFn: async () => ({ text: 'Done', ...(++calls === 2 ? { contextWindow: 700_000 } : {}), usage: { inputTokens: 128_000 } })
+  });
+  const start = options => service.runWorker({ prompt: 'Work', cwd, ...options });
+  assert.equal((await start({ async: true, contextWindow: '512k junk' })).code, 'INVALID_CONTEXT_WINDOW');
+  assert.equal((await start({ async: true, contextWindow: '1m' })).code, 'CONTEXT_WINDOW_EXCEEDS_MODEL_LIMIT');
+  assert.equal(calls, 0);
+  const launched = await start({ async: true, contextWindow: '512k' });
+  const { sessionId } = launched;
+  assert.equal(launched.contextWindow.maxTokens, 512_000);
+  assert.equal(launched.contextWindow.maxSource, 'override');
+  await service.waitForWorkers({ sessionId: launched.runId, waitMs: 2000 });
+  const follow = options => start({ sessionId, ...options });
+  const inherited = await follow();
+  assert.equal(inherited.contextWindow.usedPercent, 25);
+  assert.equal(inherited.observedWindow.maxTokens, 700_000);
+  assert.equal((await follow({ contextWindow: 800_000 })).code, 'CONTEXT_WINDOW_EXCEEDS_MODEL_LIMIT');
+  const reset = await follow({ contextWindow: '0' });
+  assert.equal(reset.requestedContextWindow, null);
+  assert.equal(reset.contextWindow.maxSource, 'runtime');
+  endpoint = 'https://new.example';
+  assert.equal((await follow({ contextWindow: '800k' })).contextWindow.maxSource, 'override');
+  const legacy = readSession(sessionId);
+  delete legacy.requestedContextWindow;
+  delete legacy.observedWindow;
+  legacy.contextWindow.maxTokens = 258_400;
+  writeFileSync(sessionPath(sessionId), JSON.stringify(legacy));
+  const afterLegacy = await follow();
+  assert.equal(afterLegacy.contextWindow.maxTokens, 900_000);
+  assert.equal(afterLegacy.contextWindow.maxSource, 'catalog');
+  assert.equal(readSession(sessionId).turns[0].requestedContextWindow, 512_000);
+  const ask = options => service.ask({ target: 'prov_fixture::mock-model', prompt: 'Ask', ...options });
+  assert.equal((await ask({ contextWindow: '512k' })).contextWindow.usedPercent, 25);
+  assert.equal((await ask({ contextWindow: null })).code, 'INVALID_CONTEXT_WINDOW');
+  assert.equal((await ask({ contextWindow: '1m' })).code, 'CONTEXT_WINDOW_EXCEEDS_MODEL_LIMIT');
+});
+
+test('clear refuses corrupt or missing snapshots and never sweeps unconfirmed sessions', async t => {
+  const { service, dataDir, cwd, sessionPath } = makeWorkerFixture(t, {
+    completeAgentTurnFn: async () => ({ text: 'Done' })
+  });
+  const done = await service.runWorker({ cwd, prompt: 'Work' });
+  assert.equal(done.ok, true, done.error);
+  const root = join(dataDir, 'external-workers');
+  const livePath = join(root, 'live-status.json');
+  const snapshot = JSON.parse(readFileSync(livePath, 'utf8'));
+  const unknown = 'ext_unknown_session';
+  const unknownPayload = JSON.stringify({ sessionId: unknown, status: 'running' });
+  writeFileSync(sessionPath(unknown), unknownPayload);
+  const unknownIndex = join(root, 'status', unknown, 'latest.json');
+  mkdirSync(join(root, 'status', unknown));
+  writeFileSync(unknownIndex, unknownPayload);
+  const doneIndex = join(root, 'status', done.sessionId, 'latest.json');
+  const tracked = [sessionPath(done.sessionId), doneIndex, sessionPath(unknown), unknownIndex];
+  const contents = tracked.map(path => readFileSync(path, 'utf8'));
+  for (const field of ['active', 'recent']) {
+    const corrupt = JSON.stringify({ ...snapshot, [field]: [{ sessionId: ' ', status: 'completed' }] });
+    writeFileSync(livePath, corrupt);
+    assert.equal(service.clearRecentWorkers().code, 'corrupt-live-status');
+    assert.equal(readFileSync(livePath, 'utf8'), corrupt);
+    assert.deepEqual(tracked.map(path => readFileSync(path, 'utf8')), contents);
+  }
+  rmSync(livePath);
+  assert.equal(service.clearRecentWorkers().code, 'corrupt-live-status');
+  assert.equal(existsSync(livePath), false);
+  assert.deepEqual(tracked.map(path => readFileSync(path, 'utf8')), contents);
+  writeFileSync(livePath, JSON.stringify({ ...snapshot, recent: [...snapshot.recent, { sessionId: unknown, status: 'stale' }] }));
+  const clear = service.clearRecentWorkers();
+  assert.equal(clear.deletedFiles, 1);
+  assert.equal(existsSync(doneIndex), false);
+  assert.deepEqual(clear.recent.map(record => record.sessionId), [unknown]);
+  assert.equal(readFileSync(sessionPath(unknown), 'utf8'), unknownPayload);
+  assert.equal(readFileSync(unknownIndex, 'utf8'), unknownPayload);
+  writeFileSync(livePath, JSON.stringify({ active: [], recent: [] }));
+  assert.equal(service.clearRecentWorkers().deletedFiles, 0);
+  assert.equal(readFileSync(sessionPath(unknown), 'utf8'), unknownPayload);
+  // An old terminal run cannot authorize deleting the newer on-disk run.
+  writeFileSync(livePath, JSON.stringify({ active: [], recent: [{ sessionId: unknown, runId: done.runId, status: 'completed' }] }));
+  assert.equal(service.clearRecentWorkers().deletedFiles, 0);
+  assert.equal(readFileSync(unknownIndex, 'utf8'), unknownPayload);
+  // Either storage location alone makes a missing snapshot unsafe.
+  rmSync(livePath);
+  rmSync(sessionPath(unknown));
+  assert.equal(service.clearRecentWorkers().code, 'corrupt-live-status');
+  assert.equal(readFileSync(unknownIndex, 'utf8'), unknownPayload);
+  rmSync(join(root, 'status'), { recursive: true });
+  writeFileSync(sessionPath(unknown), unknownPayload);
+  assert.equal(service.clearRecentWorkers().code, 'corrupt-live-status');
+  assert.equal(readFileSync(sessionPath(unknown), 'utf8'), unknownPayload);
+});
+
+test('Codex local defaults do not cap overrides on either target form', async t => {
+  const calls = [];
+  const { service, cwd } = makeWorkerFixture(t, {
+    listCodexModelsFn: async () => ({ available: true, path: 'codex', defaultModel: 'test-model',
+      defaultContextWindow: 128_000, models: [{ model: 'test-model', contextWindow: 1_000_000 }] }),
+    runCodexExecFn: async options => {
+      calls.push(options.requestedContextWindow);
+      return { text: 'Done', contextWindow: options.requestedContextWindow || 128_000 };
+    }
+  });
+  for (const target of ['codex::default', 'codex::test-model']) {
+    const run = options => service.runWorker({ target, cwd, prompt: 'Work', ...options });
+    const native = await run();
+    assert.equal(native.ok, true, native.error);
+    const override = await run({ sessionId: native.sessionId, contextWindow: '512k' });
+    assert.equal(override.ok, true, override.error);
+    assert.equal(override.contextWindow.maxTokens, 512_000);
+    assert.equal((await run({ contextWindow: '1001k' })).code, 'CONTEXT_WINDOW_EXCEEDS_MODEL_LIMIT');
+  }
+  assert.deepEqual(calls, [null, 512_000, null, 512_000]);
+});
+
 function makeWorkerFixture(t, { permission = 'read-only', ...overrides } = {}) {
   const tmp = makeTempDir();
   t.after(tmp.clean);
@@ -563,18 +680,21 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
     // Real contextWindow uses MOST RECENT LLM call input tokens (60200, NOT cumulative 100200)
     assert.deepEqual(runRes.contextWindow, {
       usedTokens: 60200,
-      maxTokens: 258400,
-      usedPercent: 23.3,
+      maxTokens: 1000000,
+      usedPercent: 6,
       cachedTokens: 30100,
       newInputTokens: 30100,
-      cacheHitPercent: 50
+      cacheHitPercent: 50,
+      maxSource: 'estimate',
+      limitKind: 'total',
+      usageSource: 'measured'
     });
     assert.equal(runRes.speedTps, 139.3);
     assert.deepEqual(seenToolNames[0], ['list_dir', 'glob_files', 'search_files', 'read_file', 'edit_file', 'write_file']);
 
     // Verify live-status.json persisted contextWindow & speedTps
     const liveAfterRun = service.getWorkerStatus({ sessionId: runRes.sessionId });
-    assert.equal(liveAfterRun.worker.contextWindow.usedPercent, 23.3);
+    assert.equal(liveAfterRun.worker.contextWindow.usedPercent, 6);
     assert.equal(liveAfterRun.worker.speedTps, 139.3);
 
     // Verify live mid-run session snapshot already captured Step 1 thinking & toolCalls
@@ -594,7 +714,7 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
     assert.equal(detailAfterRun.session.backend, 'api');
     assert.equal(detailAfterRun.session.providerName, 'CPA');
     assert.equal(detailAfterRun.session.model, 'gpt-6.2-astra');
-    assert.equal(detailAfterRun.session.contextWindow.usedPercent, 23.3);
+    assert.equal(detailAfterRun.session.contextWindow.usedPercent, 6);
     assert.equal(detailAfterRun.session.speedTps, 139.3);
     assert.equal(detailAfterRun.session.turns.length, 1);
     assert.equal(detailAfterRun.session.turns[0].steps.length, 2);
@@ -871,6 +991,13 @@ test('scripts/external-agent-mcp.mjs exposes exact 4 clean Direct-API/async tool
       assert.ok(runTool.inputSchema.properties.reasoningEffort);
       assert.ok(runTool.inputSchema.properties.sessionId);
       assert.ok(runTool.inputSchema.properties.async);
+      assert.deepEqual(runTool.inputSchema.properties.contextWindow.anyOf.map(option => option.type), ['integer', 'string']);
+      const invalidBudget = await sendRpc({
+        jsonrpc: '2.0', id: 90, method: 'tools/call',
+        params: { name: 'external_worker_run', arguments: { prompt: 'Do not launch', async: true, contextWindow: '512k garbage' } }
+      });
+      assert.equal(invalidBudget.result.isError, true);
+      assert.equal(JSON.parse(invalidBudget.result.content[0].text).code, 'INVALID_CONTEXT_WINDOW');
       assert.ok(statusTool.inputSchema.properties.sessionId);
       assert.ok(statusTool.inputSchema.properties.sessionIds);
       assert.ok(statusTool.inputSchema.properties.waitMs);
@@ -1150,7 +1277,7 @@ test('async worker launch runs truly in parallel, supports batch waitFor any/all
 test('Native Codex target routing, case-sensitive slugs, continueWorker auto-routing, and contextWindow/speedTps telemetry', async () => {
   assert.equal(estimateModelContextWindow('gemini-2.5-pro'), 1_000_000);
   assert.equal(estimateModelContextWindow('gpt-4.1'), 1_000_000);
-  assert.equal(estimateModelContextWindow('cpa/gpt-6.2-astra'), 258_400);
+  assert.equal(estimateModelContextWindow('cpa/gpt-6.2-astra'), 1_000_000);
   assert.equal(estimateModelContextWindow('gpt-4o'), 128_000);
   assert.equal(estimateModelContextWindow('claude-sonnet-4'), 200_000);
   assert.equal(estimateModelContextWindow('glm-5-plus'), 200_000);
@@ -1167,11 +1294,14 @@ test('Native Codex target routing, case-sensitive slugs, continueWorker auto-rou
   assert.deepEqual(snap, {
     contextWindow: {
       usedTokens: 60200,
-      maxTokens: 258400,
-      usedPercent: 23.3,
+      maxTokens: 1000000,
+      usedPercent: 6,
       cachedTokens: 30100,
       newInputTokens: 30100,
-      cacheHitPercent: 50
+      cacheHitPercent: 50,
+      maxSource: 'estimate',
+      limitKind: 'total',
+      usageSource: 'measured'
     },
     speedTps: 139.5
   });
@@ -2265,7 +2395,7 @@ test('continueWorker repairs each dangling tool call ID from a crashed session o
   checkHistory(history, true);
   assert.deepEqual(repairedIds, ['one', 'two', 'three', 'four', 'five']);
   assert.deepEqual(history.at(-1), { role: 'user', content: 'Resume' });
-  checkHistory(readSession(start.sessionId).messages, false);
+  assert.deepEqual(readSession(start.sessionId).messages.slice(0, crashed.messages.length), crashed.messages);
 });
 
 test('a cold continuation matches repeated tool call IDs one result at a time', async t => {
@@ -2651,6 +2781,90 @@ test('concurrent processes reserve a resumed session before backend discovery', 
       if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
     }
     await Promise.allSettled(children.map(({ closed }) => closed));
+  }
+});
+
+test('stale projection uses conservative PID probes and clears only unprotected sessions under lock', async t => {
+  const entered = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const { cwd, service, dataDir, sessionPath } = makeWorkerFixture(t, {
+    completeAgentTurnFn: async ({ messages }) => {
+      if (messages.at(-1).content === 'Keep running') { entered.resolve(); await finish.promise; }
+      return { text: 'Historical answer' };
+    }
+  });
+  const done = await service.runWorker({ cwd, prompt: 'Finish' });
+  const local = await service.startWorker({ cwd, prompt: 'Keep running' });
+  assert.equal(local.ok, true, local.error);
+  await entered.promise;
+  try {
+    const root = join(dataDir, 'external-workers');
+    const livePath = join(root, 'live-status.json');
+    const snapshot = JSON.parse(readFileSync(livePath, 'utf8'));
+    const record = (name, pid, sessionId = `ext_${name}`) => ({
+      sessionId, runId: `run_${name.padEnd(16, '0')}_${sessionId}`, pid,
+      status: 'running', phase: 'running', updatedAt: 100
+    });
+    const stale = record('dead', 101);
+    const live = record('live', 102);
+    const oldRun = record('aaaa', 101, live.sessionId);
+    const protectedEntries = [live, record('perm', 103), record('error', 104), record('missing'),
+      record('invalid', -1), record('self', process.pid), { ...snapshot.active[0], pid: 101 }];
+    const statusPath = id => join(root, 'status', id);
+    mkdirSync(statusPath(stale.sessionId), { recursive: true });
+    writeFileSync(join(statusPath(stale.sessionId), `${stale.runId}.json`), JSON.stringify({ ...stale, updatedAt: 500 }));
+    writeFileSync(sessionPath(stale.sessionId), JSON.stringify({ ...stale, turns: [{ ...stale, finalText: 'Saved partial output' }] }));
+    writeFileSync(sessionPath(live.sessionId), JSON.stringify(live));
+    const payload = JSON.stringify({ ...snapshot, active: [stale, oldRun, ...protectedEntries], recent: [...snapshot.recent, ...snapshot.recent] });
+    writeFileSync(livePath, payload);
+    const probe = t.mock.method(process, 'kill', (pid, signal) => {
+      assert.equal(signal, 0);
+      assert.ok([101, 102, 103, 104].includes(pid), `Unexpected PID probe ${pid}`);
+      if (pid !== 102) throw Object.assign(new Error('probe'), { code: { 101: 'ESRCH', 103: 'EPERM', 104: 'EIO' }[pid] });
+    });
+    try {
+      const overview = service.getWorkerStatus();
+      assert.deepEqual(overview.active.map(w => w.runId), protectedEntries.map(w => w.runId));
+      assert.deepEqual(overview.recent.filter(w => w.status === 'stale').map(w => w.runId), [stale.runId, oldRun.runId]);
+      assert.equal(service.getWorkerStatus({ sessionId: live.sessionId }).worker.runId, live.runId);
+      assert.equal(service.getWorkerStatus({ sessionId: oldRun.runId }).worker.status, 'stale');
+      assert.equal(service.getWorkerStatus({ sessionId: stale.sessionId }).worker.updatedAt, 100);
+      const waited = await service.waitForWorkers({ sessionId: stale.runId, waitMs: 500 });
+      assert.equal(waited.done, true);
+      assert.equal(waited.worker.status, 'stale');
+      assert.equal(waited.worker.running, false);
+      const listed = await service.listWorkers();
+      assert.deepEqual(listed.recentWorkers, overview.recent);
+      const detail = service.getSessionDetail({ sessionId: stale.sessionId }).session;
+      assert.equal(detail.status, 'stale');
+      assert.equal(detail.turns[0].status, 'stale');
+      assert.equal(detail.turns[0].finalText, 'Saved partial output');
+      assert.equal(readFileSync(livePath, 'utf8'), payload, 'Read paths do not publish projections');
+
+      for (const corrupt of ['{truncated', 'null', '{"active":[null],"recent":[]}']) {
+        writeFileSync(livePath, corrupt);
+        assert.equal(service.clearRecentWorkers().code, 'corrupt-live-status');
+        assert.equal(readFileSync(livePath, 'utf8'), corrupt);
+        assert.ok(existsSync(sessionPath(done.sessionId)));
+        assert.ok(existsSync(statusPath(stale.sessionId)));
+      }
+      writeFileSync(livePath, payload);
+      const cleared = service.clearRecentWorkers();
+      assert.equal(cleared.clearedCount, 3);
+      assert.equal(cleared.deletedFiles, 2);
+      assert.deepEqual(cleared.active.map(w => w.runId), protectedEntries.map(w => w.runId));
+      for (const id of [stale.sessionId, done.sessionId]) {
+        assert.equal(existsSync(sessionPath(id)), false);
+        assert.equal(existsSync(statusPath(id)), false);
+      }
+      assert.ok(existsSync(sessionPath(live.sessionId)));
+      assert.equal((await service.waitForWorkers({ sessionId: done.runId })).found, false);
+      assert.equal(service.clearRecentWorkers().clearedCount, 0);
+      assert.equal(service.clearRecentWorkers().deletedFiles, 0);
+    } finally { probe.mock.restore(); }
+  } finally {
+    finish.resolve();
+    await service.waitForWorkers({ sessionId: local.runId, waitMs: 2000 });
   }
 });
 

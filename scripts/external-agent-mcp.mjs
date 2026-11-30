@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseContextWindowInput } from '../lib/model-context.mjs';
 import { createExternalAgentService, MAX_WORKER_STATUS_BATCH } from '../lib/external-agent.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -106,6 +107,10 @@ const TOOLS = [
         reasoningEffort: {
           type: 'string',
           description: 'Optional reasoning effort override for Native Codex targets (e.g. none, minimal, low, medium, high, xhigh, max, ultra).'
+        },
+        contextWindow: {
+          anyOf: [{ type: 'integer', minimum: 0 }, { type: 'string', pattern: '^[0-9]+[kKmM]?$' }],
+          description: 'Optional context budget (e.g. 512000 or "512k"). Omit to inherit on resume or use the default for a new session. Use 0 or "0" to clear the override.'
         },
         maxSteps: {
           type: 'integer',
@@ -235,7 +240,9 @@ async function handleToolCall(params, signal) {
         signal
       });
     } else if (name === 'external_worker_run') {
-      payload = await service.runWorker({
+      const parsedWindow = parseContextWindowInput(args.contextWindow);
+      payload = parsedWindow.ok === false ? parsedWindow : await service.runWorker({
+        contextWindow: args.contextWindow,
         target: args.target,
         prompt: args.prompt,
         sessionId: args.sessionId,

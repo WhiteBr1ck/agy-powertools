@@ -51,6 +51,7 @@ Call these 4 tools directly with `call_mcp_tool`:
 - **Heavy tasks or parallel multi-worker fan-out (Recommended)**:
   1. Launch each worker with `external_worker_run({ async: true, cwd, role, permission, prompt })` (each call returns immediately with `sessionId` and `runId`, avoiding host call serialization and ~180s timeouts).
   2. Wait and collect results in one call via `external_worker_status({ sessionIds: [id1, id2, id3], waitMs: 90000, waitFor: "all" })` (or `waitFor: "any"` to handle results as soon as each worker completes). If `timedOut: true`, report live progress to the user and call `external_worker_status` again until `done: true`.
+- **Context budget**: Start with `external_worker_run({ cwd, prompt, contextWindow: "512k" })` to override the model default for this session. Omit the field (or use `0`) on a new session to use the model default. Resume with `external_worker_run({ sessionId, prompt })` to inherit the saved override, `external_worker_run({ sessionId, prompt, contextWindow: 0 })` to clear it, or pass a new budget to replace it. Values above a known model limit are rejected.
 - **Follow-up on an existing session**: pass the returned `sessionId` back into `external_worker_run({ sessionId, prompt, async: true })` (or synchronous `async: false`) to continue that session automatically (Direct-API replays persisted messages; Native Codex runs `codex exec resume` on the stored thread ID).
 
 ## 5. Permission Ceiling and Disabled State

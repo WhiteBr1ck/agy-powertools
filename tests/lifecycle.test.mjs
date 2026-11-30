@@ -230,11 +230,11 @@ test('release includes locale modules, Beta AI runtime files, static Windows rel
   const names = new Set(original.files.map(file=>file.path));
   for (const lang of ['index','fr','ja','ko','de','es','ru','vi','pt-BR','tr']) assert.ok(names.has(`lib/locales/${lang}.mjs`));
   assert.ok(names.has('lib/atomic-fs.mjs'));
-  for (const betaFile of ['lib/ai-provider.mjs','lib/translator.mjs','lib/intent-predictor.mjs','lib/native-beta-ai.js']) {
+  for (const betaFile of ['lib/ai-provider.mjs','lib/translator.mjs','lib/intent-predictor.mjs','lib/native-beta-ai.js','lib/model-context.mjs','lib/external-compaction.mjs']) {
     assert.ok(names.has(betaFile), `missing required Beta file ${betaFile}`);
     const stripped = structuredClone(original);
     stripped.files = stripped.files.filter(f => f.path !== betaFile);
-    assert.throws(() => validatePackage(stripped), /缺少必要文件/);
+    assert.throws(() => validatePackage(stripped), err => err.message.endsWith(betaFile));
   }
   assert.ok(names.has('scripts/relaunch-worker.mjs'));
   assert.ok(names.has('scripts/relaunch-antigravity.cmd'));

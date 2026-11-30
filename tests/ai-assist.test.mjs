@@ -22,7 +22,8 @@ import {
 import {
   createAiProvidersStore,
   formatModelRef,
-  parseModelRef
+  parseModelRef,
+  resolveProviderModelMeta
 } from '../lib/ai-providers-store.mjs';
 
 import {
@@ -309,6 +310,70 @@ test('listModels works across all 4 protocols (openai, openai-responses, anthrop
   assert.equal(errRes.status, 401);
   assert.equal(errRes.error.includes('sk-super-secret-value'), false);
   assert.ok(errRes.error.includes('[REDACTED]'));
+});
+
+test('listModels normalizes window metadata across protocols and relay fixtures', async () => {
+  const fixtures = [
+    {
+      protocol: 'openai', baseUrl: 'https://openrouter.ai/api/v1',
+      itemsKey: 'data', items: [
+        { id: 'google/Gemini-Pro', context_length: 1_048_576, top_provider: { context_length: 2_000_000 } },
+        'google/gemini-pro', '  plain-id  ', { id: 'unsupported', max_tokens: 8192 }
+      ],
+      limits: { 'google/Gemini-Pro': { contextWindow: 1_048_576, limitKind: 'total', sourceField: 'context_length' } },
+      models: ['google/Gemini-Pro', 'google/gemini-pro', 'plain-id', 'unsupported']
+    },
+    {
+      protocol: 'openai-responses', baseUrl: 'https://magpie.example/v1',
+      itemsKey: 'models', items: [
+        { id: 'ar/gpt-6.2-sol', max_context_tokens: 2_000_000, max_output_tokens: 32_000 },
+        { id: 'ar/gpt-6.2-sol', context_length: '1000000', input_token_limit: 950_000 },
+        { id: 'ar/gpt-6.2-sol', context_length: 900_000 },
+        { id: 'chatflowsai/gpt-6.2-astra', model_context_window: '1048576' }
+      ],
+      limits: {
+        'ar/gpt-6.2-sol': { contextWindow: 1_000_000, inputTokenLimit: 950_000, outputTokenLimit: 32_000, limitKind: 'total', sourceField: 'context_length' },
+        'chatflowsai/gpt-6.2-astra': { contextWindow: 1_048_576, limitKind: 'total', sourceField: 'model_context_window' }
+      },
+      models: ['ar/gpt-6.2-sol', 'chatflowsai/gpt-6.2-astra']
+    },
+    {
+      protocol: 'anthropic', itemsKey: 'data', items: [
+        { id: 'vendor/claude', context_window: 200_000 },
+        { id: '__proto__', max_output_tokens: 8192 },
+        { id: 'constructor', max_input_tokens: 32_000 }
+      ],
+      limits: {
+        'vendor/claude': { contextWindow: 200_000, limitKind: 'total', sourceField: 'context_window' },
+        ['__proto__']: { outputTokenLimit: 8192, sourceField: 'max_output_tokens' },
+        constructor: { inputTokenLimit: 32_000, limitKind: 'input', sourceField: 'max_input_tokens' }
+      },
+      models: ['vendor/claude', '__proto__', 'constructor']
+    },
+    {
+      protocol: 'gemini', itemsKey: 'models', items: [
+        { name: 'models/Gemini-Pro', supportedGenerationMethods: ['generateContent'], inputTokenLimit: 1_048_576, outputTokenLimit: 65_536 },
+        { name: 'models/embedding', supportedGenerationMethods: ['embedContent'], inputTokenLimit: 8192 },
+        'models/relay-plain'
+      ],
+      limits: { 'Gemini-Pro': { inputTokenLimit: 1_048_576, outputTokenLimit: 65_536, limitKind: 'input', sourceField: 'inputTokenLimit' } },
+      models: ['Gemini-Pro', 'relay-plain']
+    }
+  ];
+  for (const { protocol, baseUrl, itemsKey, items, limits, models } of fixtures) {
+    const before = Date.now();
+    const result = await listModels({ protocol, baseUrl, apiKey: 'fixture-key', fetcher: async () => makeJsonResponse({ [itemsKey]: items }) });
+    assert.equal(result.ok, true, protocol);
+    assert.deepEqual(result.models, models.sort((a, b) => a.localeCompare(b)), protocol);
+    assert.equal(Object.getPrototypeOf(result.modelMeta), Object.prototype);
+    assert.deepEqual(Object.keys(result.modelMeta).sort(), Object.keys(limits).sort());
+    for (const [model, expected] of Object.entries(limits)) {
+      const { fetchedAt, ...meta } = result.modelMeta[model];
+      assert.ok(Number.isSafeInteger(fetchedAt) && fetchedAt >= before && fetchedAt <= Date.now());
+      assert.deepEqual(meta, expected, model);
+    }
+  }
+  assert.equal(Object.prototype.outputTokenLimit, undefined);
 });
 
 test('testConnection verifies connectivity across all 4 protocols with maxTokens 16 and without model', async () => {
@@ -854,6 +919,73 @@ test('parseModelRef, formatModelRef, and createAiProvidersStore manage CRUD, val
     const removeMissing = store.remove('prov_doesnotexist');
     assert.equal(removeMissing.ok, true);
     assert.equal(removeMissing.removed, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('provider model metadata survives reload and is scoped to model IDs and endpoint identity', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-provider-meta-'));
+  try {
+    const store = createAiProvidersStore(dir);
+    const draft = {
+      name: 'Relay', protocol: 'openai', baseUrl: 'https://relay.example.com/v1',
+      models: ['vendor/a', 'vendor/b', '__proto__', 'constructor'],
+      modelMeta: {
+        'vendor/a': { contextWindow: '1000000', sourceField: 'context_length', fetchedAt: 123, apiKey: 'must-not-persist' },
+        'vendor/b': { outputTokenLimit: 8192, sourceField: 'max_output_tokens', fetchedAt: 123 },
+        ['__proto__']: { inputTokenLimit: 32_000, sourceField: 'inputTokenLimit', fetchedAt: 123 },
+        constructor: { contextWindow: '1e6', sourceField: 'invalid' },
+        unlisted: { contextWindow: 128_000 }
+      }
+    };
+    const saved = store.upsert(draft);
+    assert.equal(saved.ok, true);
+    const id = saved.provider.id;
+    const filePath = join(dir, 'ai-providers.json');
+    const persisted = readFileSync(filePath, 'utf8');
+    assert.equal(persisted.includes('must-not-persist'), false);
+    assert.deepEqual(JSON.parse(persisted).providers[0].modelMeta, saved.provider.modelMeta);
+    assert.deepEqual(Object.keys(saved.provider.modelMeta), ['vendor/a', 'vendor/b', '__proto__']);
+    const expectedA = { contextWindow: 1_000_000, limitKind: 'total', sourceField: 'context_length', fetchedAt: 123 };
+    const reloaded = createAiProvidersStore(dir);
+    assert.deepEqual(reloaded.get(id).modelMeta, saved.provider.modelMeta);
+    assert.deepEqual(reloaded.resolveModel(`${id}::vendor/a`).modelMeta, expectedA);
+    assert.equal(resolveProviderModelMeta(reloaded.get(id), '__proto__').limitKind, 'input');
+    assert.equal(resolveProviderModelMeta(reloaded.get(id), 'constructor'), null);
+    assert.equal(resolveProviderModelMeta(reloaded.get(id), 'unlisted'), null);
+    assert.equal(Object.prototype.inputTokenLimit, undefined);
+
+    // Old clients omit modelMeta. Equivalent normalized URL keeps only selected models.
+    const { modelMeta, ...legacy } = draft;
+    const renamed = reloaded.upsert({ ...legacy, id, name: 'Renamed', baseUrl: 'https://RELAY.example.com/v1/', models: ['vendor/a'] });
+    assert.deepEqual(renamed.provider.modelMeta, { 'vendor/a': expectedA });
+    assert.equal(Object.hasOwn(reloaded.resolveModel(`${id}::vendor/b`), 'modelMeta'), false);
+
+    const changedKey = reloaded.upsert({ id, name: 'Renamed', protocol: 'openai', apiKey: 'tenant-two' });
+    assert.equal(changedKey.ok, true);
+    assert.equal(changedKey.provider.baseUrl, renamed.provider.baseUrl);
+    assert.equal(Object.hasOwn(changedKey.provider, 'modelMeta'), false);
+    assert.equal(Object.hasOwn(createAiProvidersStore(dir).resolveModel(`${id}::vendor/a`), 'modelMeta'), false);
+    reloaded.upsert({ ...draft, id });
+    const changedUrl = reloaded.upsert({ ...legacy, id, baseUrl: 'https://relay2.example.com/v1' });
+    assert.equal(Object.hasOwn(changedUrl.provider, 'modelMeta'), false);
+    reloaded.upsert({ ...draft, id, baseUrl: changedUrl.provider.baseUrl });
+    const changedProtocol = reloaded.upsert({ ...legacy, id, baseUrl: changedUrl.provider.baseUrl, protocol: 'openai-responses' });
+    assert.equal(Object.hasOwn(changedProtocol.provider, 'modelMeta'), false);
+
+    const freshAtNewEndpoint = reloaded.upsert({ ...draft, id, baseUrl: 'https://fresh.example.com/v1' });
+    assert.deepEqual(freshAtNewEndpoint.provider.modelMeta['vendor/a'], expectedA);
+    const explicitClear = reloaded.upsert({ ...legacy, id, baseUrl: 'https://fresh.example.com/v1', modelMeta: {} });
+    assert.equal(Object.hasOwn(explicitClear.provider, 'modelMeta'), false);
+
+    // A manually written cache cannot smuggle fields through the read path.
+    const record = JSON.parse(readFileSync(filePath, 'utf8'));
+    record.providers[0].modelMeta = { 'vendor/a': { contextWindow: 'garbage', outputTokenLimit: 4096, fetchedAt: -1, headers: 'ignore' } };
+    writeFileSync(filePath, JSON.stringify(record));
+    assert.deepEqual(reloaded.get(id).modelMeta, {
+      'vendor/a': { outputTokenLimit: 4096, sourceField: 'outputTokenLimit', fetchedAt: 0 }
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -2664,7 +2796,14 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
           if (args.apiKey === 'sk-fail-leak') {
             return { ok: false, code: 'http-error', error: 'Unauthorized with sk-fail-leak', models: [] };
           }
-          return { ok: true, models: ['claude-3-5-haiku-latest', 'claude-3-7-sonnet-20250219'] };
+          return {
+            ok: true,
+            models: ['claude-3-5-haiku-latest', 'claude-3-7-sonnet-20250219'],
+            modelMeta: {
+              'claude-3-5-haiku-latest': { contextWindow: 200_000, fetchedAt: 42, sourceField: 'context_length', headers: 'ignore' },
+              unlisted: { contextWindow: 100_000 }
+            }
+          };
         },
         async testConnection(args) {
           testCalls.push(args);
@@ -2814,6 +2953,16 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     const modelsById = await rpc({ method: 'beta.aiListModels', providerId: antId });
     assert.equal(modelsById.ok, true);
     assert.deepEqual(modelsById.models, ['claude-3-5-haiku-latest', 'claude-3-7-sonnet-20250219']);
+    assert.deepEqual(modelsById.modelMeta, {
+      'claude-3-5-haiku-latest': { contextWindow: 200_000, limitKind: 'total', sourceField: 'context_length', fetchedAt: 42 }
+    });
+    const savedCatalog = await rpc({
+      method: 'beta.providerSave',
+      provider: { id: antId, name: 'Claude Primary', protocol: 'anthropic', models: modelsById.models, modelMeta: modelsById.modelMeta }
+    });
+    assert.deepEqual(savedCatalog.provider.modelMeta, modelsById.modelMeta);
+    const legacySave = await rpc({ method: 'beta.providerSave', providerId: antId, name: 'Claude Primary', protocol: 'anthropic' });
+    assert.deepEqual(legacySave.provider.modelMeta, modelsById.modelMeta);
     assert.equal(listCalls[0].protocol, 'anthropic');
     assert.equal(listCalls[0].apiKey, 'sk-ant-live');
 
