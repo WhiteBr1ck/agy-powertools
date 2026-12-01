@@ -8173,8 +8173,8 @@ test('PR #149 cherry-picks: ContextDetails hover-linked segments + 2-color step 
     model: i % 2 === 0 ? 'Gemini 3.1 Pro' : 'Claude Sonnet 4.6',
     timestampMs: baseTs + i * 30_000,
     tps: i === 2 ? 0 : 40 + i * 3,
-    inputTokens: 1000,
-    cacheReadTokens: 9000,
+    inputTokens: i === 17 ? 4000 : 1000,
+    cacheReadTokens: i === 17 ? 6000 : 9000,
     outputTokens: 300
   }));
   const sampleState = {
@@ -8308,12 +8308,17 @@ test('PR #149 cherry-picks: ContextDetails hover-linked segments + 2-color step 
   assert.match(newSeg.props.style.background, /^var\(--/);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(collectText(ctxTree)), false);
 
-  // 2. SessionStatsDetails: scoped SVG sparkline (capped at 14), theme vars only, interactive hover, full tok/s kept
+  // 2. SessionStatsDetails: scoped SVG dual-line sparkline (speed + cache hit rate, capped at 14), theme vars only, interactive hover, full tok/s kept
   let statsTree = renderSlot('stats', statsDetailsEl);
   const sparkCard = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-throughput-sparkline')[0];
   const sparkSvg = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-svg')[0];
   const avgLine = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-avg-line')[0];
-  assert.ok(sparkCard && sparkSvg && avgLine);
+  const cacheLine = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-cache-line')[0];
+  const sparkLegend = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-legend')[0];
+  assert.ok(sparkCard && sparkSvg && avgLine && cacheLine && sparkLegend);
+  assert.equal(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-cache-axis').length, 0);
+  assert.equal(cacheLine.props.stroke, 'var(--success)');
+  assert.ok(collectText(sparkLegend).includes('速度 (tok/s)') && collectText(sparkLegend).includes('缓存命中率 (%)'));
 
   const grad = findAll(sparkSvg, n => n.type === 'linearGradient')[0];
   const areaPath = findAll(sparkSvg, n => n.type === 'path' && String(n.props?.fill || '').startsWith('url(#'))[0];
@@ -8334,25 +8339,54 @@ test('PR #149 cherry-picks: ContextDetails hover-linked segments + 2-color step 
   assert.ok(statsTextBefore.includes('$0.25'));
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(statsTextBefore), false);
 
-  // Pointer hover near left edge picks first point of the last-14 slice (request #5, tps = 40 + 4*3 = 52)
+  // Pointer hover near left edge picks first point of the last-14 slice (request #5, tps = 40 + 4*3 = 52, cacheHit = 90%)
   sparkSvg.props.onMouseMove({
     clientX: 10,
     currentTarget: { getBoundingClientRect: () => ({ left: 10, width: 244 }) }
   });
   statsTree = renderSlot('stats', statsDetailsEl);
+  const reqLabel = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-req')[0];
   const readout = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-readout')[0];
+  const cacheReadout = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-cache-readout')[0];
   const meta = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-meta')[0];
-  assert.ok(readout && meta);
+  const cacheDotLeft = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-cache-dot')[0];
+  assert.ok(reqLabel && readout && cacheReadout && meta && cacheDotLeft);
   assert.ok(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-crosshair')[0]);
   assert.ok(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-dot')[0]);
-  assert.equal(collectText(readout), '#5 52 tok/s');
+  assert.equal(collectText(reqLabel), '#5');
+  assert.equal(collectText(readout), '52 tok/s');
+  assert.equal(collectText(cacheReadout), '90%');
   assert.ok(collectText(meta).includes('Gemini 3.1 Pro'));
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(collectText(statsTree)), false);
+
+  // Pointer hover near right edge picks last point (#18, tps = 91, cacheHit = 60% -> lower cy than 90%)
+  findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-svg')[0].props.onMouseMove({
+    clientX: 254,
+    currentTarget: { getBoundingClientRect: () => ({ left: 10, width: 244 }) }
+  });
+  statsTree = renderSlot('stats', statsDetailsEl);
+  assert.equal(collectText(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-req')[0]), '#18');
+  assert.equal(collectText(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-readout')[0]), '91 tok/s');
+  assert.equal(collectText(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-cache-readout')[0]), '60%');
+  const cacheDotRight = findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-cache-dot')[0];
+  assert.ok(Number(cacheDotRight.props.cy) > Number(cacheDotLeft.props.cy));
 
   // Mouse leave clears crosshair & hover readout
   findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-svg')[0].props.onMouseLeave();
   statsTree = renderSlot('stats', statsDetailsEl);
   assert.equal(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-crosshair').length, 0);
+  assert.equal(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-cache-dot').length, 0);
+
+  // Graceful single-series fallback when requests lack cache hit metrics
+  const noCacheState = {
+    ...sampleState,
+    conversationId: 'conv-nocache',
+    requests: requests.map(r => ({ id: r.id, model: r.model, timestampMs: r.timestampMs, tps: r.tps, outputTokens: r.outputTokens }))
+  };
+  statsTree = renderSlot('stats', { ...statsDetailsEl, props: { data: noCacheState } });
+  assert.ok(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-throughput-sparkline')[0]);
+  assert.equal(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-cache-line').length, 0);
+  assert.equal(findAll(statsTree, n => n.props?.['data-testid'] === 'agy-spark-cache-axis').length, 0);
 
   p.context.__agyPowertools.dispose();
 });
