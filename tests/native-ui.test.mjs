@@ -11782,3 +11782,186 @@ test('PR #164 Office Preview lazy-loads only when enabled, guards in-flight ensu
   assert.equal(p.context.__agyOfficePreview, undefined);
   assert.equal(p.context.__agyLoadOfficeVendor, undefined);
 });
+
+test('PR #164 Office Preview beta regressions: data-tab-id lazy load, object openNativeTabOrSync, non-blocking clicks, and followup timer cleanup', async () => {
+  const hostCalls = [];
+  const openCalls = [];
+  let officeSyncCalls = 0;
+  let env = null;
+  let stored = {
+    enabled: true,
+    fileContextMenu: true,
+    officePreview: false,
+    language: 'en'
+  };
+  let nextTimerId = 1;
+  const activeTimers = new Map();
+  const clearedTimerIds = [];
+  const renderedTrees = [];
+
+  const p = page(true);
+  p.document.body.appendChild = child => p.document.body.append(child);
+  let activeTabContainer = { getAttribute: name => name === 'data-active-tab-id' ? 'file__/ws/index.ts' : null };
+  const docxTabButton = {
+    className: '',
+    getAttribute: name => name === 'data-tab-id' ? 'file__/ws/report.docx' : null
+  };
+  p.document.querySelector = sel => {
+    if (String(sel) === '[data-active-tab-id]') return activeTabContainer;
+    return null;
+  };
+  p.document.querySelectorAll = sel => {
+    if (String(sel).includes('button[data-tab-id^="file__"]')) return [docxTabButton];
+    return [];
+  };
+  p.context.window = { addEventListener() {}, innerWidth: 1280, innerHeight: 800 };
+  p.context.sshRemote = { kind: 'local' };
+  p.context.setTimeout = (fn, ms) => {
+    const id = nextTimerId++;
+    activeTimers.set(id, { fn, ms });
+    return id;
+  };
+  p.context.clearTimeout = id => {
+    clearedTimerIds.push(id);
+    activeTimers.delete(id);
+  };
+  p.context.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    Fragment: Symbol('Fragment'),
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useRef: init => ({ current: init }),
+    useEffect: () => {},
+    useLayoutEffect: () => {}
+  };
+  p.context.ReactDOM = {
+    createRoot: () => ({
+      render(tree) { renderedTrees.push(tree); },
+      unmount() {}
+    })
+  };
+  p.context.HC = props => props?.children;
+  p.context.IC = 'IC';
+  p.context.JC = 'JC';
+  p.context.KC = 'KC';
+  p.context.GC = 'GC';
+  p.context.dq = 'dq';
+  p.context.__agyPanels = value => { env = value; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.wrap = tree => tree;
+  p.context.__agyInitialSettings = { ...stored };
+
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    hostCalls.push(req);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get' || req.method === 'settings.set') {
+        if (req.method === 'settings.set') stored = { ...stored, ...req.settings };
+        p.context.__agyPowertoolsReceive(req.id, { ...stored });
+      } else if (req.method === 'office.ensureLoaded') {
+        p.context.__agyLoadOfficeVendor = () => ({});
+        p.context.__agyOfficePreview = {
+          sync() { officeSyncCalls++; return true; },
+          async openNativeTabOrSync(...args) { openCalls.push(args); return true; },
+          isActive() { return officeSyncCalls > 0; },
+          dispose() {}
+        };
+        p.context.__agyPowertoolsReceive(req.id, { ok: true });
+      } else {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true, apps: [] });
+      }
+    });
+  };
+
+  vm.runInContext(source, p.context);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // 1. Inactive button[data-tab-id^="file__"] must NOT trigger office.ensureLoaded when officePreview turns on
+  await env.change({ officePreview: true });
+  await new Promise(r => setImmediate(r));
+  assert.equal(hostCalls.some(c => c.method === 'office.ensureLoaded'), false);
+
+  // 2. Activating button[data-tab-id] via bg-secondary (without [data-active-tab-id]) triggers ensureLoaded & sync
+  activeTabContainer = null;
+  docxTabButton.className = 'bg-secondary';
+  await env.change({ officePreview: true });
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(hostCalls.filter(c => c.method === 'office.ensureLoaded').length, 1);
+  assert.equal(officeSyncCalls, 1);
+
+  // 3. Context menu "Preview document" calls openNativeTabOrSync with a single payload object
+  const findTestId = (node, testId) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) return node.map(c => findTestId(c, testId)).find(Boolean) || null;
+    if (typeof node.type === 'function') return findTestId(node.type({ ...(node.props || {}), children: node.children }), testId);
+    if (node.props?.['data-testid'] === testId) return node;
+    for (const child of node.children || []) {
+      const hit = Array.isArray(child) ? child.map(c => findTestId(c, testId)).find(Boolean) : findTestId(child, testId);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const sourceLink = { getAttribute: attr => attr === 'href' ? 'file:///ws/report.docx' : null };
+  renderedTrees.length = 0;
+  p.callbacks.get('contextmenu')[0]({
+    clientX: 12, clientY: 16,
+    target: { closest: sel => String(sel).includes('a[href^="file://"]') ? sourceLink : null },
+    preventDefault() {}, stopPropagation() {}
+  });
+  const previewBtn = findTestId(renderedTrees.at(-1), 'agy-file-office-preview');
+  assert.ok(previewBtn);
+  previewBtn.props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.equal(openCalls.length, 1);
+  assert.equal(openCalls[0].length, 1);
+  assert.equal(openCalls[0][0].uri, 'file:///ws/report.docx');
+  assert.equal(openCalls[0][0].source, sourceLink);
+  assert.equal(typeof openCalls[0][0].request, 'function');
+
+  // 4. Clicking chat .xlsx link does NOT preventDefault/stopPropagation and schedules 60ms sync + 200ms followup
+  officeSyncCalls = 0;
+  for (const [id, entry] of [...activeTimers.entries()]) {
+    if (entry.ms === 40 || entry.ms === 60 || entry.ms === 200) activeTimers.delete(id);
+  }
+  let intercepted = false;
+  const xlsxLink = { getAttribute: attr => attr === 'href' ? 'file:///ws/sheet.xlsx' : null };
+  for (const handler of p.callbacks.get('click')) {
+    handler({
+      button: 0,
+      target: { closest: sel => String(sel).includes('[data-testid="agent-response"]') ? xlsxLink : null },
+      preventDefault() { intercepted = true; },
+      stopPropagation() { intercepted = true; }
+    });
+  }
+  assert.equal(intercepted, false);
+  const syncTimerEntry = [...activeTimers.entries()].find(([, v]) => v.ms === 60);
+  assert.ok(syncTimerEntry);
+  activeTimers.delete(syncTimerEntry[0]);
+  syncTimerEntry[1].fn();
+  assert.equal(officeSyncCalls, 1);
+  const followupEntry = [...activeTimers.entries()].find(([, v]) => v.ms === 200);
+  assert.ok(followupEntry);
+  activeTimers.delete(followupEntry[0]);
+  followupEntry[1].fn();
+  assert.equal(officeSyncCalls, 2);
+
+  // 5. Clicking button[data-tab-id] schedules 40ms sync and dispose() clears pending followup timer
+  for (const handler of p.callbacks.get('click')) {
+    handler({
+      button: 0,
+      target: { closest: sel => String(sel).includes('button[data-tab-id]') ? docxTabButton : null },
+      preventDefault() {},
+      stopPropagation() {}
+    });
+  }
+  const tabSyncEntry = [...activeTimers.entries()].find(([, v]) => v.ms === 40);
+  assert.ok(tabSyncEntry);
+  activeTimers.delete(tabSyncEntry[0]);
+  tabSyncEntry[1].fn();
+  assert.equal(officeSyncCalls, 3);
+  const pendingFollowup = [...activeTimers.entries()].find(([, v]) => v.ms === 200);
+  assert.ok(pendingFollowup);
+  p.context.__agyPowertools.dispose();
+  assert.ok(clearedTimerIds.includes(pendingFollowup[0]));
+});

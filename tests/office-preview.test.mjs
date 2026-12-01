@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -419,7 +419,7 @@ test('Sidecar enforces auth, host roots and live settings on all routes', async 
     const list = await (await post('list', supplied)).json();
     assert.equal(list.hasWorkspace, true);
     assert.deepEqual(list.files.map(file => file.name).sort(), ['budget.xlsx', 'plan.docx']);
-    assert.ok(list.files.every(file => file.path.startsWith(workspace)));
+    assert.ok(list.files.every(file => file.path.startsWith(realpathSync(workspace))));
     for (const route of ['stat', 'excel', 'open', 'reveal']) {
       assert.equal((await post(route, { ...supplied, file: foreignDocx })).status, 403);
     }
@@ -433,7 +433,7 @@ test('Sidecar enforces auth, host roots and live settings on all routes', async 
     assert.equal(docxResponse.status, 200);
     assert.deepEqual(Buffer.from(await docxResponse.arrayBuffer()), readFileSync(docx));
     assert.equal((await post('open', { file: docx })).status, 200);
-    assert.deepEqual(opened, [{ uri: pathToFileURL(docx).href, action: 'open' }]);
+    assert.deepEqual(opened, [{ uri: pathToFileURL(realpathSync(docx)).href, action: 'open' }]);
 
     officeEnabled = false;
     for (const route of ['list', 'stat', 'excel', 'open', 'reveal']) {
@@ -953,6 +953,121 @@ test('native preview targets stable Tabs, pauses hidden watches, and cancels sta
   assert.equal(ctx.__agyLoadOfficeVendor, undefined);
 });
 
+test('native preview mounts fallback body without split container, rejects multi-split/subbar, and dispatches openNativeTabOrSync object payloads', () => {
+  const code = readFileSync('lib/native-office-preview.js', 'utf8');
+  const head = createMockElement('head');
+  const body = createMockElement('body');
+  const docRoot = createMockElement('html');
+  docRoot.appendChild(head);
+  docRoot.appendChild(body);
+
+  const rightPane = createMockElement('div', { className: 'relative flex-1 flex min-w-0 h-full' });
+  const tabBar = createMockElement('div', { className: 'border-b flex' });
+  let existingClicks = 0;
+  const tabDocx = createMockElement('button', {
+    className: 'bg-secondary',
+    attrs: { 'data-tab-id': 'file__/Users/test/Desktop/报告.docx', title: '报告.docx' }
+  });
+  tabDocx.click = () => { existingClicks++; };
+  tabBar.appendChild(tabDocx);
+
+  const subbar = createMockElement('div', { className: 'group/file-row px-2' });
+  const fallbackBody = createMockElement('div');
+  rightPane.appendChild(tabBar);
+  rightPane.appendChild(subbar);
+  rightPane.appendChild(fallbackBody);
+  body.appendChild(rightPane);
+
+  const ctx = vm.createContext({
+    __agyLoadOfficeVendor: () => ({}),
+    React: {
+      createElement: (type, props, ...children) => ({ type, props, children }),
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: () => {},
+      useRef: init => ({ current: init })
+    },
+    ReactDOM: {
+      createRoot: container => ({
+        render(view) { container._view = view; },
+        unmount() {}
+      })
+    },
+    document: {
+      head,
+      body,
+      documentElement: docRoot,
+      getElementById: id => docRoot.querySelectorAll('style,div').find(n => n.id === id) || null,
+      createElement: tag => createMockElement(tag),
+      querySelector: sel => docRoot.querySelector(sel),
+      querySelectorAll: sel => docRoot.querySelectorAll(sel),
+      addEventListener() {}
+    },
+    location: { search: '' },
+    history: { pushState() {}, replaceState() {} },
+    getComputedStyle: () => ({ position: 'static' }),
+    AbortController,
+    atob,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    addEventListener() {}
+  });
+  ctx.globalThis = ctx;
+
+  vm.runInContext(code, ctx);
+  const api = ctx.__agyOfficePreview;
+  const { findEditorBodyCell } = api._internals;
+
+  // 1. 非文本兜底页面（无 container-type: size 容器）应回退挂载到 body 自身
+  assert.equal(findEditorBodyCell(rightPane), fallbackBody);
+  assert.equal(api.sync({ options: { enabled: true, officePreview: true }, text: zh => zh }), true);
+  assert.ok(fallbackBody.children.some(c => c.dataset?.agyPowertoolsRoot === 'office-preview-host'));
+
+  // 2. 存在多个 container-type: size 容器时严格返回 null
+  const splitA = createMockElement('div', { style: { cssText: 'container-type: size' } });
+  const splitB = createMockElement('div', { style: { cssText: 'container-type: size' } });
+  splitA.appendChild(createMockElement('div'));
+  splitB.appendChild(createMockElement('div'));
+  fallbackBody.appendChild(splitA);
+  fallbackBody.appendChild(splitB);
+  assert.equal(findEditorBodyCell(rightPane), null);
+  assert.equal(api.sync(), false);
+
+  // 3. 存在多个 group/file-row 时严格返回 null
+  splitB.remove();
+  assert.equal(findEditorBodyCell(rightPane), splitA.firstElementChild);
+  const extraSubbar = createMockElement('div', { className: 'group/file-row px-2' });
+  rightPane.appendChild(extraSubbar);
+  assert.equal(findEditorBodyCell(rightPane), null);
+  extraSubbar.remove();
+
+  // 4. openNativeTabOrSync 对象传参命中已有 tab 并跳过无 .click() 的 SVG 子节点回退到可点击祖先
+  assert.equal(api.openNativeTabOrSync({ uri: 'file:///Users/test/Desktop/报告.docx' }), true);
+  assert.equal(existingClicks, 1);
+
+  let rowClicks = 0;
+  const treeItem = {
+    click() { rowClicks++; },
+    closest: () => null
+  };
+  const svgIconChild = {
+    closest: sel => String(sel).includes('[role="treeitem"]') ? treeItem : null
+  };
+  assert.equal(api.openNativeTabOrSync({
+    uri: 'file:///Users/test/Desktop/fresh.xlsx',
+    source: svgIconChild
+  }), true);
+  assert.equal(rowClicks, 1);
+
+  api.dispose();
+});
+
 test('parseXlsxBuffer handles self-closing empty cells/rows/t tags, escaped currency, and locale currency brackets', () => {
   const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -1055,6 +1170,7 @@ test('startNativeIntegration gates office.ensureLoaded & OFFICE_PREVIEW_RPC_METH
   writeFileSync(portFile, '19222\n/devtools/browser\n', 'utf8');
   const settings = createSettingsStore(dataDir);
   const origin = 'https://127.0.0.1:41999';
+  let currentTargetId = 'win-1';
   let currentTitle = 'Project - Antigravity';
   let currentSshKind = '';
   let currentSshHost = '';
@@ -1065,11 +1181,11 @@ test('startNativeIntegration gates office.ensureLoaded & OFFICE_PREVIEW_RPC_METH
   globalThis.fetch = async url => {
     if (String(url) === 'http://127.0.0.1:19222/json/list') {
       return Response.json([{
-        id: 'win-1',
+        id: currentTargetId,
         type: 'page',
         title: currentTitle,
         url: `${origin}/c/conv-office-1`,
-        webSocketDebuggerUrl: 'ws://127.0.0.1:19222/devtools/page/win-1'
+        webSocketDebuggerUrl: `ws://127.0.0.1:19222/devtools/page/${currentTargetId}`
       }]);
     }
     return new Response('', { status: 404 });
@@ -1179,6 +1295,51 @@ test('startNativeIntegration gates office.ensureLoaded & OFFICE_PREVIEW_RPC_METH
 
     const sshParse = await callRpc(8, 'office.parseExcel', { uri: pathToFileURL(insideCsv).href });
     assert.match(String(sshParse?.error || ''), /SSH/);
+    assert.deepEqual(await stopHost.getAllowedWorkspaceRoots(), []);
+
+    // 4. Real local desktop window reports sshRemote.kind='local' with empty sshHost and must NOT be treated as remote SSH
+    currentTargetId = 'win-local';
+    currentTitle = 'Project - Antigravity';
+    currentSshKind = 'local';
+    currentSshHost = '';
+    await stopHost.check();
+    await receiveEvent({
+      method: 'Runtime.executionContextCreated',
+      params: { context: { id: 2, origin, auxData: { isDefault: true, frameId: 'main-frame' } } }
+    });
+    const callRpcOn = async (contextId, id, method, extra = {}) => {
+      lastReply = undefined;
+      await receiveEvent({
+        method: 'Runtime.bindingCalled',
+        params: {
+          name: '__agyPowertoolsHost',
+          executionContextId: contextId,
+          payload: JSON.stringify({ id, method, ...extra })
+        }
+      });
+      return lastReply;
+    };
+    const localEnsure = await callRpcOn(2, 9, 'office.ensureLoaded');
+    assert.deepEqual(localEnsure, { ok: true });
+    const localParse = await callRpcOn(2, 10, 'office.parseExcel', { uri: pathToFileURL(insideCsv).href });
+    assert.equal(localParse.error, undefined);
+    assert.equal(localParse.rows[1].cells[0].v, 'Book');
+    assert.ok((await stopHost.getAllowedWorkspaceRoots()).length >= 1);
+
+    // 5. Unresolved SSH window (sshKind='ssh' without host) must remain fail-closed
+    currentTargetId = 'win-ssh-unresolved';
+    currentSshKind = 'ssh';
+    currentSshHost = '';
+    await stopHost.check();
+    await receiveEvent({
+      method: 'Runtime.executionContextCreated',
+      params: { context: { id: 3, origin, auxData: { isDefault: true, frameId: 'main-frame' } } }
+    });
+    const unresolvedSshEnsure = await callRpcOn(3, 11, 'office.ensureLoaded');
+    assert.equal(unresolvedSshEnsure.ok, false);
+    assert.match(unresolvedSshEnsure.error, /SSH/i);
+    const unresolvedSshParse = await callRpcOn(3, 12, 'office.parseExcel', { uri: pathToFileURL(insideCsv).href });
+    assert.match(String(unresolvedSshParse?.error || ''), /SSH/);
     assert.deepEqual(await stopHost.getAllowedWorkspaceRoots(), []);
   } finally {
     await stopHost?.();
