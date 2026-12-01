@@ -316,6 +316,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
   const panels = context.__agyPanels({
     version: '2.15.0',
     platform: hooks.platform || '',
+    motion: hooks.motion,
     bindings: hooks.bindings || undefined,
     t: v => v,
     defaults: currentOpts,
@@ -5842,4 +5843,34 @@ test('GPT P1.2: scoped per-conversation view strictly excludes legacy unscoped r
   ui.find(allSide, 'agy-subws-clear').props.onClick();
   await new Promise(r => setImmediate(r));
   assert.deepEqual(clearCalls.at(-1), {}, 'Clearing in All conversations scope sends unscoped clear request');
+});
+
+
+test('macOS animation FPS is selectable from Motion & sidebar', () => {
+  const changes = [];
+  const ui = createPanelHarness(null, { animationFps: 30 }, {
+    platform: 'darwin',
+    motion: { fpsOptions: [15, 24, 30, 45, 60, 0] },
+    onChange: patch => changes.push(patch),
+  });
+  let tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-setting-row-animationFps'), null);
+  ui.find(tree, 'agy-settings-cat-beams').props.onClick();
+  tree = ui.renderSettings();
+  const row = ui.find(tree, 'agy-setting-row-animationFps');
+  assert.equal(row.props.label, '动画帧率');
+  assert.equal(row.props.description, '状态动画和 3D 小球');
+  assert.equal(row.props.rightElement.props.testId, 'agy-setting-animationFps');
+  assert.equal(ui.collectText(ui.find(tree, 'agy-setting-animationFps')).trim(), '30 FPS');
+  assert.ok(ui.find(tree, 'agy-setting-animationFps-30').props.selected);
+  ui.find(tree, 'agy-setting-animationFps-45').props.onClick();
+  tree = ui.renderSettings();
+  assert.equal(ui.collectText(ui.find(tree, 'agy-setting-animationFps')).trim(), '45 FPS');
+  assert.equal(ui.collectText(ui.find(tree, 'agy-setting-animationFps-0')).trim(), '跟随屏幕');
+  ui.find(tree, 'agy-setting-animationFps-0').props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(changes)), [{ animationFps: 45 }, { animationFps: 0 }]);
+
+  const other = createPanelHarness(null, { animationFps: 30 }, { platform: 'win32' });
+  other.find(other.renderSettings(), 'agy-settings-cat-beams').props.onClick();
+  assert.equal(other.find(other.renderSettings(), 'agy-setting-row-animationFps'), null);
 });

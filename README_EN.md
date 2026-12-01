@@ -199,6 +199,7 @@ Every option applies live across the 6 categorized tabs in **Powertools -> Setti
 
 | Setting | Default | Description |
 | --- | --- | --- |
+| Animation frame rate | Match display | Optionally cap status indicators, the 3D orb, and task trail pulses at 15, 24, 30, 45, or 60 FPS in both local and SSH windows on macOS |
 | Working composer border beam | Off | WebGL border beam while working with 6 palettes, `0.25x - 2.0x` speed slider, and live preview |
 | Composer quota halo | Off | Draws remaining quota around the composer card (selectable window and semantic/monochrome tone) |
 | Sidebar running border beam | Off | Bottom sweep, Inner pulse, or Outer pulse on active sidebar chats (amber on approval wait) |

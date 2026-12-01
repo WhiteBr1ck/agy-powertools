@@ -826,3 +826,40 @@ test('nativeSource and startNativeIntegration fingerprint bundles with bundleHas
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('animation frame rate changes propagate between local and SSH windows', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-motion-windows-'));
+  const portFile = join(dir, 'port');
+  writeFileSync(portFile, '12349\n');
+  const originalFetch = globalThis.fetch;
+  const localOrigin = 'https://127.0.0.1:5021';
+  const sshOrigin = 'https://127.0.0.1:5022';
+  const local = createMockCdpClient({ origin: localOrigin });
+  const ssh = createMockCdpClient({ origin: sshOrigin, sshKind: 'ssh', sshHost: 'myserver' });
+  globalThis.fetch = async () => ({ json: async () => [
+    { id: 'local', type: 'page', title: 'Local - Antigravity', url: localOrigin + '/c/local', webSocketDebuggerUrl: 'ws://127.0.0.1:12349/devtools/page/local' },
+    { id: 'ssh', type: 'page', title: 'Remote - Antigravity (SSH: myserver)', url: sshOrigin + '/c/remote', webSocketDebuggerUrl: 'ws://127.0.0.1:12349/devtools/page/ssh' }
+  ] });
+
+  let stop;
+  try {
+    stop = startNativeIntegration({
+      portFile, dataDir: dir, onStatus() {},
+      parseSessionData: () => ({}),
+      discover: async () => ['sampleNativeName'],
+      connect: async endpoint => (endpoint.endsWith('/ssh') ? ssh : local).client
+    });
+    await stop.ready;
+    await Promise.all([local.attachContext(), ssh.attachContext()]);
+    assert.equal((await local.rpc(1, { method: 'settings.set', settings: { animationFps: 45 } })).animationFps, 45);
+    assert.equal((await ssh.rpc(2, { method: 'settings.set', settings: { animationFps: 15 } })).animationFps, 15);
+    for (const window of [local, ssh]) {
+      assert.ok(window.client.evals.includes('globalThis.__agyPowertools?.setAnimationFps?.(45)'));
+      assert.ok(window.client.evals.includes('globalThis.__agyPowertools?.setAnimationFps?.(15)'));
+    }
+  } finally {
+    await stop?.();
+    globalThis.fetch = originalFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

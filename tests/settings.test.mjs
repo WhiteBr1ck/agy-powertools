@@ -1358,3 +1358,33 @@ test('updateChannel defaults to stable, validates stable|beta, and round-trips a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('Animation frame rate persists and rejects values outside the menu', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-motion-fps-'));
+  try {
+    const store = createSettingsStore(dir);
+    assert.equal(store.get().animationFps, 0);
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ sshMotionFps: 24 }));
+    assert.equal(store.get().animationFps, 24);
+    const legacyImport = sanitizeImportedSettings({
+      format: SETTINGS_EXPORT_FORMAT,
+      schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+      settings: { sshMotionFps: 0 }
+    });
+    assert.deepEqual(legacyImport.patch, { animationFps: 0 });
+    assert.deepEqual(legacyImport.skippedKeys, []);
+    store.set({ animationFps: 45 });
+    assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')), 'sshMotionFps'), false);
+    assert.equal(createSettingsStore(dir).get().animationFps, 45);
+    for (const invalid of [-1, 100, '45', null]) {
+      assert.throws(() => store.set({ animationFps: invalid }), /设置/);
+    }
+    assert.equal(store.get().animationFps, 45);
+    store.set({ animationFps: 0 });
+    assert.equal(exportSettingsPayload(store.get()).settings.animationFps, 0);
+    assert.equal(store.reset().animationFps, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
