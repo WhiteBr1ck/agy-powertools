@@ -8609,13 +8609,16 @@ test('PR #149 cherry-picks: ContextDetails hover-linked segments + 2-color step 
 });
 
 test('Issue #135 long paste auto-attaches unique .txt files with strict safety guards and rejection recovery, and env exposes detectProxies', async () => {
-  const setup = (initialSettings = {}, { attachImpl, existingAttachments = () => [], supportedMimeTypes, sshRemote = null, execCommandImpl } = {}) => {
+  const setup = (initialSettings = {}, { attachImpl, existingAttachments = () => [], supportedMimeTypes, sshRemote = null, execCommandImpl, pasteError } = {}) => {
     const p = page(true);
     let env = null;
     const hostCalls = [];
     const attachedBatches = [];
     const dispatchedEvents = [];
     const execCalls = [];
+    const pasteCalls = [];
+    const fileReferences = [];
+    let pasteRead;
     p.document.execCommand = (cmd, ui, val) => {
       execCalls.push({ cmd, ui, val });
       return typeof execCommandImpl === 'function' ? execCommandImpl(cmd, ui, val) : true;
@@ -8623,9 +8626,19 @@ test('Issue #135 long paste auto-attaches unique .txt files with strict safety g
     p.context.File = File;
     p.context.Blob = Blob;
     p.context.TextEncoder = TextEncoder;
+    p.context.__agyPasteFileMaxBytes = 32 * 1024 * 1024;
+    p.context.FileReader = class {
+      readAsDataURL(blob) {
+        pasteRead = blob.arrayBuffer().then(bytes => {
+          this.result = `data:application/octet-stream;base64,${Buffer.from(bytes).toString('base64')}`;
+          this.onload();
+        });
+      }
+    };
     if (sshRemote) p.context.sshRemote = sshRemote;
     const composerEditable = {
       nodeType: 1,
+      isConnected: true,
       focused: false,
       focus() { this.focused = true; },
       dispatchEvent(evt) { dispatchedEvents.push(evt); return true; },
@@ -8646,6 +8659,11 @@ test('Issue #135 long paste auto-attaches unique .txt files with strict safety g
     };
     const lexicalEditor = { focused: false, focus() { this.focused = true; } };
     p.context.__agyNativeAdapter.findComposer = el => (el === composerEditable ? { box, editor: lexicalEditor } : null);
+    p.context.__agyNativeAdapter.canAttachMention = el => el === composerEditable;
+    p.context.__agyNativeAdapter.attachFileToComposer = async (file, el) => {
+      assert.equal(el, composerEditable);
+      fileReferences.push(file);
+    };
     p.context.__agyPanels = value => { env = value; return { dispose() {} }; };
     p.context.__agyNativeAdapter.installPage = () => true;
     p.context.__agyInitialSettings = { enabled: true, pasteCollapse: true, pasteCollapseThreshold: 2000, ...initialSettings };
@@ -8661,6 +8679,13 @@ test('Issue #135 long paste auto-attaches unique .txt files with strict safety g
           p.context.__agyPowertoolsReceive?.(req.id, { ok: true });
         }
       });
+    };
+    p.context.__agyPowertoolsPasteHost = raw => {
+      const req = JSON.parse(raw);
+      pasteCalls.push(req);
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, pasteError
+        ? { error: pasteError }
+        : { mode: 'mention', kind: 'file', uri: 'file:///test/pasted.txt', path: '/test/pasted.txt', name: 'pasted.txt' }));
     };
     vm.runInContext(source, p.context);
     const firePaste = ({ target = composerEditable, text = '', files = [], items = [], defaultPrevented = false } = {}) => {
@@ -8680,7 +8705,11 @@ test('Issue #135 long paste auto-attaches unique .txt files with strict safety g
       for (const cb of p.callbacks.get('paste') || []) cb(evt);
       return evt;
     };
-    return { p, env, hostCalls, attachedBatches, dispatchedEvents, execCalls, composerEditable, lexicalEditor, firePaste };
+    const settlePaste = async () => {
+      await pasteRead;
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    return { p, env, hostCalls, attachedBatches, dispatchedEvents, execCalls, pasteCalls, fileReferences, composerEditable, lexicalEditor, firePaste, settlePaste };
   };
 
   // 1. env.detectProxies calls proxy.detect RPC
@@ -8734,14 +8763,43 @@ test('Issue #135 long paste auto-attaches unique .txt files with strict safety g
     s.p.context.__agyPowertools.dispose();
   }
 
-  // 5. > 1MB UTF-8 byte cap (e.g. 400k CJK chars = 1.2MB) falls back to native paste
+  // 5. Oversized UTF-8 text becomes a file reference without entering the editor.
   {
     const s = setup({ pasteCollapse: true, pasteCollapseThreshold: 2000 });
-    const hugeUtf8 = '汉'.repeat(400_000);
-    assert.ok(new Blob([hugeUtf8]).size > 1048576);
+    const hugeUtf8 = '0123456789abcdef\r\n'.repeat(200_000) + '日志'.repeat(546_667) + 'end';
+    assert.equal(Buffer.byteLength(hugeUtf8), 6_880_005);
     const evt = s.firePaste({ text: hugeUtf8 });
-    assert.equal(evt.prevented, false);
+    assert.equal(evt.prevented, true);
+    assert.equal(evt.stopped, true);
+    await s.settlePaste();
+    assert.equal(s.pasteCalls.length, 1);
+    assert.equal(s.pasteCalls[0].method, 'file.savePastedText');
+    assert.equal(Buffer.from(s.pasteCalls[0].base64, 'base64').toString('utf8'), hugeUtf8);
+    assert.equal(s.fileReferences.length, 1);
+    assert.equal(s.fileReferences[0].uri, 'file:///test/pasted.txt');
     assert.equal(s.attachedBatches.length, 0);
+    assert.equal(s.execCalls.length, 0);
+    assert.equal(s.dispatchedEvents.length, 0);
+    s.p.context.__agyPowertools.dispose();
+  }
+
+  for (const { text, sshRemote, pasteError, detached, expectedCalls } of [
+    { text: 'x'.repeat(32 * 1024 * 1024 + 1), expectedCalls: 0 },
+    { text: '日志'.repeat(180_000), sshRemote: { kind: 'ssh' }, expectedCalls: 0 },
+    { text: '日志'.repeat(180_000), pasteError: 'disk full', expectedCalls: 1 },
+    { text: '日志'.repeat(180_000), detached: true, expectedCalls: 1 }
+  ]) {
+    const s = setup({}, { pasteError, sshRemote });
+    const evt = s.firePaste({ text });
+    if (detached) s.composerEditable.isConnected = false;
+    assert.equal(evt.prevented, true);
+    assert.equal(evt.stopped, true);
+    await s.settlePaste();
+    assert.equal(s.pasteCalls.length, expectedCalls);
+    assert.equal(s.fileReferences.length, 0);
+    assert.equal(s.attachedBatches.length, 0);
+    assert.equal(s.execCalls.length, 0);
+    assert.equal(s.dispatchedEvents.length, 0);
     s.p.context.__agyPowertools.dispose();
   }
 

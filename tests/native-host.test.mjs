@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,7 +10,7 @@ import { startNativeIntegration } from '../lib/native-host.mjs';
 const origin = 'https://127.0.0.1:54999';
 const fileMethods = ['open', 'openWithList', 'openWith', 'reveal', 'copy', 'path', 'attach'];
 
-async function startHost(t, { evaluateProbe, platform = process.platform, env = {} }) {
+async function startHost(t, { evaluateProbe, platform = process.platform, env = {}, settings = {} }) {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-security-'));
   const portFile = join(dataDir, 'DevToolsActivePort');
   const localFile = join(dataDir, 'Downloads sample.png');
@@ -27,16 +27,17 @@ async function startHost(t, { evaluateProbe, platform = process.platform, env = 
   const createContext = () => receive({ method: 'Runtime.executionContextCreated', params: { context: {
     id: contextId, origin, auxData: { isDefault: true, frameId: 'frame' }
   } } });
-  const rpc = async (method, uri = pathToFileURL(localFile).href) => {
+  const sendBinding = async (name, method, payload) => {
     const id = ++requestId;
     await receive({ method: 'Runtime.bindingCalled', params: {
-      name: '__agyPowertoolsHost', executionContextId: contextId, payload: JSON.stringify({ id, method, uri })
+      name, executionContextId: contextId, payload: JSON.stringify({ ...payload, id, method })
     } });
     return replies.get(id);
   };
+  const rpc = (method, uri = pathToFileURL(localFile).href) => sendBinding('__agyPowertoolsHost', method, { uri });
   const host = startNativeIntegration({
     dataDir, portFile, platform, env, wsl: false,
-    settings: { get: () => ({ enabled: true, fileContextMenu: true }) },
+    settings: { get: () => ({ enabled: true, fileContextMenu: true, ...settings }) },
     parseSessionData: () => ({}),
     onStatus() {},
     discover: async () => [],
@@ -66,7 +67,7 @@ async function startHost(t, { evaluateProbe, platform = process.platform, env = 
   });
   await host.ready;
   return {
-    host, calls, localFile, rpc, isClosed: () => closed,
+    host, calls, dataDir, localFile, rpc, sendBinding, isClosed: () => closed,
     async navigate() {
       await receive({ method: 'Runtime.executionContextsCleared' });
       contextId += 1;
@@ -138,9 +139,10 @@ test('CDP closes rejected or unavailable hub probes without binding or injection
 test('SSH renderer or SSH host configuration blocks every local file RPC', async t => {
   for (const windowSsh of [true, false]) {
     await t.test(windowSsh ? 'renderer SSH' : 'host SSH', async sub => {
-      const { rpc } = await startHost(sub, {
+      const { rpc, sendBinding } = await startHost(sub, {
         platform: 'linux',
         env: windowSsh ? {} : { SSH_CONNECTION: '127.0.0.1 12345 127.0.0.1 22' },
+        settings: { pasteCollapse: true },
         evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: windowSsh ? 'ssh' : '' } } })
       });
       for (const method of ['open', 'openWith', 'reveal', 'copy']) {
@@ -152,6 +154,34 @@ test('SSH renderer or SSH host configuration blocks every local file RPC', async
       assert.equal(attachment.mode, 'mention');
       assert.equal(attachment.path, '/remote/sample.png');
       assert.equal(attachment.base64, undefined);
+      const save = await sendBinding('__agyPowertoolsPasteHost', 'file.savePastedText', { base64: 'dGVzdA==' });
+      assert.match(save.error, /SSH/);
     });
   }
+});
+
+test('The long-paste binding saves lossless files inside PowerTools data with the file menu disabled', async t => {
+  const settings = { fileContextMenu: false, pasteCollapse: true };
+  const { dataDir, localFile, sendBinding } = await startHost(t, {
+    settings,
+    evaluateProbe: () => ({ result: { value: { isHub: true } } })
+  });
+  const binding = '__agyPowertoolsPasteHost';
+  const method = 'file.savePastedText';
+  const bytes = Buffer.from('INFO 日志\r\n'.repeat(200_000));
+  const base64 = bytes.toString('base64');
+  assert.equal(await sendBinding('__agyPowertoolsHost', method, { base64: 'dGVzdA==' }), undefined);
+  assert.equal(await sendBinding(binding, 'file.path', { uri: pathToFileURL(localFile).href }), undefined);
+  assert.match((await sendBinding(binding, method, { base64: 'invalid!' })).error, /无效/);
+  const dir = join(dataDir, 'pasted-text');
+  const file = await sendBinding(binding, method, { base64, path: localFile });
+  assert.equal(file.path, join(dir, file.name));
+  assert.equal(file.uri, pathToFileURL(file.path).href);
+  assert.equal(file.mode, 'mention');
+  assert.deepEqual(readdirSync(dir), [file.name]);
+  assert.deepEqual(readFileSync(file.path), bytes);
+  assert.equal(readFileSync(localFile, 'utf8'), 'sample');
+
+  settings.pasteCollapse = false;
+  assert.match((await sendBinding(binding, method, { base64: 'dGVzdA==' })).error, /长文本粘贴已关闭/);
 });
