@@ -11271,3 +11271,167 @@ test('same-version bundleHash mismatch disposes and re-initializes native-ui and
   assert.equal(p.context.__agyPowertools, undefined);
   assert.equal(adapterB.active, false);
 });
+
+test('Linux viewport guard clamps overflowing X11 bounds and Base UI viewport metrics while leaving non-Linux untouched', () => {
+  const createViewportPage = (platform, initialMetrics) => {
+    const p = page(true);
+    const attrs = new Map();
+    const styles = new Map();
+    const winListeners = new Map();
+    const state = { ...initialMetrics };
+
+    p.document.documentElement = {
+      toggleAttribute(name, force) {
+        const next = force === undefined ? !attrs.has(name) : Boolean(force);
+        if (next) attrs.set(name, ''); else attrs.delete(name);
+      },
+      setAttribute(name, val = '') { attrs.set(name, String(val)); },
+      removeAttribute(name) { attrs.delete(name); },
+      hasAttribute(name) { return attrs.has(name); },
+      style: {
+        setProperty: (k, v) => styles.set(k, String(v)),
+        removeProperty: k => styles.delete(k),
+        getPropertyValue: k => styles.get(k) || ''
+      }
+    };
+    p.document.body = {
+      ...p.node(),
+      append(child) { child.isConnected = true; }
+    };
+
+    p.context.__agyPlatform = platform;
+    p.context.__vpState = state;
+    p.context.__winListeners = winListeners;
+
+    vm.runInContext(`
+      globalThis.window = globalThis;
+      globalThis.Element = class Element {};
+      globalThis.VisualViewport = class VisualViewport {
+        get scale() { return globalThis.__vpState.scale || 1; }
+      };
+      globalThis.visualViewport = new VisualViewport();
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true, enumerable: true,
+        get() { return globalThis.__vpState.innerW; }
+      });
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true, enumerable: true,
+        get() { return globalThis.__vpState.innerH; }
+      });
+      Object.defineProperty(window, 'outerWidth', {
+        configurable: true, enumerable: true,
+        get() { return globalThis.__vpState.outerW; }
+      });
+      Object.defineProperty(window, 'outerHeight', {
+        configurable: true, enumerable: true,
+        get() { return globalThis.__vpState.outerH; }
+      });
+      Object.defineProperty(Element.prototype, 'clientWidth', {
+        configurable: true, enumerable: true,
+        get() { return this.__rawW ?? globalThis.__vpState.innerW; }
+      });
+      Object.defineProperty(Element.prototype, 'clientHeight', {
+        configurable: true, enumerable: true,
+        get() { return this.__rawH ?? globalThis.__vpState.innerH; }
+      });
+      Object.defineProperty(VisualViewport.prototype, 'width', {
+        configurable: true, enumerable: true,
+        get() { return globalThis.__vpState.innerW / (this.scale || 1); }
+      });
+      Object.defineProperty(VisualViewport.prototype, 'height', {
+        configurable: true, enumerable: true,
+        get() { return globalThis.__vpState.innerH / (this.scale || 1); }
+      });
+      window.addEventListener = (type, fn) => {
+        if (!globalThis.__winListeners.has(type)) globalThis.__winListeners.set(type, new Set());
+        globalThis.__winListeners.get(type).add(fn);
+      };
+      window.removeEventListener = (type, fn) => {
+        globalThis.__winListeners.get(type)?.delete(fn);
+      };
+    `, p.context);
+
+    Object.setPrototypeOf(p.document.documentElement, p.context.Element.prototype);
+    Object.setPrototypeOf(p.document.body, p.context.Element.prototype);
+    const otherEl = Object.create(p.context.Element.prototype);
+    otherEl.__rawW = 320;
+    otherEl.__rawH = 240;
+
+    return { p, attrs, styles, state, winListeners, otherEl };
+  };
+
+  // 1. Linux overflowing Electron window (1902x1210 inner vs 1870x1168 outer)
+  const linux = createViewportPage('linux', { innerW: 1902, innerH: 1210, outerW: 1870, outerH: 1168, scale: 1 });
+  linux.p.context.__agyBundleHash = 'linuxvphash11111';
+  vm.runInContext(source, linux.p.context);
+
+  assert.equal(linux.attrs.has('data-agy-linux-viewport'), true);
+  assert.equal(linux.styles.get('--agy-viewport-width'), '1870px');
+  assert.equal(linux.styles.get('--agy-viewport-height'), '1168px');
+  assert.equal(linux.styles.get('--agy-viewport-excess-w'), '32px');
+  assert.equal(linux.styles.get('--agy-viewport-excess-h'), '42px');
+
+  assert.equal(linux.p.context.innerWidth, 1870);
+  assert.equal(linux.p.context.innerHeight, 1168);
+  assert.equal(linux.p.document.documentElement.clientWidth, 1870);
+  assert.equal(linux.p.document.documentElement.clientHeight, 1168);
+  assert.equal(linux.p.document.body.clientWidth, 1870);
+  assert.equal(linux.p.document.body.clientHeight, 1168);
+  assert.equal(linux.p.context.visualViewport.width, 1870);
+  assert.equal(linux.p.context.visualViewport.height, 1168);
+  linux.state.scale = 2;
+  assert.equal(linux.p.context.visualViewport.width, 1870 / 2);
+  assert.equal(linux.p.context.visualViewport.height, 1168 / 2);
+  linux.state.scale = 1;
+  assert.equal(linux.otherEl.clientWidth, 320);
+  assert.equal(linux.otherEl.clientHeight, 240);
+
+  const densityStyle = linux.p.nodes.find(n => typeof n.textContent === 'string' && n.textContent.includes('data-agy-linux-viewport'));
+  assert.ok(densityStyle, 'Injected style must contain Linux viewport clamp rules');
+  assert.ok(densityStyle.textContent.includes('#root > :first-child'));
+  assert.ok(densityStyle.textContent.includes('.toast-viewport'));
+  assert.ok(densityStyle.textContent.includes('[data-agy-ov-floating]'));
+  assert.ok(densityStyle.textContent.includes('.pt-tip-pop'));
+
+  // Re-injection with new bundleHash must preserve genuine native getters without double-wrapping
+  linux.p.context.__agyBundleHash = 'linuxvphash22222';
+  vm.runInContext(source, linux.p.context);
+  assert.equal(linux.p.context.innerHeight, 1168);
+
+  // Resizing back to matching bounds disables clamp and removes CSS markers
+  linux.state.innerW = 1870;
+  linux.state.innerH = 1168;
+  for (const fn of linux.winListeners.get('resize') || []) fn();
+  assert.equal(linux.attrs.has('data-agy-linux-viewport'), false);
+  assert.equal(linux.styles.size, 0);
+  assert.equal(linux.p.context.innerHeight, 1168);
+
+  // Re-trigger overflow and verify dispose() restores original getters and clears markers
+  linux.state.innerW = 1902;
+  linux.state.innerH = 1210;
+  for (const fn of linux.winListeners.get('resize') || []) fn();
+  assert.equal(linux.attrs.has('data-agy-linux-viewport'), true);
+  assert.equal(linux.p.context.innerHeight, 1168);
+
+  linux.p.context.__agyPowertools.dispose();
+  assert.equal(linux.p.context.__agyLinuxViewportState, undefined);
+  assert.equal(linux.attrs.has('data-agy-linux-viewport'), false);
+  assert.equal(linux.styles.size, 0);
+  assert.equal(linux.p.context.innerWidth, 1902);
+  assert.equal(linux.p.context.innerHeight, 1210);
+  assert.equal(linux.p.document.documentElement.clientHeight, 1210);
+  assert.equal(linux.p.context.visualViewport.height, 1210);
+
+  // 2. Windows / macOS remain completely untouched even if inner > outer (e.g. zoom-out)
+  for (const plat of ['win32', 'darwin']) {
+    const nonLinux = createViewportPage(plat, { innerW: 1600, innerH: 1000, outerW: 1400, outerH: 900, scale: 1 });
+    vm.runInContext(source, nonLinux.p.context);
+    assert.equal(nonLinux.attrs.has('data-agy-linux-viewport'), false);
+    assert.equal(nonLinux.styles.size, 0);
+    assert.equal(nonLinux.p.context.innerWidth, 1600);
+    assert.equal(nonLinux.p.context.innerHeight, 1000);
+    assert.equal(nonLinux.p.document.documentElement.clientHeight, 1000);
+    assert.equal(nonLinux.p.context.visualViewport.height, 1000);
+    nonLinux.p.context.__agyPowertools.dispose();
+  }
+});
