@@ -11271,3 +11271,35 @@ test('same-version bundleHash mismatch disposes and re-initializes native-ui and
   assert.equal(p.context.__agyPowertools, undefined);
   assert.equal(adapterB.active, false);
 });
+
+test('MutationObserver ignores terminal/editor/code surfaces and defers mount while document is hidden', () => {
+  const p = page(true);
+  let observerCb = null;
+  p.context.MutationObserver = class {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+    disconnect() {}
+  };
+  const timers = [];
+  p.context.setTimeout = (fn, delay) => { const entry = { fn, delay, cleared: false }; timers.push(entry); return entry; };
+  p.context.clearTimeout = entry => { if (entry) entry.cleared = true; };
+  p.context.__agyInitialSettings = { enabled: true };
+  p.document.visibilityState = 'visible';
+  vm.runInContext(source, p.context);
+
+  const timersAfterBoot = timers.length;
+  for (const token of ['.xterm', '[data-testid*="terminal"]', '.monaco-editor', 'pre', 'code', '[data-testid="worked-for-collapsible"]']) {
+    observerCb([{ target: { closest: sel => sel.includes(token) ? {} : null } }]);
+  }
+  assert.equal(timers.length, timersAfterBoot);
+
+  // Hidden documents defer scheduling until visibilitychange restores visibility
+  p.document.visibilityState = 'hidden';
+  observerCb([{ target: { closest: () => null } }]);
+  assert.equal(timers.length, timersAfterBoot);
+  p.document.visibilityState = 'visible';
+  for (const fn of p.callbacks.get('visibilitychange') || []) fn();
+  assert.ok(timers.length > timersAfterBoot);
+
+  p.context.__agyPowertools.dispose();
+});

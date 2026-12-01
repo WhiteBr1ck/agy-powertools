@@ -1763,3 +1763,67 @@ test('Update channel selector strings localize cleanly across all 12 languages w
     }
   }
 });
+
+test('localizer short-circuits English mutations, prunes excluded subtrees, and coalesces burst updates', () => {
+  let closestCalls = 0;
+  let observerCb = null;
+  const timers = [];
+  const makeText = text => ({
+    nodeType: 3,
+    nodeValue: text,
+    isConnected: true,
+    parentElement: { closest: () => { closestCalls++; return null; }, matches: () => false }
+  });
+  const excludedEl = {
+    nodeType: 1,
+    matches: sel => sel.includes('.xterm'),
+    closest: sel => sel.includes('.xterm') ? {} : null
+  };
+  let walkerFilterSeen = null;
+  const document = {
+    nodeType: 9,
+    createTreeWalker(_root, _what, filter) {
+      walkerFilterSeen = filter;
+      return { nextNode: () => null };
+    },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({
+    document,
+    NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+    __agyToZhTw: toZhTw,
+    __agyInitialSettings: { language: 'en' },
+    setTimeout: (fn, delay) => { const t = { fn, delay, cleared: false }; timers.push(t); return t; },
+    clearTimeout: t => { if (t) t.cleared = true; },
+    MutationObserver: class { constructor(cb) { observerCb = cb; } observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+
+  // 1. Subtree pruning filter rejects excluded containers (such as .xterm)
+  assert.equal(walkerFilterSeen.acceptNode(excludedEl), 2);
+  assert.equal(walkerFilterSeen.acceptNode({ nodeType: 1, matches: () => false }), 3);
+  assert.equal(walkerFilterSeen.acceptNode({ nodeType: 3 }), 1);
+
+  // 2. English mode with no tracked originals short-circuits observer with zero selector calls
+  closestCalls = 0;
+  observerCb([{ type: 'characterData', target: makeText('Background Tasks') }]);
+  assert.equal(closestCalls, 0);
+
+  // 3. Switching to zh-CN translates bursts via a single coalesced timer
+  context.__agyLocalization.apply('zh-CN', false);
+  const burstNodes = Array.from({ length: 20 }, () => makeText('Background Tasks'));
+  const timersBefore = timers.length;
+  observerCb(burstNodes.map(node => ({ type: 'characterData', target: node })));
+  assert.equal(timers.length, timersBefore + 1);
+  assert.equal(burstNodes[0].nodeValue, 'Background Tasks');
+  timers.at(-1).fn();
+  assert.ok(burstNodes.every(n => n.nodeValue === '后台任务'));
+
+  // 4. Already-translated nodes hit fast path with zero closest() calls
+  closestCalls = 0;
+  observerCb([{ type: 'characterData', target: burstNodes[0] }]);
+  if (timers.length > timersBefore + 1) timers.at(-1).fn();
+  assert.equal(closestCalls, 0);
+
+  context.__agyLocalization.dispose();
+});
