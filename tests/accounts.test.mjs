@@ -99,6 +99,12 @@ test('accountBucketStatus, countdowns, and selectAutoSwitchCandidate work accura
   assert.equal(selectAutoSwitchCandidate(candidates, 'active', 'gemini', now).id, 'expired-full');
 });
 
+test('auto-switch skips candidates missing quota for the exhausted model group', () => {
+  const groups = [{ displayName: 'Claude and GPT models', buckets: [{ window: '5h', remainingFraction: 1 }] }];
+  const other = { id: 'other', hasCredential: true, groups };
+  assert.equal(selectAutoSwitchCandidate([other], 'active', 'gemini'), null);
+});
+
 test('createAccountsStore strips legacy preview seeds, syncs real avatars/profiles, backs up credentials, switches, and enforces auto-switch guards', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-accounts-v2-'));
   let clock = 1_700_000_000_000;

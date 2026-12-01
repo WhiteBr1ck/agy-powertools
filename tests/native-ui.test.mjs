@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { quotaGroupMeta } from '../lib/account-helpers.mjs';
 import { getLocalePack } from '../lib/locales/index.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 
@@ -26,6 +27,7 @@ function page(ready = false) {
     querySelector() { return null; }
   };
   const context = vm.createContext({
+    __agyAccounts: { quotaGroupMeta },
     document, location: { pathname: '/' }, AbortController,
     React: { createElement() { return {}; } }, ReactDOM: { createRoot() { throw new Error('No DOM roots expected'); } }, HC() {},
     __agyNativeAdapter: { wrap() {} },
@@ -1002,7 +1004,7 @@ test('refreshAccount handles out-of-order concurrency, failure retry without 60s
   p.context.__agyPowertools.dispose();
 });
 
-async function quotaRefreshHarness(t, settings = {}) {
+async function quotaRefreshHarness(t, settings = {}, scenario = {}) {
   const p = page(true);
   p.context.location.pathname = '/c/conv-turn';
   const intervalCbs = [];
@@ -1015,9 +1017,11 @@ async function quotaRefreshHarness(t, settings = {}) {
   let manualSwitch = false;
   const quotaCalls = [];
   const accountCalls = [];
+  const candidateCalls = [];
   let fakeNow = 1_795_600_000_000;
   const options = { enabled: true, ...settings };
   const accounts = { activeId: 'acct-a', accounts: [{ id: 'acct-a', email: 'alice@example.com' }] };
+  if (scenario.groups) accounts.accounts.push({ id: 'acct-b' });
   p.context.Date = class extends Date {
     static now() { return fakeNow; }
   };
@@ -1028,11 +1032,11 @@ async function quotaRefreshHarness(t, settings = {}) {
   p.context.__agyNativeAdapter.installPage = () => true;
   p.context.__agyPanels = value => { env = value; return { Page: () => null, dispose() {} }; };
   p.context.__agyNativeAdapter.executionState = () => execState;
-  p.context.__agyNativeAdapter.capabilities = () => ({ email: 'alice@example.com', name: 'Alice' });
+  p.context.__agyNativeAdapter.capabilities = () => ({ email: 'alice@example.com', name: 'Alice', model: scenario.model });
   p.context.__agyNativeAdapter.service = () => ({
     retrieveUserQuotaSummary: opts => {
       quotaCalls.push({ ...opts });
-      return Promise.resolve({ response: { groups: [{ displayName: 'Gemini Models', buckets: [{ remainingFraction }] }] } });
+      return Promise.resolve({ response: { groups: scenario.groups || [{ displayName: 'Gemini Models', buckets: [{ remainingFraction }] }] } });
     }
   });
   p.context.__agyPowertoolsHost = raw => {
@@ -1042,6 +1046,10 @@ async function quotaRefreshHarness(t, settings = {}) {
       else if (req.method === 'settings.set') p.context.__agyPowertoolsReceive(req.id, Object.assign(options, req.settings));
       else if (req.method === 'state') p.context.__agyPowertoolsReceive(req.id, { conversationId: 'conv-turn', turns: [], requests: [] });
       else if (req.method === 'accounts.list' || req.method === 'accounts.refreshLocalQuotas') p.context.__agyPowertoolsReceive(req.id, { ...accounts, switchPending: pendingSwitch });
+      else if (req.method === 'accounts.autoSwitchCandidate') {
+        candidateCalls.push(req.depletedGroupKey);
+        p.context.__agyPowertoolsReceive(req.id, { candidates: [], cooldownRemainingMs: 0 });
+      }
       else if (req.method === 'accounts.syncActive') {
         accountCalls.push(req.snapshot);
         const manualSwitchConfirmed = pendingSwitch && manualSwitch;
@@ -1057,7 +1065,7 @@ async function quotaRefreshHarness(t, settings = {}) {
   const flush = () => new Promise(resolve => setImmediate(resolve));
   await flush();
   return {
-    env, quotaCalls, accountCalls, flush,
+    env, quotaCalls, accountCalls, candidateCalls, flush,
     advance: ms => { fakeNow += ms; },
     tick: async (ms = 0, running = execState.status === 2) => {
       fakeNow += ms;
@@ -1071,6 +1079,18 @@ async function quotaRefreshHarness(t, settings = {}) {
     startSwitch: async manual => { pendingSwitch = true; manualSwitch = manual; await env.loadAccounts(); }
   };
 }
+
+test('auto-switch follows the selected model across accounts with opposite exhausted groups', async t => {
+  const model = 'Orchestrator (Gemini 4 Neon High)';
+  const settings = { multiAccount: true, autoSwitchAccount: true };
+  const group = (displayName, remainingFraction) => ({ displayName, buckets: [{ remainingFraction }] });
+  for (const [gemini, thirdParty, expected] of [[0, 0.8, ['gemini']], [0.8, 0, []]]) {
+    const groups = [group('Claude and GPT models', thirdParty), group('Gemini Models', gemini)];
+    const quota = await quotaRefreshHarness(t, settings, { model, groups });
+    await quota.tick(15_000, false);
+    assert.deepEqual([...new Set(quota.candidateCalls)], expected);
+  }
+});
 
 test('periodic and turn-finish quota sync read the cache with a 15-second turn-finish gap', async t => {
   const quota = await quotaRefreshHarness(t, { composerQuota: true });
@@ -2080,6 +2100,7 @@ test('auto-switch waits for background running tabs and interactive banner suppo
     React: { createElement: () => null, Fragment: 'fragment', useSyncExternalStore: (_, g) => g() },
     ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
     HC: () => null,
+    __agyAccounts: { quotaGroupMeta },
     __agyInitialSettings: { enabled: true, multiAccount: true, autoSwitchAccount: true },
     __agyNativeAdapter: {
       wrap: el => el,
@@ -2229,6 +2250,7 @@ test('native-ui auto-switch resets switchingInProgress when relaunching is false
     ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
     HC: () => null,
     __agyPanels: env => { capturedEnv = env; return { dispose() {} }; },
+    __agyAccounts: { quotaGroupMeta },
     __agyInitialSettings: { enabled: true, multiAccount: true, autoSwitchAccount: true },
     __agyNativeAdapter: {
       wrap: el => el,
