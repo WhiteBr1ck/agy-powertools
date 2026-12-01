@@ -1024,10 +1024,14 @@ test('native preview mounts fallback body without split container, rejects multi
   const api = ctx.__agyOfficePreview;
   const { findEditorBodyCell } = api._internals;
 
-  // 1. 非文本兜底页面（无 container-type: size 容器）应回退挂载到 body 自身
+  // 1. 非文本兜底页面（无 container-type: size 容器）应回退挂载到 body 自身，且忽略已挂载宿主内部的 container-type: size
   assert.equal(findEditorBodyCell(rightPane), fallbackBody);
   assert.equal(api.sync({ options: { enabled: true, officePreview: true }, text: zh => zh }), true);
-  assert.ok(fallbackBody.children.some(c => c.dataset?.agyPowertoolsRoot === 'office-preview-host'));
+  const mountedHost = fallbackBody.children.find(c => c.dataset?.agyPowertoolsRoot === 'office-preview-host');
+  assert.ok(mountedHost);
+  mountedHost.appendChild(createMockElement('div', { style: { cssText: 'container-type: size' } }));
+  assert.equal(findEditorBodyCell(rightPane), fallbackBody);
+  assert.equal(api.sync(), true);
 
   // 2. 存在多个 container-type: size 容器时严格返回 null
   const splitA = createMockElement('div', { style: { cssText: 'container-type: size' } });
@@ -1064,6 +1068,13 @@ test('native preview mounts fallback body without split container, rejects multi
     source: svgIconChild
   }), true);
   assert.equal(rowClicks, 1);
+
+  let staleClicks = 0;
+  assert.equal(api.openNativeTabOrSync({
+    uri: 'file:///Users/test/Desktop/stale.xlsx',
+    source: { isConnected: false, click() { staleClicks++; }, closest: () => null }
+  }), false);
+  assert.equal(staleClicks, 0);
 
   api.dispose();
 });

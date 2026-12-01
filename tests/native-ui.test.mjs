@@ -11802,9 +11802,11 @@ test('PR #164 Office Preview beta regressions: data-tab-id lazy load, object ope
   const p = page(true);
   p.document.body.appendChild = child => p.document.body.append(child);
   let activeTabContainer = { getAttribute: name => name === 'data-active-tab-id' ? 'file__/ws/index.ts' : null };
+  let tabHostAttrNode = activeTabContainer;
   const docxTabButton = {
     className: '',
-    getAttribute: name => name === 'data-tab-id' ? 'file__/ws/report.docx' : null
+    getAttribute: name => name === 'data-tab-id' ? 'file__/ws/report.docx' : null,
+    closest: sel => String(sel) === '[data-active-tab-id]' ? tabHostAttrNode : null
   };
   p.document.querySelector = sel => {
     if (String(sel) === '[data-active-tab-id]') return activeTabContainer;
@@ -11881,8 +11883,9 @@ test('PR #164 Office Preview beta regressions: data-tab-id lazy load, object ope
   await new Promise(r => setImmediate(r));
   assert.equal(hostCalls.some(c => c.method === 'office.ensureLoaded'), false);
 
-  // 2. Activating button[data-tab-id] via bg-secondary (without [data-active-tab-id]) triggers ensureLoaded & sync
-  activeTabContainer = null;
+  // 2. Unrelated [data-active-tab-id="chat"] elsewhere on page must NOT block active bg-secondary button[data-tab-id]
+  activeTabContainer = { getAttribute: name => name === 'data-active-tab-id' ? 'chat' : null };
+  tabHostAttrNode = null;
   docxTabButton.className = 'bg-secondary';
   await env.change({ officePreview: true });
   await new Promise(r => setImmediate(r));
@@ -11919,13 +11922,22 @@ test('PR #164 Office Preview beta regressions: data-tab-id lazy load, object ope
   assert.equal(openCalls[0][0].source, sourceLink);
   assert.equal(typeof openCalls[0][0].request, 'function');
 
-  // 4. Clicking chat .xlsx link does NOT preventDefault/stopPropagation and schedules 60ms sync + 200ms followup
+  // 4. Clicks inside [data-agy-ext-root] are ignored; clicking chat .xlsx link does NOT preventDefault/stopPropagation and schedules 60ms sync + 200ms followup
   officeSyncCalls = 0;
   for (const [id, entry] of [...activeTimers.entries()]) {
     if (entry.ms === 40 || entry.ms === 60 || entry.ms === 200) activeTimers.delete(id);
   }
-  let intercepted = false;
   const xlsxLink = { getAttribute: attr => attr === 'href' ? 'file:///ws/sheet.xlsx' : null };
+  for (const handler of p.callbacks.get('click')) {
+    handler({
+      button: 0,
+      target: { closest: sel => String(sel).includes('[data-agy-ext-root]') ? {} : String(sel).includes('[data-testid="agent-response"]') ? xlsxLink : null },
+      preventDefault() {},
+      stopPropagation() {}
+    });
+  }
+  assert.equal([...activeTimers.values()].some(v => v.ms === 60), false);
+  let intercepted = false;
   for (const handler of p.callbacks.get('click')) {
     handler({
       button: 0,
