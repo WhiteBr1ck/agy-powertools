@@ -29,7 +29,8 @@ if (isDirectRun) {
   const paths = installationPaths();
   const settings = createSettingsStore(paths.data);
   const fxStore = createExchangeRateStore(paths.data, { home: paths.home, env: process.env });
-  if (settings.get().currency === 'CNY') void fxStore.refresh().catch(() => {});
+  const initCurrency = settings.get().currency;
+  if (initCurrency === 'CNY' || initCurrency === 'THB') void fxStore.refresh({ currency: initCurrency }).catch(() => {});
   const remoteSsh = isRemoteSshEnvironment();
   let missingPortPolls = 0, shortcutsHealed = false, everConnectedDebugPort = false;
   const relaunchCoordinator = createColdStartRelaunchCoordinator({
@@ -180,7 +181,7 @@ if (isDirectRun) {
       const next = settings.set(nextPatch);
       if (prev.betaThinkingTranslate && !next.betaThinkingTranslate) stop.purgeTranslateCache?.();
       stop.syncTitleRenamer?.();
-      if (next.currency === 'CNY') void fxStore.refresh().catch(() => {});
+      if (next.currency === 'CNY' || next.currency === 'THB') void fxStore.refresh({ currency: next.currency }).catch(() => {});
       return next;
     },
     onCheckUpdate: () => {

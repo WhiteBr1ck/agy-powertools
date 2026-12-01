@@ -192,7 +192,7 @@ test('settings persist, merge safely, and reject unknown options without changin
     store.set({ pricingMode: 'promo' }); assert.equal(store.get().pricingMode, 'promo');
     store.set({ pricingMode: 'standard' }); assert.equal(store.get().pricingMode, 'standard');
     assert.deepEqual([...TOKEN_UNITS], ['compact', 'zh']);
-    assert.deepEqual([...CURRENCIES], ['USD', 'CNY']);
+    assert.deepEqual([...CURRENCIES], ['USD', 'CNY', 'THB']);
     assert.equal(DEFAULT_SETTINGS.tokenUnit, 'compact');
     assert.equal(DEFAULT_SETTINGS.currency, 'USD');
     assert.equal(Object.hasOwn(DEFAULT_SETTINGS, 'cnyRate'), false);
@@ -241,7 +241,7 @@ test('all twelve locale tags and POSIX locale names persist across settings stor
   const dir = mkdtempSync(join(tmpdir(), 'agy-locales-'));
   try {
     const store = createSettingsStore(dir);
-    for (const [tag, language] of Object.entries({'zh-CN':'zh-CN','zh-TW':'zh-TW','en-GB':'en','fr-FR':'fr','ja-JP':'ja','ko-KR':'ko','de-DE':'de','es-ES':'es','ru-RU':'ru','vi-VN':'vi','pt-BR':'pt-BR','tr-TR':'tr'})) {
+    for (const [tag, language] of Object.entries({'zh-CN':'zh-CN','zh-TW':'zh-TW','en-GB':'en','fr-FR':'fr','ja-JP':'ja','ko-KR':'ko','de-DE':'de','es-ES':'es','ru-RU':'ru','vi-VN':'vi','pt-BR':'pt-BR','tr-TR':'tr','th-TH':'th'})) {
       assert.equal(detectSystemLanguage({locale:tag}), language);
       assert.equal(detectSystemLanguage({env:{LC_MESSAGES:tag.replace('-', '_')+'.UTF-8'}}), language);
       store.set({language});
@@ -252,6 +252,8 @@ test('all twelve locale tags and POSIX locale names persist across settings stor
     assert.equal(detectSystemLanguage({env:{LANG:'pt_BR.UTF-8'}}), 'pt-BR');
     assert.equal(detectSystemLanguage({locale:'tr'}), 'tr');
     assert.equal(detectSystemLanguage({env:{LANG:'tr_TR.UTF-8'}}), 'tr');
+    assert.equal(detectSystemLanguage({locale:'th'}), 'th');
+    assert.equal(detectSystemLanguage({env:{LANG:'th_TH.UTF-8'}}), 'th');
     assert.equal(detectSystemLanguage({locale:'it_IT.UTF-8'}), 'en');
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });

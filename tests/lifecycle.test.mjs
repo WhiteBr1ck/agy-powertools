@@ -343,7 +343,7 @@ test('package excludes docs/images screenshots, bootstrap copies all worker impo
 
 test('release includes locale modules, Beta AI runtime files, static Windows relaunch scripts, and omits localized repository guides', () => {
   const names = new Set(original.files.map(file=>file.path));
-  for (const lang of ['index','fr','ja','ko','de','es','ru','vi','pt-BR','tr']) assert.ok(names.has(`lib/locales/${lang}.mjs`));
+  for (const lang of ['index','fr','ja','ko','de','es','ru','vi','pt-BR','tr','th']) assert.ok(names.has(`lib/locales/${lang}.mjs`));
   assert.ok(names.has('lib/atomic-fs.mjs'));
   for (const betaFile of ['lib/ai-provider.mjs','lib/model-context.mjs','lib/external-compaction.mjs','lib/relaunch-worker.mjs','lib/translator.mjs','lib/intent-predictor.mjs','lib/native-beta-ai.js']) {
     assert.ok(names.has(betaFile), `missing required Beta file ${betaFile}`);

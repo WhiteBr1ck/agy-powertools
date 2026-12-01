@@ -104,10 +104,10 @@ test('createExchangeRateStore falls back to secondary API when primary fails', a
     const res = await store.refresh();
     assert.deepEqual(requested, [
       'https://open.er-api.com/v6/latest/USD',
-      'https://api.frankfurter.app/latest?from=USD&to=CNY'
+      'https://api.frankfurter.app/latest?from=USD&to=CNY,THB'
     ]);
     assert.equal(res.rate, 7.09);
-    assert.equal(res.source, 'https://api.frankfurter.app/latest?from=USD&to=CNY');
+    assert.equal(res.source, 'https://api.frankfurter.app/latest?from=USD&to=CNY,THB');
     assert.equal(store.get().rate, 7.09);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -230,7 +230,7 @@ test('nativeSource injects __agyFxRate and startNativeIntegration refreshes and 
     assert.equal(setReply.currency, 'CNY');
     await new Promise(r => setTimeout(r, 30));
     assert.equal(fxFetchCount, 1);
-    assert.ok(evaluatedExprs.some(expr => expr.includes('globalThis.__agyPowertoolsSetFxRate?.(7.15)')));
+    assert.ok(evaluatedExprs.some(expr => expr.includes('globalThis.__agyPowertoolsSetFxRate?.(7.15,')));
 
     // Subsequent state and dashboard replies carry live fxRate and nativeSource embeds cached rate
     const stateReply = await rpc(2, { method: 'state', conversationId: 'conv-fx' });
