@@ -1763,3 +1763,31 @@ test('Update channel selector strings localize cleanly across all 12 languages w
     }
   }
 });
+
+test('Model statistics Avg TTFT column header localizes cleanly across all 12 languages without forbidden dots', () => {
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const doc = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const ctx = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyToZhTw: toZhTw
+  });
+  vm.runInContext(source, ctx);
+  const { uiText } = ctx.__agyI18n;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+
+  assert.equal(uiText('平均首字', 'Avg TTFT', 'zh-CN'), '平均首字');
+  assert.equal(uiText('平均首字', 'Avg TTFT', 'zh-TW'), '平均首字');
+  assert.equal(uiText('平均首字', 'Avg TTFT', 'en'), 'Avg TTFT');
+
+  for (const lang of packLanguages) {
+    const pack = getLocalePack(lang);
+    ctx.__agyLocalePack = pack;
+    assert.ok(Object.hasOwn(pack.uiEntries, 'Avg TTFT') && pack.uiEntries['Avg TTFT']?.trim(), `${lang}: missing uiEntries[Avg TTFT]`);
+    const rendered = uiText('平均首字', 'Avg TTFT', lang);
+    assert.equal(rendered, pack.uiEntries['Avg TTFT'], `${lang}: uiText mismatch for Avg TTFT`);
+    assert.notEqual(rendered, 'Avg TTFT', `${lang}: untranslated Avg TTFT`);
+    assert.doesNotMatch(rendered, forbiddenDot, `${lang}: forbidden dot in Avg TTFT`);
+  }
+});

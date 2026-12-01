@@ -561,3 +561,20 @@ test('distributionProjects slices top-N by metric, collapses overflow under __ot
   assert.equal(byRequests[2].id, '__other__');
   assert.equal(byRequests[2].value, 5);
 });
+
+test('summarizeRequests computes per-model avgTtftMs while ignoring auxiliary and invalid samples', () => {
+  const base = Date.UTC(2026, 10, 15, 12, 0, 0);
+  const requests = [
+    { model: 'Gemini 4 Hydrogen (High)', timestampMs: base + 1000, inputTokens: 100, outputTokens: 200, ttftMs: 1200, streamingMs: 1000, durationMs: 2200, status: 'success' },
+    { model: 'Gemini 4 Hydrogen (Medium)', timestampMs: base + 2000, inputTokens: 100, outputTokens: 200, ttftMs: 2800, streamingMs: 1000, durationMs: 3800, status: 'success' },
+    { model: 'Gemini 4 Hydrogen (High)', timestampMs: base + 3000, inputTokens: 100, outputTokens: 0, ttftMs: null, status: 'error' },
+    { model: 'Gemini 4 Hydrogen (High)', timestampMs: base + 4000, inputTokens: 100, outputTokens: 0, ttftMs: -50, status: 'error' },
+    { model: 'Gemini 4 Hydrogen (High)', kind: 'compaction', role: 'compaction', timestampMs: base + 5000, inputTokens: 5000, outputTokens: 500, ttftMs: 90000, durationMs: 95000, status: 'success' },
+    { model: 'Gemini 4 Neon (High)', timestampMs: base + 6000, inputTokens: 100, outputTokens: 100, ttftMs: null, streamingMs: 1000, durationMs: 1000, status: 'success' }
+  ];
+  const summary = summarizeRequests(requests, { start: base, end: base + 10000 });
+  const hydrogen = summary.models.find(m => m.id === 'gemini-4-hydrogen');
+  const neon = summary.models.find(m => m.id === 'gemini-4-neon');
+  assert.equal(hydrogen.avgTtftMs, 2000);
+  assert.equal(neon.avgTtftMs, null);
+});

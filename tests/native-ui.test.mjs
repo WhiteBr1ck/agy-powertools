@@ -7673,6 +7673,24 @@ test('MultiDeviceSyncSection skips loadSyncStatus while disabled, loads on deman
   ovTree = renderOverview();
   assert.ok(findByTestId(ovTree, 'agy-device-distribution'));
 
+  const modelStatsTable = findByTestId(ovTree, 'agy-model-statistics');
+  assert.ok(modelStatsTable);
+  const thNodes = [];
+  const collectByType = (node, tag, acc = []) => {
+    if (!node || typeof node !== 'object') return acc;
+    if (Array.isArray(node)) { node.forEach(n => collectByType(n, tag, acc)); return acc; }
+    if (node.type === tag) acc.push(node);
+    if (node.children) collectByType(node.children, tag, acc);
+    return acc;
+  };
+  collectByType(modelStatsTable, 'th', thNodes);
+  assert.deepEqual(
+    thNodes.map(th => collectText(th).trim()),
+    ['模型', '请求次数', 'Token', '缓存命中', '费用', 'Avg TTFT', '平均速度', '峰值速度']
+  );
+  const ttftCells = collectAllByTestId(modelStatsTable, 'agy-model-avg-ttft');
+  assert.deepEqual(ttftCells.map(td => collectText(td).trim()), ['0.4s', '0.5s']);
+
   let reqTree = renderRequests();
   assert.ok(findByTestId(reqTree, 'agy-device-filter'));
   assert.equal(collectAllByTestId(reqTree, 'agy-request-device').length, 2);
@@ -11270,4 +11288,186 @@ test('same-version bundleHash mismatch disposes and re-initializes native-ui and
   uiB.dispose();
   assert.equal(p.context.__agyPowertools, undefined);
   assert.equal(adapterB.active, false);
+});
+
+test('Overview model statistics table displays Avg TTFT column after Cost with English fallback and dash for missing samples', () => {
+  const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const dashboardSrc = readFileSync(new URL('../lib/dashboard.mjs', import.meta.url), 'utf8').replace(/\bexport\s+/g, '');
+  const i18nSrc = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const now = Date.now();
+  const dashboardData = {
+    activeAccountEmail: '',
+    accountEmails: [],
+    devices: [],
+    requests: [
+      {
+        id: 'r1',
+        conversationId: 'c1',
+        model: 'Gemini 4 Hydrogen (High)',
+        timestampMs: now - 1000,
+        inputTokens: 1000,
+        cacheReadTokens: 2000,
+        outputTokens: 500,
+        status: 'success',
+        tps: 200,
+        ttftMs: 1240,
+        streamingMs: 2500,
+        durationMs: 3740,
+        costUsd: 0.12
+      },
+      {
+        id: 'r2',
+        conversationId: 'c1',
+        model: 'Gemini 4 Hydrogen (Medium)',
+        timestampMs: now - 2000,
+        inputTokens: 500,
+        cacheReadTokens: 500,
+        outputTokens: 300,
+        status: 'success',
+        tps: 180,
+        ttftMs: 2260,
+        streamingMs: 1667,
+        durationMs: 3927,
+        costUsd: 0.08
+      },
+      {
+        id: 'r3',
+        conversationId: 'c2',
+        model: 'Gemini 4 Neon (High)',
+        timestampMs: now - 3000,
+        inputTokens: 400,
+        cacheReadTokens: 0,
+        outputTokens: 100,
+        status: 'success',
+        tps: 100,
+        ttftMs: null,
+        streamingMs: 1000,
+        durationMs: 1000,
+        costUsd: 0.05
+      }
+    ],
+    errors: []
+  };
+
+  let slotIdx = 0;
+  const states = new Map();
+  const ctx = vm.createContext({
+    document: {
+      head: { append() {} },
+      createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelectorAll: () => []
+    },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    URL,
+    window: { addEventListener() {}, removeEventListener() {} },
+    navigator: { platform: 'Linux', userAgent: '' },
+    location: { pathname: '/powertools' },
+    setTimeout: () => 1,
+    clearTimeout() {},
+    __agyToZhTw: toZhTw,
+    React: {
+      Fragment: Symbol('Fragment'),
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useState: init => {
+        const key = `slot:${slotIdx++}`;
+        if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init);
+        return [states.get(key), next => { states.set(key, typeof next === 'function' ? next(states.get(key)) : next); }];
+      },
+      useEffect: () => {},
+      useRef: v => ({ current: v }),
+      useMemo: fn => fn(),
+      useCallback: fn => fn,
+      useSyncExternalStore: (_, g) => g()
+    },
+    HC: ({ children }) => children,
+    IC: ({ children }) => children,
+    JC: ({ children }) => children,
+    KC: ({ children }) => children,
+    GC: ({ children }) => children,
+    kT: ({ children }) => children,
+    lT: ({ children }) => children,
+    mT: ({ children }) => children,
+    nT: props => ({ type: 'menu-item', props, children: props.children || [] }),
+    Uy: props => ({ type: 'button', props, children: props.children || [] }),
+    XP: props => ({ type: 'switch', props, children: [] }),
+    UP: props => ({ type: 'row', props, children: [props.label] }),
+    TP: ({ children }) => ({ type: 'card', props: {}, children }),
+    VP: ({ children }) => ({ type: 'section', props: {}, children }),
+    dq: props => ({ type: 'icon', props, children: [] }),
+    Sy: ({ children }) => children,
+    Wz: ({ children }) => children
+  });
+  vm.runInContext(`(() => { ${dashboardSrc}; globalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels, summarizeDevices, distributionDevices, annotateCacheAnomalies, isBufferedTailFlush, resolveRequestSpeed, robustPeakTps }; })();`, ctx);
+  vm.runInContext(i18nSrc, ctx);
+  vm.runInContext(panelsSrc, ctx);
+
+  const expand = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: Array.isArray(node.children) ? node.children.map(expand) : node.children };
+  };
+  const collectByTag = (node, tag, acc = []) => {
+    if (!node || typeof node !== 'object') return acc;
+    if (Array.isArray(node)) { node.forEach(n => collectByTag(n, tag, acc)); return acc; }
+    if (node.type === tag) acc.push(node);
+    if (node.children) collectByTag(node.children, tag, acc);
+    return acc;
+  };
+  const findById = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) { for (const n of node) { const hit = findById(n, id); if (hit) return hit; } return null; }
+    if (node.props?.['data-testid'] === id) return node;
+    return node.children ? findById(node.children, id) : null;
+  };
+  const textOf = node => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join('');
+    return node.children ? textOf(node.children) : '';
+  };
+
+  let lang = 'en';
+  const panels = ctx.__agyPanels({
+    adapter: { router: () => ({ navigate() {} }) },
+    t: s => ctx.__agyI18n.t(s, lang),
+    version: '2.19.4',
+    platform: 'linux',
+    defaults: { enabled: true, language: 'en' },
+    project: { name: 'Agy Powertools', githubUrl: '', subscriptionUrl: '' },
+    options: () => ({ enabled: true, language: lang, overviewRange: 'today' }),
+    dashboard: () => dashboardData,
+    state: () => null,
+    capabilities: () => ({ models: [] }),
+    subscribe: () => () => {},
+    revision: () => 0
+  });
+
+  slotIdx = 0;
+  const enTree = expand({ type: panels.Overview, props: { dashboard: dashboardData }, children: [] });
+  const enTable = findById(enTree, 'agy-model-statistics');
+  assert.ok(enTable);
+  const enHeaders = collectByTag(enTable, 'th').map(th => textOf(th).trim());
+  const costIdx = enHeaders.indexOf('Cost');
+  assert.ok(costIdx >= 0);
+  assert.equal(enHeaders[costIdx + 1], 'Avg TTFT');
+  assert.equal(enHeaders[costIdx + 2], 'Average speed');
+  const rows = collectByTag(collectByTag(enTable, 'tbody')[0], 'tr');
+  assert.equal(rows.length, 2);
+  const rowCells = rows.map(tr => collectByTag(tr, 'td').map(td => textOf(td).trim()));
+  assert.equal(rowCells[0][costIdx + 1], '1.8s');
+  assert.equal(rowCells[1][costIdx + 1], '-');
+
+  lang = 'zh-CN';
+  slotIdx = 0;
+  const zhTree = expand({ type: panels.Overview, props: { dashboard: dashboardData }, children: [] });
+  const zhHeaders = collectByTag(findById(zhTree, 'agy-model-statistics'), 'th').map(th => textOf(th).trim());
+  const zhCostIdx = zhHeaders.indexOf('费用');
+  assert.ok(zhCostIdx >= 0);
+  assert.equal(zhHeaders[zhCostIdx + 1], '平均首字');
+  assert.equal(zhHeaders[zhCostIdx + 2], '平均速度');
+
+  panels.dispose();
 });
