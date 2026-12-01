@@ -1383,7 +1383,7 @@ test('v2.18.0 Powertools Subagents and Full-Screen Workspace strings localize cl
 
   const pairs = [
     ['子智能体 (Powertools)', '子智能體 (Powertools)', 'Subagents (Powertools)'],
-    ['开启后允许通过官方 MCP 将本地代码库读写、测试与审查任务委派给本机 Codex 或自定义供应商模型，默认关闭。', '開啟後允許透過官方 MCP 將本機程式碼庫讀寫、測試與審查任務委派給本機 Codex 或自訂供應商模型，預設關閉。', 'Allow delegating local repository read/write, test, and review tasks to local Codex or custom provider models via official MCP; disabled by default.'],
+    ['开启后允许将本地代码库读写、测试与审查任务委派给本机 Codex（原生 app-server）或自定义供应商模型，默认关闭。', '開啟後允許將本機程式碼庫讀寫、測試與審查任務委派給本機 Codex（原生 app-server）或自訂供應商模型，預設關閉。', 'Allow delegating local repository read/write, test, and review tasks to local Codex (native app-server) or custom provider models; disabled by default.'],
     ['执行模型', '執行模型', 'Execution model'],
     ['工作区权限', '工作區權限', 'Workspace permission'],
     ['仅读取、搜索与审查，不修改文件。', '僅讀取、搜尋與審查，不修改檔案。', 'Read, search, and review only; never modifies files.'],

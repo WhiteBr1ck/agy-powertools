@@ -4714,6 +4714,134 @@ test('Issue #228 follow-up: custom provider thinking levels match model capabili
   assert.equal(ui.find(pane, 'agy-setting-externalWorkerEffort-xhigh'), null);
 });
 
+test('Settings keeps saved Codex effort visible on catalog fallback, warns on unconfigured Codex model, and Workspace renders live activeAction, stall warning, rerouted/worktree/audit badges', async () => {
+  const changes = [];
+  const codexCatalog = {
+    available: true,
+    version: '0.172.0',
+    source: 'codex-cli',
+    path: '/usr/local/bin/codex',
+    catalogSource: 'models-cache',
+    defaultModel: 'gpt-6.2-sol',
+    defaultEffort: 'high',
+    models: [
+      {
+        model: 'gpt-6.2-sol',
+        displayName: 'GPT-6.2-Sol',
+        isDefault: true,
+        defaultReasoningEffort: 'high',
+        supportedReasoningEfforts: [
+          { reasoningEffort: 'low', description: 'Fast' },
+          { reasoningEffort: 'high', description: 'Deep' },
+          { reasoningEffort: 'max', description: 'Maximum' }
+        ]
+      }
+    ]
+  };
+
+  const workerDetail = {
+    sessionId: 'codex_live_stall_1',
+    backend: 'codex',
+    role: 'Codex Reviewer',
+    target: 'codex::gpt-6.2-sol',
+    model: 'gpt-6.2-sol',
+    actualModel: 'gpt-6.1-sol',
+    rerouted: true,
+    reroutedFrom: 'gpt-6.2-sol',
+    reasoningEffort: 'max',
+    status: 'running',
+    phase: 'thinking',
+    activeAction: 'Preparing',
+    startedAt: 1000,
+    updatedAt: 2000,
+    durationMs: 195_000,
+    usage: { inputTokens: 1200, cachedInputTokens: 600, outputTokens: 80, totalTokens: 1280 },
+    turns: [{ id: 't1', prompt: 'Audit repo', steps: [{ index: 1, thinking: 'Checking...', text: '', toolCalls: [] }], status: 'running' }]
+  };
+  const runningWorker = {
+    sessionId: workerDetail.sessionId,
+    status: 'running',
+    phase: 'tool',
+    activeAction: 'Running: npm test',
+    stalled: true,
+    silentMs: 195_000,
+    stallWarning: 'No new events for 195s (phase: tool, action: Running: npm test)',
+    worktreePath: '/tmp/worktrees/codex_live_stall_1',
+    changeAudit: { passed: false, changedFiles: ['a.js'], outOfScopeFiles: ['a.js'], reasons: ['Files modified outside allowedFiles: a.js'] }
+  };
+
+  const ui = createPanelHarness(
+    null,
+    {
+      enabled: true,
+      language: 'zh-CN',
+      externalSubagents: true,
+      externalWorkerTarget: 'codex::legacy-removed-model',
+      externalCodexEffort: 'max',
+      externalPermission: 'read-only'
+    },
+    {
+      onChange: patch => changes.push(patch),
+      externalWorkers: () => ({ codex: codexCatalog, active: [runningWorker], recent: [] }),
+      externalWorkerDetail: id => (id === 'codex_live_stall_1' ? workerDetail : null),
+      listExternalWorkers: async () => ({ ok: true, enabled: true, codex: codexCatalog, providers: [], activeWorkers: [runningWorker], recentWorkers: [] }),
+      getExternalWorkerStatus: async () => ({ active: [runningWorker], recent: [] }),
+      getExternalWorkerDetail: async id => ({ ok: true, session: id === 'codex_live_stall_1' ? workerDetail : null })
+    }
+  );
+
+  // 1. Settings (Beta tab) shows unconfigured-model warning AND keeps saved effort visible inside the 3-column picker
+  let settingsTree = ui.renderSettings();
+  ui.find(settingsTree, 'agy-settings-cat-beta').props.onClick();
+  settingsTree = ui.renderSettings();
+  const drawer = ui.find(settingsTree, 'agy-setting-row-externalSubagentsOptions');
+  assert.ok(drawer);
+  const warningNode = ui.find(drawer, 'agy-setting-externalWorkerTarget-warning');
+  assert.ok(warningNode, 'Unconfigured saved Codex model must display a clear warning');
+  ui.find(drawer, 'agy-setting-externalWorkerTarget').props.onClick();
+  settingsTree = ui.renderSettings();
+  const effortPane = ui.find(settingsTree, 'agy-external-effort-pane');
+  assert.ok(effortPane, 'Thinking effort pane must remain visible when saved Codex model misses catalog');
+  assert.ok(ui.find(effortPane, 'agy-setting-externalWorkerEffort-max'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(settingsTree)), false);
+
+  // 2. Overview row shows stalled amber indicator and zero middle dots
+  const ovTree = ui.renderOverviewExternalWorkers();
+  assert.ok(ui.find(ovTree, 'agy-external-worker-row-stalled-codex_live_stall_1'), 'Overview row should render stalled icon');
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(ovTree)), false);
+
+  // 3. SubagentWorkspaceView renders activeAction, soft stall warning, rerouted badge, worktree badge, and audit warning
+  const wsTree = ui.renderSubagentWorkspace({ initialSessionId: 'codex_live_stall_1' });
+  const liveNode = ui.find(wsTree, 'agy-subws-live-status');
+  assert.ok(liveNode);
+  assert.match(ui.collectText(liveNode), /正在执行工具… Running: npm test/);
+  const stallNode = ui.find(wsTree, 'agy-subws-stall-warning');
+  assert.ok(stallNode);
+  assert.equal(ui.collectText(stallNode), runningWorker.stallWarning);
+  assert.ok(ui.collectText(ui.find(wsTree, 'agy-subws-rerouted-badge')).includes('rerouted -> gpt-6.1-sol'));
+  assert.ok(ui.find(wsTree, 'agy-subws-worktree-badge'));
+  assert.ok(ui.find(wsTree, 'agy-subws-audit-warning'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(wsTree)), false);
+});
+
+test('Subagent workspace clears a cached stall and action after progress resumes or the worker finishes', () => {
+  const detail = {
+    sessionId: 'codex_recovered', status: 'running', phase: 'tool', activeAction: 'Old action',
+    stalled: true, silentMs: 200_000, stallWarning: 'Old warning', turns: [{ prompt: 'Cached conversation' }]
+  };
+  for (const status of ['running', 'completed']) {
+    const summary = { sessionId: detail.sessionId, status, phase: 'thinking', activeAction: '' };
+    const ui = createPanelHarness(null, { externalSubagents: true }, {
+      externalWorkerDetail: () => detail,
+      externalWorkers: () => status === 'running' ? { active: [summary] } : { recent: [summary] }
+    });
+    const tree = ui.renderSubagentWorkspace({ initialSessionId: detail.sessionId });
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-prompt-0')), 'Cached conversation');
+    assert.equal(ui.find(tree, 'agy-subws-stall-warning'), null);
+    assert.doesNotMatch(ui.collectText(tree), /Old action|Old warning/);
+  }
+});
+
 test('Docked Subagent Pane, Native Markdown/ErrorBoundary fallback, Native k0 Collapsible, Native User Bubble, and Escape handling work cleanly', () => {
   const nativeMdCalls = [];
   const k0Calls = [];
