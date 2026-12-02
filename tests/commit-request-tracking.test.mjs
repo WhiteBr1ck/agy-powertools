@@ -134,7 +134,7 @@ test('native-client captures ephemeral commit cascade before cancel, skips chat 
           },
           steps: [
             {
-              metadata: { createdAt: { seconds: 1796194330, nanos: 707000000 } },
+              metadata: { createdAt: { seconds: Math.floor(Date.now() / 1000), nanos: 0 } },
               step: { case: 'plannerResponse', value: { response: '优化: 自动提交信息' } }
             }
           ],
@@ -296,6 +296,124 @@ test('native-client markCommitSignal captures before cancel arrives and hooks se
   // Subsequent cancel must not duplicate the event
   await lsClient.cancelCascadeInvocation({ cascadeId: 'ls-ephemeral-1' });
   assert.equal(captured.length, 1);
+
+  adapter.dispose();
+});
+
+test('native-client filters inherited parent generations on forked commit cascades and unwraps Protobuf-ES v2 metadata oneof with BigInt usage', async () => {
+  const captured = [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const oldSec = nowSec - 2000;
+
+  const svc = {
+    forkConversation: async () => ({}),
+    startCascade: async req => ({ cascadeId: req.cascadeId }),
+    sendUserCascadeMessage: async () => ({ ok: true }),
+    getCascadeTrajectory: async () => ({
+      trajectory: {
+        metadata: {
+          workspaces: [{ workspaceFolderAbsoluteUri: 'file:///home/tz/.gemini/antigravity/scratch/agy-powertools' }]
+        },
+        steps: [
+          {
+            metadata: { createdAt: { seconds: BigInt(oldSec), nanos: 0 } },
+            step: { case: 'userInput', value: { items: [{ text: 'old user message' }] } }
+          },
+          {
+            metadata: { createdAt: { seconds: BigInt(oldSec + 5), nanos: 0 } },
+            step: { case: 'errorMessage', value: { error: { message: 'stream reading error: stream idle timeout (10m0s): context deadline exceeded' } } }
+          },
+          {
+            metadata: { createdAt: { seconds: BigInt(nowSec), nanos: 100000000 } },
+            step: { case: 'userInput', value: { items: [{ text: 'Generate a git commit message for staged diff' }] } }
+          },
+          {
+            metadata: { createdAt: { seconds: BigInt(nowSec + 1), nanos: 200000000 } },
+            step: { case: 'plannerResponse', value: { response: '新增: 支持捕获侧边栏提交信息自动生成请求' } }
+          }
+        ],
+        generatorMetadata: [
+          {
+            stepIndices: [1],
+            error: 'stream reading error: stream idle timeout (10m0s): context deadline exceeded',
+            metadata: {
+              case: 'chatModel',
+              value: {
+                model: 1532,
+                usage: { inputTokens: 5734n, outputTokens: 1482n }
+              }
+            }
+          },
+          {
+            stepIndices: [3],
+            metadata: {
+              case: 'chatModel',
+              value: {
+                model: 1132,
+                usage: {
+                  inputTokens: 4120n,
+                  cacheReadTokens: 1880n,
+                  outputTokens: 96n,
+                  thinkingTokens: 24n,
+                  responseTokens: 72n
+                },
+                timeToFirstToken: { seconds: 0n, nanos: 620000000 },
+                streamingDuration: { seconds: 1n, nanos: 380000000 },
+                responseHeader: { request_id: 'req-forked-commit-real' }
+              }
+            }
+          }
+        ]
+      }
+    }),
+    cancelCascadeInvocation: async () => ({ ok: true })
+  };
+
+  const state = {
+    userStatus: {
+      email: 'dev@example.com',
+      cascadeModelConfigData: {
+        clientModelConfigs: [
+          { label: 'Gemini 3.5 Flash (High)', modelId: 'gemini-3.5-flash', modelOrAlias: { value: 1132 } }
+        ]
+      }
+    },
+    trajectorySummaries: { summaries: { 'parent-conv': { summary: 'Parent' } } }
+  };
+  const store = { getState: () => state, dispatch: () => {} };
+  const element = { '__reactFiber$f': { tag: 10, memoizedProps: { value: Object.assign(svc, { store }) } } };
+  const context = vm.createContext({
+    document: { querySelector: () => element },
+    location: { pathname: '/c/parent-conv' },
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(nativeClientSource, context);
+  const adapter = context.__agyNativeAdapter;
+  adapter.onCommitRequest(ev => captured.push(ev));
+
+  await svc.startCascade({ cascadeId: 'forked-commit-00bd5659', baseTrajectoryIdentifier: { identifier: { case: 'cascadeId', value: 'parent-conv' } } });
+  await svc.sendUserCascadeMessage({
+    cascadeId: 'forked-commit-00bd5659',
+    blocking: false,
+    items: [{ text: 'Generate a git commit message for staged diff' }]
+  });
+  await svc.cancelCascadeInvocation({ cascadeId: 'forked-commit-00bd5659' });
+
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].id, 'req-forked-commit-real');
+  assert.equal(captured[0].model, 'Gemini 3.5 Flash (High)');
+  assert.equal(captured[0].modelEnum, 1132);
+  assert.equal(captured[0].inputTokens, 4120);
+  assert.equal(captured[0].cacheReadTokens, 1880);
+  assert.equal(captured[0].outputTokens, 96);
+  assert.equal(captured[0].thinkingTokens, 24);
+  assert.equal(captured[0].responseTokens, 72);
+  assert.equal(captured[0].ttftMs, 620);
+  assert.equal(captured[0].streamingMs, 1380);
+  assert.equal(captured[0].error, '');
+  assert.equal(captured[0].status, 'success');
+  assert.ok(captured[0].timestampMs >= (nowSec - 2) * 1000, 'timestamp must reflect the new commit step, not inherited parent history');
 
   adapter.dispose();
 });
