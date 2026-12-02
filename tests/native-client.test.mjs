@@ -3,6 +3,94 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+function readingWindow(records, port) {
+  const storageService = {
+    get: key => records.get(key),
+    store: (key, value) => records.set(key, value),
+    remove: key => records.delete(key),
+  };
+  const core = { storageService };
+  const element = { __reactFiber$test: { tag: 10, memoizedProps: { value: { core } } } };
+  const context = vm.createContext({
+    location: { origin: 'https://127.0.0.1:' + port },
+    document: { querySelector: () => element },
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  return { adapter: context.__agyNativeAdapter, core };
+}
+
+test('reading positions use native storage across renderer origins and keep separate conversation keys', () => {
+  const records = new Map();
+  const first = readingWindow(records, 47600).adapter;
+  const position = { stepIndex: 0, offset: -7.5, scrollTop: 43.5 };
+  assert.equal(first.writePosition('chat-A', { ...position, text: 'message contents' }), true);
+  const other = readingWindow(records, 47555).adapter;
+  assert.deepEqual({ ...other.readPosition('chat-A') }, position);
+  assert.ok(![...records.values()].join('').includes('message contents'));
+  assert.equal(other.readPosition('chat-B'), null);
+  const pixelOnly = { stepIndex: null, offset: 0, scrollTop: 300 };
+  assert.equal(other.writePosition('chat-B', pixelOnly), true);
+  assert.equal(first.writePosition('chat-A', null), true);
+  assert.equal(other.readPosition('chat-A'), null);
+  assert.deepEqual({ ...first.readPosition('chat-B') }, pixelOnly);
+});
+
+test('reading position storage handles a late provider, rejects invalid data and evicts old records', () => {
+  const records = new Map();
+  const { adapter, core } = readingWindow(records, 47000);
+  const storage = core.storageService;
+  const valid = { stepIndex: 7, offset: -16, scrollTop: 40 };
+  delete core.storageService;
+  assert.equal(adapter.readPosition('chat'), undefined);
+  assert.equal(adapter.writePosition('chat', valid), false);
+  core.storageService = storage;
+  assert.equal(adapter.readPosition('chat'), null);
+  for (const invalid of [{ stepIndex: 1.5 }, { stepIndex: -1 }, { offset: Infinity }, { scrollTop: -2 }]) {
+    assert.equal(adapter.writePosition('chat', { ...valid, ...invalid }), false);
+  }
+  assert.equal(adapter.writePosition('invalid/id', valid), false);
+  assert.equal(records.size, 0);
+  for (let i = 0; i < 128; i++) adapter.writePosition('chat-' + i, valid);
+  adapter.writePosition('chat-0', { ...valid, offset: 0 });
+  adapter.writePosition('chat-128', valid);
+  assert.equal(adapter.readPosition('chat-0').offset, 0);
+  assert.equal(adapter.readPosition('chat-1'), null);
+  assert.equal(records.size, 129); // 128 positions plus the recency index.
+  const key = [...records.keys()].find(key => key.endsWith(':chat-128'));
+  for (const malformed of ['{', '{"stepIndex":-1,"offset":0,"scrollTop":1}']) {
+    records.set(key, malformed);
+    assert.equal(adapter.readPosition('chat-128'), null);
+  }
+});
+
+test('retrying an interrupted position save or removal repairs the index', () => {
+  const records = new Map();
+  const { adapter, core } = readingWindow(records, 47000);
+  const position = { stepIndex: 0, offset: 24, scrollTop: 320 };
+  const storage = core.storageService;
+  const store = storage.store;
+  const remove = storage.remove;
+  const indexKey = 'agy-powertools:recent-reading-positions:v1';
+  storage.store = (key, value) => {
+    if (key === indexKey) throw Error('interrupted');
+    store(key, value);
+  };
+  assert.equal(adapter.writePosition('new-chat', null), true);
+  assert.equal(records.size, 0);
+  assert.equal(adapter.writePosition('old-chat', position), false);
+  storage.store = store;
+  assert.equal(adapter.writePosition('old-chat', position), true);
+  assert.deepEqual(JSON.parse(records.get(indexKey)), ['old-chat']);
+  storage.remove = key => {
+    if (key === indexKey) throw Error('interrupted');
+    remove(key);
+  };
+  assert.equal(adapter.writePosition('old-chat', null), false);
+  storage.remove = remove;
+  assert.equal(adapter.writePosition('old-chat', null), true);
+  assert.equal(records.size, 0);
+});
+
 test('execution snapshot reads native lifecycle only for the requested conversation',()=>{
   let snapshot={conversationId:'current',status:2,turns:[{startStepIndex:7}],executorMetadata:{terminationReason:0}};
   const value={cascadeContext:{state:{agentStateProvider:{getState:()=>snapshot}}}};

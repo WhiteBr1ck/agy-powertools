@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createReadingPositionController } from '../lib/native-reading-position.mjs';
 import { getLocalePack } from '../lib/locales/index.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 
@@ -61,6 +62,88 @@ test('already-loaded injection initializes without waiting and disposes cleanly'
   assert.equal(p.context.__agyPowertools, undefined);
   assert.equal(p.document.documentElement.hasAttribute('data-agy-keep-outline'), false);
   assert.ok(p.nodes.every(n => !n.isConnected));
+});
+
+test('toggling reading positions controls storage, pending saves, and restoration across chats', async t => {
+  const p = page(true);
+  const settings = { enabled: true, rememberReadingPosition: false };
+  const bookmarks = new Map([['one', { stepIndex: null, offset: 0, scrollTop: 320 }]]);
+  const reads = [], writes = [], navigation = new Map();
+  const view = Object.assign(new EventTarget(), {
+    clientHeight: 200, scrollHeight: 1000, scrollTop: 800,
+    getBoundingClientRect: () => ({ top: 0, left: 0, right: 500 }),
+    querySelectorAll: () => []
+  });
+  const windowEvents = new EventTarget();
+  let change;
+  Object.assign(p.context, {
+    createReadingPositionController,
+    getReadingViewport: id => p.context.location.pathname === '/c/' + id ? view : null,
+    isReadingAtBottom: el => el.scrollTop === el.scrollHeight - el.clientHeight,
+    stopReadingAutoScroll() {}, revealReadingStep() {},
+    addEventListener: windowEvents.addEventListener.bind(windowEvents),
+    __agyInitialSettings: { ...settings },
+    __agyPanels: env => { change = env.change; return { dispose() {} }; },
+    __agyPowertoolsHost(raw) {
+      const req = JSON.parse(raw);
+      if (req.method === 'settings.set') Object.assign(settings, req.settings);
+      const reply = req.method.startsWith('settings.') ? { ...settings }
+        : req.method === 'state' ? { conversationId: req.conversationId, turns: [], settings: { ...settings } } : {};
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, reply));
+    }
+  });
+  Object.assign(p.context.__agyNativeAdapter, {
+    installPage: () => true,
+    readPosition(id) { reads.push(id); return bookmarks.get(id) ?? null; },
+    writePosition(id, value) { writes.push(id); bookmarks.set(id, value); },
+    router: () => ({ subscribe(name, fn) { navigation.set(name, fn); return () => navigation.delete(name); } })
+  });
+  const go = id => {
+    const pathname = '/c/' + id;
+    navigation.get('onBeforeNavigate')({ toLocation: { pathname } });
+    p.context.location.pathname = pathname;
+    view.scrollTop = 800;
+    navigation.get('onResolved')();
+  };
+  const scroll = top => {
+    view.dispatchEvent(new Event('wheel'));
+    view.scrollTop = top;
+    view.dispatchEvent(new Event('scroll'));
+  };
+  p.context.location.pathname = '/c/one';
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools?.dispose());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.scrollTop, 800, 'a saved bookmark cannot affect startup while disabled');
+  scroll(550);
+  go('two');
+  windowEvents.dispatchEvent(new Event('pagehide'));
+  assert.deepEqual(reads, []);
+  assert.deepEqual(writes, []);
+
+  await change({ rememberReadingPosition: true });
+  go('one');
+  assert.equal(view.scrollTop, 320, 'the previous bookmark is available again');
+  scroll(420);
+  const writesBeforeDisable = writes.length;
+  await change({ rememberReadingPosition: false });
+  const readsBeforeNavigation = reads.length;
+  scroll(610);
+  windowEvents.dispatchEvent(new Event('pagehide'));
+  go('two');
+  go('one');
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(view.scrollTop, 800);
+  assert.equal(writes.length, writesBeforeDisable, 'switching off cancels pending saves and scroll listeners');
+  assert.equal(reads.length, readsBeforeNavigation);
+
+  await change({ rememberReadingPosition: true });
+  go('two');
+  go('one');
+  assert.equal(view.scrollTop, 320);
+  scroll(645);
+  go('two');
+  assert.equal(bookmarks.get('one')?.scrollTop, 645, 'new positions are saved after enabling');
 });
 
 function fontPage(initial = {}) {

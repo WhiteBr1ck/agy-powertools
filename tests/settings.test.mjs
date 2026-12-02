@@ -225,6 +225,22 @@ test('settings persist, merge safely, and reject unknown options without changin
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('reading positions default on for new and existing settings, and the preference survives a restart', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-reading-position-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(store.get().rememberReadingPosition, true);
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ language: 'zh-CN', sessionSearch: false }));
+  assert.equal(store.get().rememberReadingPosition, true);
+  store.set({ rememberReadingPosition: false });
+  const reopened = createSettingsStore(dir);
+  assert.equal(reopened.get().rememberReadingPosition, false);
+  assert.equal(reopened.get().sessionSearch, false);
+  assert.equal(reopened.get().language, 'zh-CN');
+  assert.throws(() => reopened.set({ rememberReadingPosition: 'false' }), /设置/);
+  assert.equal(reopened.get().rememberReadingPosition, false);
+});
+
 test('detectSystemLanguage selects zh-CN, zh-TW, or en across BCP-47 and POSIX underscore locales (Issue #69)', () => {
   assert.equal(detectSystemLanguage({ locale: 'zh-CN', env: {} }), 'zh-CN');
   assert.equal(detectSystemLanguage({ locale: 'zh-Hans-SG', env: {} }), 'zh-CN');
