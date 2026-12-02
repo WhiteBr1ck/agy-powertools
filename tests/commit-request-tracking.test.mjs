@@ -15,7 +15,7 @@ import {
 import { invalidateUsageDashboardCache, usageDashboard } from '../lib/analytics.mjs';
 import { annotateCacheAnomalies, dateRange, summarizeRequests } from '../lib/dashboard.mjs';
 import { preparePeerRequests, sanitizePeerRequest } from '../lib/usage-sync.mjs';
-import { parseCommitConsoleEvent, startNativeIntegration } from '../lib/native-host.mjs';
+import { nativeSource, parseCommitConsoleEvent, startNativeIntegration } from '../lib/native-host.mjs';
 
 const nativeClientSource = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
 
@@ -1342,6 +1342,494 @@ test('控制台事件去重区分两次独立控制台事件并正确合并长�
       outputTokens: 50,
       workspaceUri: ws
     }, { now });
+    assert.equal(store.list({ now }).length, 4);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('teardown 优先走增量 generatorMetadataOffset 避免全量拉取，且 SSH 窗口跳过统计抓取但保留缓存修复', async () => {
+  const parentId = 'p-teardown';
+  const childId = 'c-teardown';
+  const info = '<user_information>\nworkspace-td\n</user_information>';
+  const sys = 'prefix\n' + info;
+  const metaCalls = [];
+  const fullCalls = [];
+  const sent = [];
+  const captured = [];
+  const state = {
+    userStatus: {
+      email: 'dev@example.com',
+      cascadeModelConfigData: {
+        clientModelConfigs: [{ label: 'Gemini 4 Hydrogen (XHigh)', modelOrAlias: { value: 1527 } }]
+      }
+    },
+    trajectorySummaries: {
+      summaries: {
+        [parentId]: {
+          stepCount: 8,
+          lastModifiedTime: { seconds: 2000, nanos: 0 },
+          workspaces: [{ gitRootAbsoluteUri: 'file:///d:/Project/demo' }]
+        }
+      }
+    }
+  };
+  const parentGens = [
+    { metadata: { case: 'chatModel', value: { model: 1527, systemPrompt: sys, promptSections: [{ title: 'user_information', content: info }] } } },
+    { metadata: { case: 'chatModel', value: { model: 1527, systemPrompt: sys, promptSections: [{ title: 'user_information', content: info }] } } }
+  ];
+  const childGens = [
+    ...parentGens,
+    {
+      stepIndices: [9],
+      metadata: {
+        case: 'chatModel',
+        value: {
+          model: 1527,
+          systemPrompt: sys,
+          promptSections: [{ title: 'user_information', content: info }],
+          usage: { inputTokens: 2100n, cacheReadTokens: 120000n, outputTokens: 80n, thinkingOutputTokens: 30n, responseOutputTokens: 50n },
+          timeToFirstToken: { seconds: 2n, nanos: 0 },
+          streamingDuration: { seconds: 1n, nanos: 500000000 },
+          customMetadata: { request_id: 'req-delta-teardown' }
+        }
+      }
+    }
+  ];
+  const rpc = {
+    async getCascadeTrajectoryGeneratorMetadata(req) {
+      metaCalls.push(req);
+      const list = req.cascadeId === parentId ? parentGens : childGens;
+      return { generatorMetadata: list.slice(req.generatorMetadataOffset || 0) };
+    },
+    async getCascadeTrajectory(req) {
+      fullCalls.push(req);
+      return { trajectory: {} };
+    },
+    async startCascade(req) { return { cascadeId: req.cascadeId }; },
+    async sendUserCascadeMessage(req) { sent.push(req); return {}; },
+    async deleteCascadeTrajectory() { return {}; }
+  };
+  const svc = {
+    store: { getState: () => state, dispatch: () => {} },
+    forkConversation: async () => ({}),
+    core: { projectManagementService: { lsClient: rpc } },
+    startCascade: req => rpc.startCascade(req),
+    sendUserCascadeMessage: req => rpc.sendUserCascadeMessage(req)
+  };
+  const element = { __reactFiber$f: { tag: 10, memoizedProps: { value: svc } } };
+  const I = {
+    CascadeConfigSchema: 'CascadeConfig',
+    CascadePlannerConfigSchema: 'Planner',
+    PromptSectionSchema: 'Section',
+    PromptSectionCustomizationConfigSchema: 'Prompts'
+  };
+  const context = vm.createContext({
+    document: { title: 'Antigravity', querySelector: () => element },
+    location: { pathname: `/c/${parentId}` },
+    I,
+    Wb: (_s, o) => ({ ...o }),
+    tc: (_s, o) => ({ ...(o || {}) }),
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(nativeClientSource, context);
+  const adapter = context.__agyNativeAdapter;
+  adapter.ensureRequestHook();
+  adapter.onCommitRequest(ev => captured.push(ev));
+  try {
+    await svc.startCascade({
+      cascadeId: childId,
+      trajectoryType: 23,
+      workspaceUris: [],
+      baseTrajectoryIdentifier: { identifier: { case: 'cascadeId', value: parentId } }
+    });
+    await svc.sendUserCascadeMessage({
+      cascadeId: childId,
+      blocking: false,
+      cascadeConfig: {
+        plannerConfig: {
+          planModel: 1527,
+          toolConfig: { forceDisableToolCalling: true },
+          plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: parentId } }
+        }
+      }
+    });
+    await rpc.deleteCascadeTrajectory({ cascadeId: childId });
+
+    // Parent read + child teardown both used incremental metadata without ever calling getCascadeTrajectory
+    assert.equal(fullCalls.length, 0);
+    assert.equal(metaCalls.length, 2);
+    assert.equal(metaCalls[1].cascadeId, childId);
+    assert.equal(metaCalls[1].generatorMetadataOffset, 2);
+    assert.equal(metaCalls[1].includeMessages, false);
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].id, 'req-delta-teardown');
+    assert.equal(captured[0].cacheReadTokens, 120000);
+    assert.equal(captured[0].userInformationEqual, true);
+    assert.equal(captured[0].systemPromptEqual, true);
+    assert.equal(captured[0].modelEqual, true);
+    assert.equal(captured[0].workspaceUri, 'file:///d:/Project/demo');
+
+    // In SSH window (debug off), cache alignment still runs, but teardown telemetry RPC is skipped
+    context.sshRemote = { kind: 'ssh' };
+    const metaCountBeforeSsh = metaCalls.length;
+    await svc.startCascade({
+      cascadeId: 'c-ssh',
+      trajectoryType: 23,
+      workspaceUris: [],
+      baseTrajectoryIdentifier: { identifier: { case: 'cascadeId', value: parentId } }
+    });
+    await svc.sendUserCascadeMessage({
+      cascadeId: 'c-ssh',
+      blocking: false,
+      cascadeConfig: {
+        plannerConfig: {
+          planModel: 1527,
+          toolConfig: { forceDisableToolCalling: true },
+          plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: parentId } }
+        }
+      }
+    });
+    assert.equal(sent.at(-1).cascadeConfig.plannerConfig.promptSectionCustomizationConfig.replacePromptSections[0].content, info);
+    await rpc.deleteCascadeTrajectory({ cascadeId: 'c-ssh' });
+    const doneSsh = await adapter.markCommitSignal('done', { atMs: Date.now() });
+    assert.equal(doneSsh.captured, false);
+    assert.equal(metaCalls.length, metaCountBeforeSsh);
+    assert.equal(fullCalls.length, 0);
+    assert.equal(captured.length, 1);
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test('AGY_COMMIT_DEBUG 通过引导脚本透传至渲染端，控制 commitDebug 开关生效', () => {
+  const defaultSrc = nativeSource('https://127.0.0.1:4321', [], { commitDebug: false });
+  assert.match(defaultSrc, /globalThis\.__agyCommitDebugEnv=false;/);
+  const enabledSrc = nativeSource('https://127.0.0.1:4321', [], { commitDebug: true });
+  assert.match(enabledSrc, /globalThis\.__agyCommitDebugEnv=true;/);
+
+  const element = { __reactFiber$f: { tag: 10, memoizedProps: { value: { forkConversation: async () => ({}) } } } };
+  const ctx = vm.createContext({
+    __agyCommitDebugEnv: true,
+    document: { querySelector: () => element },
+    location: { pathname: '/c/main' },
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(nativeClientSource, ctx);
+  try {
+    assert.equal(ctx.__agyNativeAdapter.commitDebug, true);
+  } finally {
+    ctx.__agyNativeAdapter.dispose();
+  }
+});
+
+test('readCommitParent 跳过冷启动无工作区双 RPC，并在回退后空增量时重置读取防陈旧缓存', async () => {
+  const metaCalls = [];
+  const fullCalls = [];
+  const sends = [];
+  const infoOld = '<user_information>\nold-before-revert\n</user_information>';
+  const infoNew = '<user_information>\nnew-after-revert\n</user_information>';
+
+  let revParentGens = [
+    { metadata: { case: 'chatModel', value: { systemPrompt: 's-old-1', promptSections: [{ title: 'user_information', content: infoOld }] } } },
+    { metadata: { case: 'chatModel', value: { systemPrompt: 's-old-2', promptSections: [{ title: 'user_information', content: infoOld }] } } },
+    { metadata: { case: 'chatModel', value: { systemPrompt: 's-old-3', promptSections: [{ title: 'user_information', content: infoOld }] } } }
+  ];
+  const state = {
+    trajectorySummaries: {
+      summaries: {
+        'p-revert': {
+          stepCount: 6,
+          lastModifiedTime: { seconds: 1000, nanos: 0 },
+          trajectoryMetadata: { workspaceUris: ['file:///d:/Project/rev'] }
+        }
+      }
+    }
+  };
+  const rpc = {
+    async getCascadeTrajectoryGeneratorMetadata(req) {
+      metaCalls.push(req);
+      if (req.cascadeId === 'p-revert') {
+        return { generatorMetadata: revParentGens.slice(req.generatorMetadataOffset || 0) };
+      }
+      return { generatorMetadata: [] };
+    },
+    async getCascadeTrajectory(req) {
+      fullCalls.push(req);
+      return {
+        trajectory: {
+          metadata: { workspaceUris: ['file:///d:/Project/cold'] },
+          generatorMetadata: [{
+            metadata: { case: 'chatModel', value: { systemPrompt: 's-cold', promptSections: [{ title: 'user_information', content: infoOld }] } }
+          }]
+        }
+      };
+    },
+    async startCascade(req) { return { cascadeId: req.cascadeId }; },
+    async sendUserCascadeMessage(req) { sends.push(req); return {}; }
+  };
+  const svc = {
+    store: { getState: () => state, dispatch: () => {} },
+    forkConversation: async () => ({}),
+    core: { projectManagementService: { lsClient: rpc } },
+    startCascade: req => rpc.startCascade(req),
+    sendUserCascadeMessage: req => rpc.sendUserCascadeMessage(req)
+  };
+  const element = { __reactFiber$f: { tag: 10, memoizedProps: { value: svc } } };
+  const I = {
+    CascadeConfigSchema: 'CascadeConfig',
+    CascadePlannerConfigSchema: 'Planner',
+    PromptSectionSchema: 'Section',
+    PromptSectionCustomizationConfigSchema: 'Prompts'
+  };
+  const context = vm.createContext({
+    document: { querySelector: () => element },
+    location: { pathname: '/c/p-cold' },
+    I,
+    Wb: (_s, o) => ({ ...o }),
+    tc: (_s, o) => ({ ...(o || {}) }),
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(nativeClientSource, context);
+  const adapter = context.__agyNativeAdapter;
+  adapter.ensureRequestHook();
+  try {
+    // 1. Cold parent with NO Redux summary workspaceUris: goes straight to getCascadeTrajectory (0 wasted meta calls)
+    await svc.startCascade({
+      cascadeId: 'c-cold',
+      trajectoryType: 23,
+      workspaceUris: [],
+      baseTrajectoryIdentifier: { identifier: { case: 'cascadeId', value: 'p-cold' } }
+    });
+    assert.equal(metaCalls.length, 0);
+    assert.equal(fullCalls.length, 1);
+
+    // 2. Prime cache for p-revert with 3 generations
+    await svc.startCascade({
+      cascadeId: 'c-rev-1',
+      trajectoryType: 23,
+      workspaceUris: [],
+      baseTrajectoryIdentifier: { identifier: { case: 'cascadeId', value: 'p-revert' } }
+    });
+    await svc.sendUserCascadeMessage({
+      cascadeId: 'c-rev-1',
+      blocking: false,
+      cascadeConfig: {
+        plannerConfig: {
+          toolConfig: { forceDisableToolCalling: true },
+          plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: 'p-revert' } }
+        }
+      }
+    });
+    assert.equal(sends[0].cascadeConfig.plannerConfig.promptSectionCustomizationConfig.replacePromptSections[0].content, infoOld);
+
+    // 3. Parent reverts and re-runs to stepCount 6 (newer timestamp) with only 2 generations (< cached genCount 3)
+    state.trajectorySummaries.summaries['p-revert'].lastModifiedTime = { seconds: 1050, nanos: 0 };
+    revParentGens = [
+      { metadata: { case: 'chatModel', value: { systemPrompt: 's-new-1', promptSections: [{ title: 'user_information', content: infoNew }] } } },
+      { metadata: { case: 'chatModel', value: { systemPrompt: 's-new-2', promptSections: [{ title: 'user_information', content: infoNew }] } } }
+    ];
+    await svc.startCascade({
+      cascadeId: 'c-rev-2',
+      trajectoryType: 23,
+      workspaceUris: [],
+      baseTrajectoryIdentifier: { identifier: { case: 'cascadeId', value: 'p-revert' } }
+    });
+    await svc.sendUserCascadeMessage({
+      cascadeId: 'c-rev-2',
+      blocking: false,
+      cascadeConfig: {
+        plannerConfig: {
+          toolConfig: { forceDisableToolCalling: true },
+          plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: 'p-revert' } }
+        }
+      }
+    });
+    // Delta at offset 3 returned empty -> automatically reset to offset 0 and fetched post-revert prompt
+    assert.equal(metaCalls.at(-2).generatorMetadataOffset, 3);
+    assert.equal(metaCalls.at(-1).generatorMetadataOffset, 0);
+    assert.equal(sends[1].cascadeConfig.plannerConfig.promptSectionCustomizationConfig.replacePromptSections[0].content, infoNew);
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test('resolve 钩子豁免 commit 配置，missed startCascade 时按 overrideCascadeIdForPrompt 回退，且 done 返回 accountEmail', async () => {
+  const parentId = 'p-res';
+  const info = '<user_information>\nws-res\n</user_information>';
+  const sends = [];
+  const rpc = {
+    async getCascadeTrajectory() {
+      return {
+        trajectory: {
+          metadata: { workspaceUris: ['file:///d:/Project/res'] },
+          generatorMetadata: [{
+            metadata: {
+              case: 'chatModel',
+              value: {
+                model: 1527,
+                usage: { inputTokens: 100, outputTokens: 20 },
+                systemPrompt: 'sys',
+                promptSections: [{ title: 'user_information', content: info }]
+              }
+            }
+          }]
+        }
+      };
+    },
+    async sendUserCascadeMessage(req) { sends.push(req); return {}; }
+  };
+  const state = { userStatus: { email: 'owner@example.com' } };
+  const svc = {
+    store: { getState: () => state, dispatch: () => {} },
+    forkConversation: async () => ({}),
+    core: { projectManagementService: { lsClient: rpc } },
+    sendUserCascadeMessage: req => rpc.sendUserCascadeMessage(req)
+  };
+  const element = { __reactFiber$f: { tag: 10, memoizedProps: { value: svc } } };
+  const I = {
+    CascadeConfigSchema: 'CascadeConfig',
+    CascadePlannerConfigSchema: 'Planner',
+    PromptSectionSchema: 'Section',
+    PromptSectionCustomizationConfigSchema: 'Prompts',
+    CheckpointConfigSchema: 'Checkpoint'
+  };
+  const context = vm.createContext({
+    document: { querySelector: () => element },
+    location: { pathname: `/c/${parentId}` },
+    sjc: cfg => cfg,
+    I,
+    Wb: (_s, o) => ({ ...o }),
+    tc: (_s, o) => ({ ...(o || {}) }),
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(nativeClientSource, context);
+  const adapter = context.__agyNativeAdapter;
+  adapter.ensureRequestHook();
+  adapter.setContextLimit(256000);
+  adapter.setStageUpdates(true);
+  try {
+    // 1. resolve hook skips commit configs while still configuring regular chat configs
+    const commitResolved = context.sjc({
+      plannerConfig: {
+        noToolExplanation: true,
+        toolConfig: { forceDisableToolCalling: true },
+        plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: parentId } }
+      }
+    });
+    assert.equal(commitResolved.checkpointConfig, undefined);
+    assert.equal(commitResolved.plannerConfig.noToolExplanation, true);
+    assert.equal(commitResolved.plannerConfig.promptSectionCustomizationConfig, undefined);
+
+    const chatResolved = context.sjc({ plannerConfig: { noToolExplanation: true } });
+    assert.equal(chatResolved.checkpointConfig.maxTokenLimit, 256000);
+    assert.equal(chatResolved.plannerConfig.noToolExplanation, false);
+
+    // 2. Missed startCascade still recovers parent prompt from overrideCascadeIdForPrompt
+    await rpc.sendUserCascadeMessage({
+      cascadeId: 'c-no-start',
+      blocking: false,
+      items: [{ text: 'Generate a git commit message for staged changes' }],
+      cascadeConfig: {
+        plannerConfig: {
+          planModel: 1527,
+          toolConfig: { forceDisableToolCalling: true },
+          plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: parentId } }
+        }
+      }
+    });
+    assert.equal(sends[0].cascadeConfig.plannerConfig.promptSectionCustomizationConfig.replacePromptSections[0].content, info);
+    assert.equal(sends[0].cascadeConfig.checkpointConfig, undefined);
+
+    // 3. markCommitSignal('done') includes accountEmail alongside captured events
+    const doneRes = await adapter.markCommitSignal('done', { atMs: Date.now() });
+    assert.equal(doneRes.captured, true);
+    assert.equal(doneRes.accountEmail, 'owner@example.com');
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test('ephemeral store 保留无 requestId 的同轨迹重试记录，支持起始延迟但结束对齐的跨来源合并，并隔离不同账号', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-dedup-edge-'));
+  try {
+    const store = createEphemeralRequestStore(dir);
+    const now = Date.now();
+    const ws = 'file:///d:/Project/demo';
+
+    // 1. Two trajectory retries in same cascade & correlationId without requestId must BOTH be preserved
+    store.record({
+      id: `commit:c-retry:0:${now - 5000}`,
+      cascadeId: 'c-retry',
+      correlationId: 'corr-retry',
+      kind: 'commit',
+      captureSource: 'trajectory',
+      timestampMs: now - 5000,
+      model: 'Gemini 4 Hydrogen (Low)',
+      inputTokens: 1000,
+      outputTokens: 10,
+      workspaceUri: ws
+    }, { now });
+    store.record({
+      id: `commit:c-retry:1:${now - 2000}`,
+      cascadeId: 'c-retry',
+      correlationId: 'corr-retry',
+      kind: 'commit',
+      captureSource: 'trajectory',
+      timestampMs: now - 2000,
+      model: 'Gemini 4 Hydrogen (Low)',
+      inputTokens: 1050,
+      outputTokens: 60,
+      workspaceUri: ws
+    }, { now });
+    assert.equal(store.list({ now }).length, 2);
+
+    // 2. Delayed start (>5s gap between console start and trajectory createdAt) still merges when endMs aligns
+    const t0 = now - 40_000;
+    store.record({
+      requestId: 'req-delayed-start',
+      cascadeId: 'c-delayed',
+      kind: 'commit',
+      captureSource: 'trajectory',
+      timestampMs: t0 + 6_500,
+      ttftMs: 4_500,
+      streamingMs: 1_000,
+      model: 'Gemini 4 Hydrogen (Low)',
+      inputTokens: 1500,
+      cacheReadTokens: 8000,
+      outputTokens: 55,
+      workspaceUri: ws,
+      accountEmail: 'a@example.com'
+    }, { now });
+    const delayedConsole = store.record({
+      kind: 'commit',
+      captureSource: 'console',
+      startedAtMs: t0,
+      timestampMs: t0 + 12_050,
+      durationMs: 12_050,
+      workspaceUri: ws,
+      accountEmail: 'a@example.com',
+      status: 'recorded'
+    }, { now });
+    assert.equal(delayedConsole.deduplicated, true);
+    assert.equal(store.list({ now }).length, 3);
+
+    // 3. Different accountEmail with empty workspace must NOT cross-merge
+    const otherAcct = store.record({
+      kind: 'commit',
+      captureSource: 'console',
+      startedAtMs: t0 + 6_500,
+      timestampMs: t0 + 12_000,
+      durationMs: 5_500,
+      accountEmail: 'b@example.com',
+      status: 'recorded'
+    }, { now });
+    assert.equal(otherAcct.recorded, true);
+    assert.equal(otherAcct.deduplicated, false);
     assert.equal(store.list({ now }).length, 4);
   } finally {
     rmSync(dir, { recursive: true, force: true });
