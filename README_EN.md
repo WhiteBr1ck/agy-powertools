@@ -274,6 +274,12 @@ The extensions listed below are maintained and distributed independently by comm
 
 ## Changelog
 
+### v2.19.9
+
+**Features**
+- `composer` Enhance context and session-stats popovers: add expandable context category children (with `skills` deduplicated and apportioned accurately), a persistent zero-jump sparkline detail strip (output, TTFT, retries, and Stream / End-to-end badge), `Last | P50 | P90 | Avg` TTFT quantile tooltips, estimated cache-savings tooltips on Cache hit and API reference cost, automatic retry counts with error summaries, and a collapsed-by-default multi-model breakdown under More statistics (#264)
+- `overview` Add cross-filtering, drill-down, and compact 2-card distributions: click projects, models, or devices to cross-filter Overview with dismissible filter chips and stale-filter cleanup, drill down in one click from projects, models, and errors into Requests / Errors, persist Overview filter and view state across tab switches in both the full page and quick popover, show `P50 / P90` TTFT and token-breakdown tooltips in the Model statistics table, split Usage and Device distributions into side-by-side Token / Cost cards, and surface unpriced request coverage hints and non-shared-pool weekly window notes (#275)
+
 ### v2.19.8
 
 **Features**

@@ -229,6 +229,12 @@ Mọi thiết lập áp dụng trực tiếp trong **Powertools -> Cài đặt**
 <a id="lich-su-phien-ban"></a>
 ## Lịch sử phiên bản
 
+### v2.19.9
+
+**Tính năng mới**
+- `composer` Nâng cấp hộp thông tin ngữ cảnh và thống kê phiên: bổ sung danh mục con có thể thu gọn/mở rộng trong ngữ cảnh (khử trùng lặp `skills` và phân bổ số liệu chính xác), thanh chi tiết cố định không nhảy bố cục bên dưới biểu đồ tốc độ (đầu ra, TTFT, thử lại và nhãn Truyền phát / Toàn phần), chú giải phân vị TTFT (`Gần nhất | P50 | P90 | TB`) và ước tính tiết kiệm bộ nhớ đệm, bộ đếm tự động thử lại kèm tóm tắt lỗi, cùng phần phân bổ theo mô hình mặc định thu gọn cho phiên nhiều mô hình (#264)
+- `overview` Bổ sung lọc chéo, đi sâu một chạm và bố cục phân bổ 2 thẻ gọn gàng: nhấp vào dự án, mô hình hoặc thiết bị để lọc chéo Tổng quan kèm thẻ lọc có thể đóng và tự động xóa bộ lọc lỗi thời, đi sâu một chạm từ dự án, mô hình và lỗi sang Yêu cầu / Lỗi, giữ nguyên bộ lọc và trạng thái xem Tổng quan khi chuyển tab trên cả trang đầy đủ và cửa sổ nhanh, hiển thị chú giải TTFT `P50 / P90` và cơ cấu token trong bảng thống kê mô hình, tách phân bổ sử dụng và thiết bị thành 2 thẻ Token / Chi phí đặt cạnh nhau, cùng gợi ý tỷ lệ yêu cầu đã định giá và ghi chú chu kỳ tuần khi tắt gộp hạn mức dùng chung (#275)
+
 ### v2.19.8
 
 **Tính năng mới**

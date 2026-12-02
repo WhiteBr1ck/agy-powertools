@@ -224,6 +224,12 @@ Cada opção entra em vigor imediatamente em **Powertools -> Configurações** e
 
 ## Registro de alterações
 
+### v2.19.9
+
+**Novidades**
+- `composer` Aprimora os popovers de contexto e estatísticas da sessão: subcategorias expansíveis no contexto (com `skills` sem duplicação e rateio exato), barra de detalhes fixa sem saltos sob o sparkline (saída, TTFT, tentativas e selo Fluxo / Ponta a ponta), tooltips de quantis TTFT (`Último | P50 | P90 | Média`) e economia estimada de cache, contagem de tentativas automáticas com resumo de erros e detalhamento por modelo recolhido por padrão em sessões multimodelo (#264)
+- `overview` Adiciona filtragem cruzada, detalhamento rápido e distribuição compacta em 2 cartões: clique em projetos, modelos ou dispositivos para filtrar a visão geral com chips removíveis e limpeza automática de filtros inválidos, navegue em um clique de projetos, modelos e erros para Solicitações / Erros, mantenha filtros e estado de visualização ao alternar abas na página completa e no painel rápido, exiba tooltips de TTFT `P50 / P90` e composição de tokens na tabela de modelos, divida a distribuição de uso e por dispositivo em cartões lado a lado de Tokens / Custos e mostre dicas de cobertura de preços e origem do ciclo semanal fora do pool compartilhado (#275)
+
 ### v2.19.8
 
 **Novidades**

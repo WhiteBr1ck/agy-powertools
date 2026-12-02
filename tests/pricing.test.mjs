@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createExchangeRateStore, createPricingStore, CURRENCIES, CURRENCY_META, DEFAULT_CNY_RATE, DEFAULT_FX_RATES,
-  estimateCost, formatCurrency, FX_CURRENCIES, isValidFxRate, parseExchangeRate,
+  estimateCacheSavingsUsd, estimateCost, formatCurrency, FX_CURRENCIES, isValidFxRate, parseExchangeRate,
   parseExchangeRates, parseOfficialPricing
 } from '../lib/pricing.mjs';
 import { nativeSource, startNativeIntegration } from '../lib/native-host.mjs';
@@ -462,4 +462,42 @@ test('estimateCost prefers longest model prefix, guards non-finite tokens, and p
     '{% /tab %}'
   ].join('\n');
   assert.doesNotThrow(() => parseOfficialPricing(md));
+});
+
+test('Issue #264: estimateCacheSavingsUsd computes cache savings respecting pricingMode, request date, unpriced models, and non-negative deltas', () => {
+  const rates = [
+    { model: 'gemini-4-carbon', input: 2, cache: 0.1, output: 10, until: '2026-12-01', next: { input: 4, cache: 0.2, output: 20 } },
+    { model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 },
+    { model: 'flat-cache-model', input: 1, cache: 1.5, output: 5 }
+  ];
+  const promoTs = Date.UTC(2026, 10, 20, 12, 0, 0);
+  const postUntilTs = Date.UTC(2026, 11, 2, 12, 0, 0);
+  const requests = [
+    { model: 'Gemini 4 Carbon (High)', cacheReadTokens: 1_000_000, timestampMs: promoTs },
+    { model: 'Gemini 4 Neon (High)', cacheReadTokens: 500_000, timestampMs: promoTs },
+    { model: 'Unknown Model', cacheReadTokens: 2_000_000, timestampMs: promoTs },
+    { model: 'flat-cache-model', cacheReadTokens: 1_000_000, timestampMs: promoTs },
+    { model: 'Gemini 4 Neon (High)', cacheReadTokens: 0, timestampMs: promoTs },
+    { model: 'Gemini 4 Neon (High)', cacheReadTokens: Number.NaN, timestampMs: promoTs }
+  ];
+  // Promo mode before until: Carbon (2 - 0.1) * 1 + Neon (3 - 0.15) * 0.5 = 1.9 + 1.425 = 3.325
+  const promoSavings = estimateCacheSavingsUsd(requests, rates, { pricingMode: 'promo' });
+  assert.ok(Math.abs(promoSavings - 3.325) < 1e-10, `expected 3.325, got ${promoSavings}`);
+
+  // Standard mode: Carbon (4 - 0.2) * 1 + Neon (3 - 0.15) * 0.5 = 3.8 + 1.425 = 5.225
+  const stdSavings = estimateCacheSavingsUsd(requests, rates, { pricingMode: 'standard' });
+  assert.ok(Math.abs(stdSavings - 5.225) < 1e-10, `expected 5.225, got ${stdSavings}`);
+
+  // Promo mode on post-until request date uses scheduled next rate (4 - 0.2 = 3.8)
+  const postSavings = estimateCacheSavingsUsd(
+    [{ model: 'Gemini 4 Carbon (High)', cacheReadTokens: 1_000_000, timestampMs: postUntilTs }],
+    rates,
+    { pricingMode: 'promo' }
+  );
+  assert.ok(Math.abs(postSavings - 3.8) < 1e-10, `expected 3.8, got ${postSavings}`);
+
+  // Empty / unpriced / zero-cache requests return 0
+  assert.equal(estimateCacheSavingsUsd([], rates), 0);
+  assert.equal(estimateCacheSavingsUsd([{ model: 'Unknown', cacheReadTokens: 500_000 }], rates), 0);
+  assert.equal(estimateCacheSavingsUsd([{ model: 'Gemini 4 Neon', cacheReadTokens: 0 }], rates), 0);
 });

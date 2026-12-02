@@ -215,6 +215,12 @@ Her ayar **Powertools -> Ayarlar** altında canlı olarak uygulanır ve otomatik
 <a id="surum-notlari"></a>
 ## Sürüm Notları
 
+### v2.19.9
+
+**Yeni Özellikler**
+- `composer` Bağlam ve oturum istatistiği açılır panelleri geliştirildi: genişletilebilir bağlam alt kategorileri (`skills` tekilleştirmesi ve doğru oransal paylaştırma ile), mini grafik altında yükseklik sıçraması yapmayan kalıcı ayrıntı şeridi (çıktı, TTFT, yeniden denemeler ve Akış / Uçtan uca etiketi), TTFT yüzdelik dilim (`Son | P50 | P90 | Ort.`) ve tahmini önbellek tasarrufu ipuçları, hata özetiyle otomatik yeniden deneme sayısı ve çok modelli oturumlar için varsayılan olarak daraltılmış model dağılımı eklendi (#264)
+- `overview` Çapraz filtreleme, tek tıkla detay geçişi ve kompakt 2 kartlı dağılım eklendi: proje, model veya cihaza tıklayarak kapatılabilir filtre çipleri ve eski filtre temizliği ile Genel Bakışı filtreleyin, projeler, modeller ve hatalardan İstekler / Hatalar görünümüne tek tıkla geçin, tam sayfa ve hızlı açılır pencerede sekme değiştirirken Genel Bakış filtre ve görünüm durumunu koruyun, model istatistikleri tablosunda `P50 / P90` TTFT ve token ayrımı ipuçlarını görün, kullanım ve cihaz dağılımlarını yan yana Token / Maliyet kartlarına ayırın ve fiyatlandırılmış istek kapsamı ile paylaşımsız havuz haftalık dönem notlarını görüntüleyin (#275)
+
 ### v2.19.8
 
 **Yeni Özellikler**

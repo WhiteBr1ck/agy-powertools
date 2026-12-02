@@ -224,6 +224,12 @@ Chaque réglage s'applique en temps réel dans **Powertools -> Paramètres** et 
 
 ## Historique des versions
 
+### v2.19.9
+
+**Nouveautés**
+- `composer` Améliore les popovers de contexte et de statistiques de session : sous-catégories de contexte dépliables (avec `skills` dédupliquées et répartition exacte), barre de détail persistante sans saut de mise en page sous le sparkline (sortie, TTFT, nouveaux essais, badge Flux / Bout en bout), infobulles des quantiles TTFT (`Dernier | P50 | P90 | Moy.`) et des économies de cache estimées, compteur de nouveaux essais automatiques avec résumé d'erreurs et répartition par modèle repliée par défaut pour les sessions multimodèles (#264)
+- `overview` Ajoute le filtrage croisé, l'exploration directe et la répartition compacte en 2 cartes : cliquez sur un projet, un modèle ou un appareil pour filtrer l'aperçu avec des puces fermables et le nettoyage automatique des filtres obsolètes, accédez en un clic depuis les projets, modèles et erreurs vers Requêtes / Erreurs, conservez les filtres et l'état de vue lors des changements d'onglet sur la page complète et le panneau rapide, affichez les infobulles TTFT `P50 / P90` et détail des jetons dans le tableau des modèles, séparez les répartitions d'utilisation et par appareil en cartes Jetons / Coûts côte à côte, et affichez les indicateurs de couverture tarifaire ainsi que la note de cycle hebdomadaire hors pool partagé (#275)
+
 ### v2.19.8
 
 **Nouveautés**

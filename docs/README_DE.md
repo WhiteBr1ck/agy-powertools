@@ -224,6 +224,12 @@ Alle Einstellungen greifen sofort unter **Powertools -> Einstellungen** und werd
 
 ## Changelog
 
+### v2.19.9
+
+**Neue Funktionen**
+- `composer` Kontext- und Sitzungsstatistik-Popovers erweitert: aufklappbare Unterkategorien im Kontext (mit deduplizierten `skills` und exakter Aufteilung), dauerhafte Detailleiste ohne Layoutsprung unter dem Sparkline (Ausgabe, TTFT, Wiederholungen, Streaming-/Gesamt-Badge), TTFT-Quantil-Tooltips (`Letzte | P50 | P90 | Durchschn.`), geschätzte Cache-Ersparnis im Tooltip, automatische Wiederholungen mit Fehlerübersicht sowie standardmäßig eingeklappte Modellverteilung bei Sitzungen mit mehreren Modellen (#264)
+- `overview` Kreuzfilterung, Drill-down und kompakte 2-Karten-Verteilung ergänzt: Klick-Filterung nach Projekt, Modell oder Gerät mit schließbaren Filter-Chips und automatischer Bereinigung veralteter Filter, Ein-Klick-Sprung aus Projekten, Modellen und Fehlern in Anfragen / Fehler, Beibehaltung von Filter- und Ansichtsstatus beim Tab-Wechsel auf Vollseite und Schnell-Popover, `P50 / P90` TTFT- und Token-Aufschlüsselung im Modelltabellen-Tooltip, nebeneinander aufgeteilte Token-/Kostenkarten für Nutzung und Geräte sowie Hinweise zu bepreisten Anfragen und Wochenzyklus bei deaktiviertem gemeinsamem Pool (#275)
+
 ### v2.19.8
 
 **Neue Funktionen**

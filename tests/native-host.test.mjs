@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { startNativeIntegration } from '../lib/native-host.mjs';
+import { pricedSession, startNativeIntegration } from '../lib/native-host.mjs';
 
 const origin = 'https://127.0.0.1:54999';
 const fileMethods = ['open', 'openWithList', 'openWith', 'reveal', 'copy', 'path', 'attach'];
@@ -290,4 +290,52 @@ test('Saving pasted text rejects a linked destination directory', async t => {
 
   assert.match((await sendBinding(pasteBinding, pasteMethod, { base64: 'dGVzdA==' })).error, /目录无效/);
   assert.deepEqual(readdirSync(target), []);
+});
+
+test('Issue #264: pricedSession computes cacheSavingsUsd and multi-model breakdown while hiding single-model breakdown and aux calls', () => {
+  const rates = [
+    { model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 },
+    { model: 'gemini-4-hydrogen', input: 1.5, cache: 0.075, output: 7.5 }
+  ];
+  const multiParsed = {
+    turns: [{ stepIndexStart: 0, stepIndexEnd: 10 }],
+    requests: [
+      { stepIndex: 1, model: 'Gemini 4 Neon (High)', inputTokens: 10_000, cacheReadTokens: 400_000, outputTokens: 1_000, tpsMode: 'stream', streamingMs: 10_000, tpsDurationMs: 10_000, durationMs: 10_500, tps: 100 },
+      { stepIndex: 2, model: 'Gemini 4 Neon (Medium)', inputTokens: 5_000, cacheReadTokens: 200_000, outputTokens: 500, tpsMode: 'stream', streamingMs: 5_000, tpsDurationMs: 5_000, durationMs: 5_400, tps: 100 },
+      { stepIndex: 3, model: 'Gemini 4 Hydrogen (High)', inputTokens: 20_000, cacheReadTokens: 100_000, outputTokens: 2_000, tpsMode: 'stream', streamingMs: 10_000, tpsDurationMs: 10_000, durationMs: 10_300, tps: 200 },
+      { stepIndex: 4, kind: 'compaction', role: 'compaction', model: 'Gemini 4 Hydrogen (High)', inputTokens: 50_000, cacheReadTokens: 100_000, outputTokens: 400, durationMs: 20_000, tps: 20 }
+    ]
+  };
+  const priced = pricedSession(multiParsed, rates, { pricingMode: 'standard' });
+  // Cache savings spans all priced requests including compaction: Neon 600k * 2.85 + Hydrogen 200k * 1.425 = 1.71 + 0.285 = 1.995
+  assert.ok(Math.abs(priced.cacheSavingsUsd - 1.995) < 1e-9, `expected 1.995, got ${priced.cacheSavingsUsd}`);
+
+  // Model breakdown merges Neon (High) + Neon (Medium), excludes compaction aux request, sorts by totalTokens desc
+  assert.equal(priced.modelBreakdown.length, 2);
+  assert.equal(priced.modelBreakdown[0].id, 'gemini-4-neon');
+  assert.equal(priced.modelBreakdown[0].shortName, 'Neon');
+  assert.equal(priced.modelBreakdown[0].requestCount, 2);
+  assert.equal(priced.modelBreakdown[0].totalTokens, 616_500);
+  assert.equal(priced.modelBreakdown[0].avgTps, 100);
+  const expectedNeonCost = (15_000 * 3 + 600_000 * 0.15 + 1_500 * 15) / 1e6;
+  assert.ok(Math.abs(priced.modelBreakdown[0].costUsd - expectedNeonCost) < 1e-9);
+
+  assert.equal(priced.modelBreakdown[1].id, 'gemini-4-hydrogen');
+  assert.equal(priced.modelBreakdown[1].shortName, 'Hydrogen');
+  assert.equal(priced.modelBreakdown[1].requestCount, 1);
+  assert.equal(priced.modelBreakdown[1].totalTokens, 122_000);
+  assert.equal(priced.modelBreakdown[1].avgTps, 200);
+
+  // Single-model session (even with an aux compaction on another model) keeps modelBreakdown empty
+  const singleParsed = {
+    turns: [{ stepIndexStart: 0, stepIndexEnd: 10 }],
+    requests: [
+      { stepIndex: 1, model: 'Gemini 4 Neon (High)', inputTokens: 10_000, cacheReadTokens: 0, outputTokens: 500, tps: 90 },
+      { stepIndex: 2, model: 'Gemini 4 Neon (Low)', inputTokens: 5_000, cacheReadTokens: 0, outputTokens: 300, tps: 95 },
+      { stepIndex: 3, kind: 'compaction', role: 'compaction', model: 'Gemini 4 Hydrogen (High)', inputTokens: 50_000, cacheReadTokens: 0, outputTokens: 300, tps: 20 }
+    ]
+  };
+  const singlePriced = pricedSession(singleParsed, rates, { pricingMode: 'standard' });
+  assert.deepEqual(singlePriced.modelBreakdown, []);
+  assert.equal(singlePriced.cacheSavingsUsd, 0);
 });
