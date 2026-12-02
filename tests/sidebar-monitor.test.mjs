@@ -2238,3 +2238,162 @@ test('Issue #202 Part 1: sidebarHideNativeSpinner hides RunningGroup .pt-run-spi
   assert.equal(childSidebarRow.getAttribute('data-agy-sb-running'), null);
 });
 
+test('right-clicking .pt-run-item opens native-menu-backed or fallback conversation context menu at cursor, hides hover card, and works even with fileContextMenu disabled', async () => {
+  const { document, makeEl, body } = createMiniDom();
+  body.appendChild = body.append.bind(body);
+  const docListeners = new Map();
+  document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  document.removeEventListener = (type, fn) => { docListeners.get(type)?.delete(fn); };
+  const emitDoc = (type, evt) => {
+    for (const fn of [...(docListeners.get(type) || [])]) fn(evt);
+  };
+
+  const nav = makeEl('DIV');
+  const customizations = makeEl('A', { attrs: { href: '/customizations' } });
+  nav.append(customizations);
+  body.append(nav);
+
+  const runItemEl = makeEl('A', {
+    className: 'pt-run-item',
+    attrs: { 'data-conversation-id': 'conv-ctx-1', href: '/c/conv-ctx-1' }
+  });
+  const titleSpan = makeEl('SPAN', { className: 'pt-run-title', textContent: 'Ottermind Revenue' });
+  runItemEl.append(titleSpan);
+  body.append(runItemEl);
+
+  const origMatches = runItemEl.matches.bind(runItemEl);
+  runItemEl.matches = sel => sel.split(',').some(p => p.trim() === '.pt-run-item[data-conversation-id]') || origMatches(sel);
+
+  const renderedMenus = [];
+  const unreadCalls = [];
+  const renameCalls = [];
+  const nativeActionCalls = [];
+  let menuMode = 'native';
+
+  const makeExpand = () => {
+    const expand = node => {
+      if (!node || typeof node !== 'object') return node;
+      if (Array.isArray(node)) return node.map(expand);
+      if (typeof node.type === 'function') {
+        if (node.type.prototype?.render) {
+          const inst = new node.type({ ...(node.props || {}), children: node.children });
+          try {
+            return expand(inst.render());
+          } catch {
+            inst.state = node.type.getDerivedStateFromError?.() || { failed: true };
+            return expand(inst.render());
+          }
+        }
+        return expand(node.type({ ...(node.props || {}), children: node.children }));
+      }
+      return { ...node, children: Array.isArray(node.children) ? node.children.map(expand) : node.children };
+    };
+    return expand;
+  };
+
+  const context = vm.createContext({
+    document,
+    window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
+    navigator: { clipboard: { writeText: async () => {} } },
+    location: { pathname: '/c/other' },
+    AbortController,
+    __agyInitialSettings: { enabled: true, fileContextMenu: false, responseBranch: true, sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true },
+    React: {
+      Fragment: Symbol('Fragment'),
+      Component: class Component { constructor(props) { this.props = props; this.state = {}; } },
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useSyncExternalStore: (_, g) => g(),
+      useState: v => [typeof v === 'function' ? v() : v, () => {}],
+      useRef: v => ({ current: v }),
+      useEffect() {}
+    },
+    ReactDOM: {
+      createRoot(mount) {
+        return {
+          render(tree) {
+            if (mount.dataset?.agyPowertoolsRoot === 'conv-menu' || mount.dataset?.agyPowertoolsRoot === 'conv-rename') {
+              renderedMenus.push({ kind: mount.dataset.agyPowertoolsRoot, tree });
+            }
+          },
+          unmount() {}
+        };
+      }
+    },
+    HC: ({ children }) => children,
+    IC: ({ children }) => children,
+    JC: props => ({ type: 'menu', props, children: props.children || [] }),
+    KC: ({ children }) => children,
+    GC: props => ({ type: 'menuitem', props, children: props.children || [] }),
+    dq: props => ({ type: 'icon', props, children: [] }),
+    lHc(id, opts) {
+      if (menuMode === 'throw') throw new Error('hook context missing');
+      if (menuMode === 'empty') return [];
+      return [
+        { id: 'mark-read', label: 'Mark Read', onClick: () => nativeActionCalls.push(['mark-read', id]) },
+        { id: 'rename', label: 'Rename', onClick: () => opts.onRenameClick?.() },
+        { id: 'split', label: 'Split', subItems: [{ id: 'split-right', label: 'Split Right', onClick: () => nativeActionCalls.push(['split-right', id]) }] }
+      ];
+    },
+    __agyNativeAdapter: {
+      wrap: el => el,
+      installPage: () => true,
+      runningConversations: () => [],
+      unreadConversations: () => [{ id: 'conv-ctx-1', title: 'Ottermind Revenue', status: 'unread', updatedAtMs: Date.now() }],
+      conversationSummary: id => ({ id, title: 'Ottermind Revenue', status: 'unread', updatedAtMs: Date.now() }),
+      conversationDirectory: () => ({ byId: {} }),
+      setConversationUnread: async (id, unread) => { unreadCalls.push([id, unread]); },
+      renameConversation: async (id, title) => { renameCalls.push([id, title]); }
+    },
+    __agyPanels: () => ({ Page: () => null, Sidebar: () => null, dispose() {} }),
+    MutationObserver: class { observe() {} disconnect() {} },
+    setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}
+  });
+  vm.runInContext(monitorSrc, context);
+  vm.runInContext(uiSrc, context);
+
+  // 1. Native menu mode: renders Mark Read, Rename, Fork (injected by extendedMenu), Split submenu
+  let prevented = false, stopped = false;
+  emitDoc('contextmenu', { target: titleSpan, clientX: 140, clientY: 220, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(renderedMenus.length, 1);
+  assert.equal(renderedMenus[0].kind, 'conv-menu');
+  const expand = makeExpand();
+  let nodes = collectNodes(expand(renderedMenus[0].tree));
+  assert.ok(nodes.find(n => n.props?.['data-testid'] === 'agy-conv-context-menu'));
+  const markReadItem = nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-mark-read');
+  assert.ok(markReadItem);
+  markReadItem.props.onClick();
+  assert.deepEqual(nativeActionCalls, [['mark-read', 'conv-ctx-1']]);
+  assert.ok(nodes.find(n => n.props?.['data-testid'] === 'agy-fork-session-menu-item'));
+  assert.ok(nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-split'));
+
+  // Clicking Rename opens the standalone ConversationRenameDialog
+  const renameItem = nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-rename');
+  renameItem.props.onClick();
+  assert.equal(renderedMenus.at(-1)?.kind, 'conv-rename');
+  const dialogNodes = collectNodes(expand(renderedMenus.at(-1).tree));
+  assert.ok(dialogNodes.find(n => n.props?.['data-testid'] === 'agy-conv-rename-dialog'));
+  const formNode = dialogNodes.find(n => n.type === 'form');
+  await formNode.props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(renameCalls, [['conv-ctx-1', 'Ottermind Revenue']]);
+
+  // 2. Fallback mode when native menu builder throws: ErrorBoundary gracefully renders fallback menu
+  menuMode = 'throw';
+  emitDoc('contextmenu', { target: titleSpan, clientX: 140, clientY: 220, preventDefault() {}, stopPropagation() {} });
+  assert.equal(renderedMenus.at(-1)?.kind, 'conv-menu');
+  nodes = collectNodes(expand(renderedMenus.at(-1).tree));
+  const fbMarkRead = nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-mark-read');
+  assert.ok(fbMarkRead);
+  assert.ok(nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-copy-name'));
+  assert.ok(nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-copy-id'));
+  fbMarkRead.props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(unreadCalls, [['conv-ctx-1', false]]);
+
+  context.__agyPowertools.dispose();
+});
+

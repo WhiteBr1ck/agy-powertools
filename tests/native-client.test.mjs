@@ -1553,3 +1553,41 @@ test('Issue #289: executionState tags /btw side questions separately from real s
 
   adapter.dispose();
 });
+
+test('renameConversation and setConversationUnread call updateConversationAnnotations with proper annotations', async () => {
+  const calls = [];
+  const svc = {
+    forkConversation: async () => ({}),
+    updateConversationAnnotations: async (ids, annotations, merge) => {
+      calls.push({ ids, annotations, merge });
+    }
+  };
+  const element = { '__reactFiber$fixture': { tag: 10, type: {}, memoizedProps: { value: svc }, return: null } };
+  const context = vm.createContext({
+    document: { querySelector: () => element },
+    YF: { ConversationAnnotationsSchema: { name: 'ConversationAnnotations' } },
+    Wb: (schema, payload) => ({ $schema: schema.name, ...payload })
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+
+  const renamed = await context.__agyNativeAdapter.renameConversation('conv-42', '  New Title  ');
+  assert.equal(renamed, 'New Title');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {
+    ids: ['conv-42'],
+    annotations: { $schema: 'ConversationAnnotations', title: 'New Title' },
+    merge: true
+  });
+
+  await context.__agyNativeAdapter.setConversationUnread('conv-42', true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), {
+    ids: ['conv-42'],
+    annotations: { $schema: 'ConversationAnnotations', markedAsUnread: true },
+    merge: true
+  });
+
+  await context.__agyNativeAdapter.setConversationUnread('conv-42', false);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[2].ids)), ['conv-42']);
+  assert.equal(calls[2].annotations.markedAsUnread, false);
+  assert.equal(typeof calls[2].annotations.lastUserViewTime?.seconds, 'bigint');
+  assert.equal(calls[2].merge, true);
+});
