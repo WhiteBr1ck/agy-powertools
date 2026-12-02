@@ -252,8 +252,12 @@ test('native-client captures ephemeral commit cascade before cancel, preserves p
 
 test('native-client markCommitSignal captures before cancel arrives and hooks secondary lsClient targets', async () => {
   const captured = [];
+  const lsSent = [];
   const lsClient = {
-    sendUserCascadeMessage: async () => ({ ok: true }),
+    sendUserCascadeMessage: async payload => {
+      lsSent.push(payload);
+      return { ok: true };
+    },
     getCascadeTrajectory: async () => ({
       trajectory: {
         generatorMetadata: [{
@@ -273,18 +277,31 @@ test('native-client markCommitSignal captures before cancel arrives and hooks se
   };
   const core = { projectManagementService: { lsClient } };
   const element = { '__reactFiber$f': { tag: 10, memoizedProps: { value: Object.assign(svc, { core }) } } };
+  const I = {
+    CascadeConfigSchema: 'CascadeConfig',
+    CascadePlannerConfigSchema: 'Planner',
+    PromptSectionCustomizationConfigSchema: 'Prompts',
+    PromptSectionSchema: 'Section',
+    CheckpointConfigSchema: 'Checkpoint'
+  };
+  const Wb = (_schema, obj) => ({ ...obj });
+  const tc = (_schema, obj) => ({ ...(obj || {}) });
   const context = vm.createContext({
     document: { querySelector: () => element },
     location: { pathname: '/c/main-chat' },
+    I, Wb, tc,
     setTimeout,
     clearTimeout
   });
   vm.runInContext(nativeClientSource, context);
   const adapter = context.__agyNativeAdapter;
+  adapter.setStageUpdates(true);
   adapter.onCommitRequest(ev => captured.push(ev));
 
   await adapter.markCommitSignal('start', { atMs: Date.now() });
-  await lsClient.sendUserCascadeMessage({ cascadeId: 'ls-ephemeral-1', blocking: false, items: [{ text: 'Write commit message for diff' }] });
+  await lsClient.sendUserCascadeMessage({ cascadeId: 'ls-ephemeral-1', blocking: false, items: [{ text: 'Write commit message for diff' }], cascadeConfig: { plannerConfig: { planModel: 1532 } } });
+  assert.ok(lsSent[0].cascadeConfig?.plannerConfig?.promptSectionCustomizationConfig?.appendPromptSections?.length > 0, 'lsClient commit send must preserve parent prompt sections for cache hit parity');
+  assert.equal(lsSent[0].cascadeConfig?.plannerConfig?.noToolExplanation, false);
   const doneRes = await adapter.markCommitSignal('done', { atMs: Date.now() });
   assert.equal(doneRes.captured, true);
   assert.equal(doneRes.alreadyCaptured, false);
