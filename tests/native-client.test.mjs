@@ -1591,3 +1591,33 @@ test('renameConversation and setConversationUnread call updateConversationAnnota
   assert.equal(typeof calls[2].annotations.lastUserViewTime?.seconds, 'bigint');
   assert.equal(calls[2].merge, true);
 });
+
+test('renameConversation applies immediate optimistic title override until store catches up', async () => {
+  const summaries = {
+    'conv-99': { annotations: { title: 'Old Title' }, summary: 'Old Prompt', status: 1 }
+  };
+  const fakeStore = { getState: () => ({ trajectorySummaries: { summaries } }), dispatch() {}, subscribe: () => () => {} };
+  const svc = {
+    forkConversation: async () => ({}),
+    updateConversationAnnotations: async () => {}
+  };
+  const storeFiber = { tag: 10, type: {}, memoizedProps: { value: { store: fakeStore } }, return: null };
+  const svcFiber = { tag: 10, type: {}, memoizedProps: { value: svc }, return: storeFiber };
+  const element = { '__reactFiber$fixture': svcFiber };
+  const context = vm.createContext({
+    document: { querySelector: () => element },
+    YF: { ConversationAnnotationsSchema: { name: 'ConversationAnnotations' } },
+    Wb: (schema, payload) => ({ $schema: schema.name, ...payload })
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+
+  assert.equal(context.__agyNativeAdapter.conversationDirectory().byId['conv-99'].title, 'Old Title');
+  await context.__agyNativeAdapter.renameConversation('conv-99', 'Fresh Title');
+  assert.equal(context.__agyNativeAdapter.conversationDirectory().byId['conv-99'].title, 'Fresh Title');
+  assert.equal(context.__agyNativeAdapter.conversationSummary('conv-99').title, 'Fresh Title');
+
+  // Once the real store updates to another external title, optimistic override clears automatically
+  summaries['conv-99'] = { annotations: { title: 'External Title' }, summary: 'Old Prompt', status: 1 };
+  assert.equal(context.__agyNativeAdapter.conversationDirectory().byId['conv-99'].title, 'External Title');
+  context.__agyNativeAdapter.dispose();
+});

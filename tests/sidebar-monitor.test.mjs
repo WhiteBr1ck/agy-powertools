@@ -2332,10 +2332,10 @@ test('right-clicking .pt-run-item opens native-menu-backed or fallback conversat
       if (menuMode === 'throw') throw new Error('hook context missing');
       if (menuMode === 'empty') return [];
       return [
-        { id: 'mark-read', label: 'Mark Read', onClick: () => nativeActionCalls.push(['mark-read', id]) },
+        { id: 'mark-read', label: 'Mark Read', onClick: e => { e.stopPropagation(); nativeActionCalls.push(['mark-read', id]); } },
         { id: 'mark-unread', label: 'Mark Unread', disabled: true },
-        { id: 'rename', label: 'Rename', onClick: () => opts.onRenameClick?.() },
-        { id: 'split', label: 'Split', subItems: [{ id: 'split-right', label: 'Split Right', onClick: () => nativeActionCalls.push(['split-right', id]) }] }
+        { id: 'rename', label: 'Rename', onClick: () => { nativeActionCalls.push(['native-inline-rename-ignored', id]); } },
+        { id: 'split', label: 'Split', subItems: [{ id: 'split-right', label: 'Split Right', onClick: e => { e.stopPropagation(); nativeActionCalls.push(['split-right', id]); } }] }
       ];
     },
     __agyNativeAdapter: {
@@ -2367,7 +2367,7 @@ test('right-clicking .pt-run-item opens native-menu-backed or fallback conversat
   assert.ok(nodes.find(n => n.props?.['data-testid'] === 'agy-conv-context-menu'));
   const markReadItem = nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-mark-read');
   assert.ok(markReadItem);
-  markReadItem.props.onClick();
+  markReadItem.props.onClick({ stopPropagation() {} });
   assert.deepEqual(nativeActionCalls, [['mark-read', 'conv-ctx-1']]);
   // Native disabled/handlerless Mark Unread item is automatically enabled and backed by setConversationUnread(id, true)
   const markUnreadItem = nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-mark-unread');
@@ -2380,10 +2380,11 @@ test('right-clicking .pt-run-item opens native-menu-backed or fallback conversat
   assert.ok(nodes.find(n => n.props?.['data-testid'] === 'agy-fork-session-menu-item'));
   assert.ok(nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-split'));
 
-  // Clicking Rename opens the standalone ConversationRenameDialog
+  // Clicking Rename opens the standalone ConversationRenameDialog even if native rename handler ignores onRenameClick
   const renameItem = nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-rename');
-  renameItem.props.onClick();
+  renameItem.props.onClick({ stopPropagation() {} });
   assert.equal(renderedMenus.at(-1)?.kind, 'conv-rename');
+  assert.deepEqual(nativeActionCalls, [['mark-read', 'conv-ctx-1']]);
   const dialogNodes = collectNodes(expand(renderedMenus.at(-1).tree));
   assert.ok(dialogNodes.find(n => n.props?.['data-testid'] === 'agy-conv-rename-dialog'));
   const formNode = dialogNodes.find(n => n.type === 'form');
@@ -2404,5 +2405,44 @@ test('right-clicking .pt-run-item opens native-menu-backed or fallback conversat
   assert.deepEqual(unreadCalls, [['conv-ctx-1', false]]);
 
   context.__agyPowertools.dispose();
+});
+
+test('retained read items in Unread / Running refresh their title from conversationDirectory after rename', () => {
+  const doc = createMiniDom();
+  let currentCid = 'other';
+  let unreadList = [{ id: 'conv-ret-1', title: 'Old Name', status: 'unread', projectName: 'Work', updatedAtMs: 100 }];
+  let dirTitle = 'Old Name';
+  const context = vm.createContext({
+    document: doc,
+    window: { innerWidth: 1280, innerHeight: 800 },
+    React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children }) }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-sidebar-monitor.js', import.meta.url), 'utf8'), context);
+  const monitor = context.__agySidebarMonitor({
+    doc,
+    React: context.React,
+    options: () => ({ enabled: true, sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningBeam: false }),
+    currentId: () => currentCid,
+    adapter: {
+      runningConversations: () => [],
+      unreadConversations: () => unreadList,
+      conversationDirectory: () => ({ byId: { 'conv-ret-1': { id: 'conv-ret-1', title: dirTitle, projectName: 'Work', updatedAtMs: 200 } } })
+    },
+    text: (zh, en) => en
+  });
+
+  // Initial unread snapshot
+  assert.equal(monitor.getGroupItems()[0].title, 'Old Name');
+  // User opens the unread chat -> becomes current + no longer unread -> retained as 'read'
+  currentCid = 'conv-ret-1';
+  unreadList = [];
+  assert.equal(monitor.getGroupItems()[0].status, 'read');
+  assert.equal(monitor.getGroupItems()[0].title, 'Old Name');
+  // User renames the retained chat -> conversationDirectory reflects new title -> retained item refreshes immediately
+  dirTitle = 'Renamed Chat';
+  const afterRename = monitor.getGroupItems();
+  assert.equal(afterRename[0].status, 'read');
+  assert.equal(afterRename[0].title, 'Renamed Chat');
+  monitor.dispose();
 });
 
