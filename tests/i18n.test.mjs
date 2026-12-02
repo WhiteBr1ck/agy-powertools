@@ -2075,3 +2075,42 @@ test('PR #262 Thinking token tooltip localizes cleanly across all 13 languages w
     assert.doesNotMatch(rendered, forbiddenDot, `${lang}: forbidden dot in ${en}`);
   }
 });
+
+test('Codex service tier selector strings localize cleanly across all 13 languages without forbidden dots', () => {
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const doc = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const ctx = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyToZhTw: toZhTw
+  });
+  vm.runInContext(source, ctx);
+  const { uiText } = ctx.__agyI18n;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+
+  const pairs = [
+    ['速度档位', '速度檔位', 'Service tier'],
+    ['跟随配置', '跟隨配置', 'Follow config']
+  ];
+
+  assert.equal(packLanguages.length, 10);
+  for (const [zh, tw, en] of pairs) {
+    assert.equal(toZhTw(zh), tw);
+    assert.equal(uiText(zh, en, 'zh-CN'), zh);
+    assert.equal(uiText(zh, en, 'zh-TW'), tw);
+    assert.equal(uiText(zh, en, 'en'), en);
+    assert.doesNotMatch(zh, forbiddenDot);
+    assert.doesNotMatch(tw, forbiddenDot);
+    assert.doesNotMatch(en, forbiddenDot);
+    for (const lang of packLanguages) {
+      const pack = getLocalePack(lang);
+      ctx.__agyLocalePack = pack;
+      assert.ok(Object.hasOwn(pack.uiEntries, en) && pack.uiEntries[en]?.trim(), `${lang}: missing uiEntries[${en}]`);
+      const rendered = uiText(zh, en, lang);
+      assert.equal(rendered, pack.uiEntries[en], `${lang}: uiText mismatch for ${en}`);
+      assert.notEqual(rendered, en, `${lang}: untranslated ${en}`);
+      assert.doesNotMatch(rendered, forbiddenDot, `${lang}: forbidden dot in ${en}`);
+    }
+  }
+});

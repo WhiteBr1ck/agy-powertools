@@ -384,7 +384,8 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       externalSubagents: false,
       externalWorkerTarget: '',
       externalPermission: 'read-only',
-      externalCodexEffort: ''
+      externalCodexEffort: '',
+      externalCodexServiceTier: ''
     });
 
     let clock = 2_000_000;
@@ -3542,4 +3543,108 @@ test('Direct worker actually retries a terminated response with UND_ERR_SOCKET',
   assert.equal(calls, 2);
   assert.equal(result.ok, true, result.error);
   assert.equal(result.text, 'Recovered after socket interruption');
+});
+
+test('Codex serviceTier inherits externalCodexServiceTier, supports per-call overrides across ask/runWorker/continueWorker, persists in session, and rejects invalid values', async t => {
+  const tmp = makeTempDir('agy-ext-service-tier-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  const wsDir = join(tmp.dir, 'workspace');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalWorkerTarget: 'codex::gpt-6.2-sol',
+    externalPermission: 'workspace-write',
+    externalCodexEffort: 'high',
+    externalCodexServiceTier: 'priority'
+  }), 'utf8');
+
+  const recordedExecCalls = [];
+  const service = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn: async () => ({
+      available: true,
+      path: '/usr/local/bin/codex',
+      version: '0.173.0',
+      source: 'codex-cli',
+      fromPath: true,
+      hasCodexHome: true,
+      defaultModel: 'gpt-6.2-sol',
+      defaultEffort: 'xhigh',
+      defaultServiceTier: 'priority',
+      defaultContextWindow: 250000,
+      models: [{
+        model: 'gpt-6.2-sol',
+        displayName: 'GPT-6.2-Sol',
+        description: '',
+        isDefault: true,
+        defaultReasoningEffort: 'low',
+        supportedReasoningEfforts: [{ reasoningEffort: 'high', description: '' }],
+        defaultServiceTier: '',
+        supportedServiceTiers: [{ serviceTier: 'priority', name: 'Fast', description: '2x speed' }],
+        contextWindow: 250000
+      }]
+    }),
+    runCodexExecFn: async opts => {
+      recordedExecCalls.push({
+        model: opts.model,
+        reasoningEffort: opts.reasoningEffort,
+        serviceTier: opts.serviceTier,
+        sessionId: opts.sessionId || ''
+      });
+      return {
+        threadId: opts.sessionId || 'thread_service_tier_1',
+        resumeCommand: 'codex resume thread_service_tier_1',
+        text: `tier=${opts.serviceTier || 'none'}`,
+        steps: [],
+        touchedFiles: [],
+        usage: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 20, totalTokens: 120 },
+        speedTps: 60
+      };
+    }
+  });
+
+  const listed = await service.listWorkers();
+  assert.equal(listed.configured.serviceTier, 'priority');
+
+  // 1. ask inherits settings.externalCodexServiceTier
+  const askDefault = await service.ask({ prompt: 'Quick check' });
+  assert.equal(askDefault.ok, true);
+  assert.equal(askDefault.serviceTier, 'priority');
+  assert.equal(recordedExecCalls.at(-1).serviceTier, 'priority');
+
+  // 2. ask supports per-call override
+  const askOverride = await service.ask({ prompt: 'Fast check', serviceTier: 'ultrafast' });
+  assert.equal(askOverride.ok, true);
+  assert.equal(askOverride.serviceTier, 'ultrafast');
+  assert.equal(recordedExecCalls.at(-1).serviceTier, 'ultrafast');
+
+  // 3. runWorker inherits setting and persists serviceTier on session
+  const run1 = await service.runWorker({ prompt: 'Do work', cwd: wsDir, role: 'Codex Tier Worker' });
+  assert.equal(run1.ok, true);
+  assert.equal(run1.serviceTier, 'priority');
+  assert.equal(recordedExecCalls.at(-1).serviceTier, 'priority');
+  const detail1 = service.getSessionDetail({ sessionId: run1.sessionId });
+  assert.equal(detail1.session.serviceTier, 'priority');
+
+  // 4. continueWorker reuses session serviceTier and supports override
+  const run2 = await service.continueWorker({ sessionId: run1.sessionId, prompt: 'Continue', cwd: wsDir });
+  assert.equal(run2.ok, true);
+  assert.equal(run2.serviceTier, 'priority');
+  assert.equal(recordedExecCalls.at(-1).serviceTier, 'priority');
+
+  const run3 = await service.continueWorker({ sessionId: run1.sessionId, prompt: 'Override', cwd: wsDir, serviceTier: 'default' });
+  assert.equal(run3.ok, true);
+  assert.equal(run3.serviceTier, 'default');
+  assert.equal(recordedExecCalls.at(-1).serviceTier, 'default');
+
+  // 5. Invalid serviceTier rejected on ask and runWorker
+  const badAsk = await service.ask({ prompt: 'Bad', serviceTier: 'fast;rm' });
+  assert.equal(badAsk.ok, false);
+  assert.equal(badAsk.code, 'invalid-service-tier');
+  const badRun = await service.runWorker({ prompt: 'Bad', cwd: wsDir, serviceTier: 'fast tier' });
+  assert.equal(badRun.ok, false);
+  assert.equal(badRun.code, 'invalid-service-tier');
 });

@@ -15,6 +15,7 @@ import {
   CODEX_MODELS_CACHE_TTL_MS,
   detectCodexBinary,
   inferContextWindowLimit,
+  isValidServiceTier,
   listCodexModels,
   normalizeCodexModelEntry,
   readCodexConfigDefaults,
@@ -385,18 +386,20 @@ test('detectCodexBinary and listCodexModels surface an actionable status when Wi
   assert.equal(recovered.blockedPath, undefined);
 });
 
-test('readCodexConfigDefaults reads only top-level model, model_reasoning_effort, and model_context_window before any [section]', () => {
+test('readCodexConfigDefaults reads only top-level model, model_reasoning_effort, service_tier, and model_context_window before any [section]', () => {
   const sampleToml = [
     '# Codex config',
     'api_key = "sk-top-secret-must-never-be-read"',
     'openai_base_url = "https://secret.example.com/v1"',
     'model = "cpa/GPT-6.2-Astra" # keep exact case',
     'model_reasoning_effort = "xhigh"',
+    'service_tier = "priority" # speed tier',
     'model_context_window = 500_000 # 500k context',
     '',
     '[profiles.other]',
     'model = "should-not-override"',
     'model_reasoning_effort = "low"',
+    'service_tier = "flex"',
     'model_context_window = 128000',
     '',
     '[model_providers.custom]',
@@ -413,9 +416,10 @@ test('readCodexConfigDefaults reads only top-level model, model_reasoning_effort
   assert.deepEqual(parsed, {
     model: 'cpa/GPT-6.2-Astra',
     reasoningEffort: 'xhigh',
+    serviceTier: 'priority',
     contextWindow: 500000
   });
-  assert.equal(Object.keys(parsed).length, 3);
+  assert.equal(Object.keys(parsed).length, 4);
   assert.equal(JSON.stringify(parsed).includes('sk-top-secret'), false);
   assert.equal(JSON.stringify(parsed).includes('secret.example.com'), false);
 });
@@ -1732,4 +1736,94 @@ test('a resumed Codex rollout must change and its activity never extends the ove
   assert.equal(activeChild.killed, false);
   t.mock.timers.tick(80);
   await timedOut;
+});
+
+test('service_tier validation, model catalog discovery, and runCodexExec arg forwarding', async () => {
+  for (const tier of ['default', 'priority', 'fast', 'flex', 'ultrafast']) {
+    assert.equal(isValidServiceTier(tier), true, `${tier} must be valid`);
+  }
+  for (const bad of ['', ' ', 'fast;rm', 'fast tier', 'fast\n', 'a'.repeat(33), null, 42]) {
+    assert.equal(isValidServiceTier(bad), false, `${JSON.stringify(bad)} must be rejected`);
+  }
+
+  const normalized = normalizeCodexModelEntry({
+    id: 'gpt-6.2-sol',
+    displayName: 'GPT-6.2-Sol',
+    defaultServiceTier: 'priority',
+    serviceTiers: [
+      { id: 'priority', name: 'Fast', description: '2x speed \u00b7 increased usage' }
+    ],
+    additionalSpeedTiers: ['fast', 'priority']
+  });
+  assert.equal(normalized.defaultServiceTier, 'priority');
+  assert.deepEqual(normalized.supportedServiceTiers, [
+    { serviceTier: 'priority', name: 'Fast', description: '2x speed / increased usage' },
+    { serviceTier: 'fast', name: '', description: '' }
+  ]);
+
+  const seenArgv = [];
+  const spawnFake = (cmd, args) => {
+    seenArgv.push([cmd, ...args]);
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.exitCode = null;
+    child.signalCode = null;
+    child.killed = false;
+    child.kill = () => { child.killed = true; return true; };
+    setImmediate(() => {
+      child.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'thread_tier_1234' }) + '\n');
+      child.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }) + '\n');
+      child.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } }) + '\n');
+      child.stdout.end();
+      child.exitCode = 0;
+      child.emit('close', 0, null);
+    });
+    return child;
+  };
+
+  await runCodexExec({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'hello',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: 'high',
+    serviceTier: 'ultrafast',
+    platform: 'darwin',
+    spawnFn: spawnFake
+  });
+  assert.deepEqual(seenArgv[0].slice(seenArgv[0].indexOf('-m')), [
+    '-m', 'gpt-6.2-sol',
+    '-c', 'model_reasoning_effort="high"',
+    '-c', 'service_tier="ultrafast"',
+    '-'
+  ]);
+
+  await runCodexExec({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'follow-up',
+    sessionId: 'thread_tier_1234',
+    serviceTier: 'default',
+    platform: 'darwin',
+    spawnFn: spawnFake
+  });
+  assert.equal(seenArgv[1].includes('service_tier="default"'), true);
+
+  await runCodexExec({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'inherit config',
+    platform: 'darwin',
+    spawnFn: spawnFake
+  });
+  assert.equal(seenArgv[2].some(arg => String(arg).includes('service_tier=')), false);
+
+  await assert.rejects(
+    runCodexExec({
+      binPath: '/usr/local/bin/codex',
+      prompt: 'bad tier',
+      serviceTier: 'fast;rm',
+      spawnFn: spawnFake
+    }),
+    { code: 'invalid-service-tier' }
+  );
 });

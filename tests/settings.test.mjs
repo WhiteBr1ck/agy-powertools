@@ -993,17 +993,18 @@ test('PR #155 native-host proxy.detect RPC returns detected proxies locally and 
   assert.equal(/[\u4e00-\u9fff]/.test(JSON.stringify(sshRes.reply)), false);
 });
 
-test('External subagent settings default safely, validate externalCodexEffort, strip legacy collab/effort/review keys, and stay non-portable', () => {
+test('External subagent settings default safely, validate externalCodexEffort and externalCodexServiceTier, strip legacy collab/effort/review keys, and stay non-portable', () => {
   assert.deepEqual([...EXTERNAL_PERMISSIONS], ['read-only', 'workspace-write', 'workspace-exec']);
   assert.equal(DEFAULT_SETTINGS.externalSubagents, false);
   assert.equal(DEFAULT_SETTINGS.externalWorkerTarget, '');
   assert.equal(DEFAULT_SETTINGS.externalPermission, 'read-only');
   assert.equal(DEFAULT_SETTINGS.externalCodexEffort, '');
+  assert.equal(DEFAULT_SETTINGS.externalCodexServiceTier, '');
   assert.equal(Object.hasOwn(DEFAULT_SETTINGS, 'externalCollabMode'), false);
   assert.equal(Object.hasOwn(DEFAULT_SETTINGS, 'externalReasoningEffort'), false);
   assert.equal(Object.hasOwn(DEFAULT_SETTINGS, 'externalReviewTargets'), false);
 
-  for (const key of ['externalSubagents', 'externalWorkerTarget', 'externalPermission', 'externalCodexEffort']) {
+  for (const key of ['externalSubagents', 'externalWorkerTarget', 'externalPermission', 'externalCodexEffort', 'externalCodexServiceTier']) {
     assert.equal(NON_PORTABLE_SETTING_KEYS.has(key), true, `${key} must be non-portable`);
   }
   for (const legacyKey of ['externalCollabMode', 'externalReasoningEffort', 'externalReviewTargets']) {
@@ -1017,6 +1018,7 @@ test('External subagent settings default safely, validate externalCodexEffort, s
     assert.equal(store.get().externalWorkerTarget, '');
     assert.equal(store.get().externalPermission, 'read-only');
     assert.equal(store.get().externalCodexEffort, '');
+    assert.equal(store.get().externalCodexServiceTier, '');
 
     const maxTarget = `prov_${'a'.repeat(195)}`;
     assert.equal(maxTarget.length, 200);
@@ -1024,28 +1026,35 @@ test('External subagent settings default safely, validate externalCodexEffort, s
       externalSubagents: true,
       externalWorkerTarget: `  ${maxTarget}  `,
       externalPermission: 'workspace-write',
-      externalCodexEffort: '  xhigh  '
+      externalCodexEffort: '  xhigh  ',
+      externalCodexServiceTier: '  priority  '
     });
     assert.equal(updated.externalSubagents, true);
     assert.equal(updated.externalWorkerTarget, maxTarget);
     assert.equal(updated.externalPermission, 'workspace-write');
     assert.equal(updated.externalCodexEffort, 'xhigh');
+    assert.equal(updated.externalCodexServiceTier, 'priority');
 
     for (const effort of ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
       assert.equal(store.set({ externalCodexEffort: effort }).externalCodexEffort, effort);
+    }
+    for (const tier of ['', 'default', 'priority', 'fast', 'flex', 'ultrafast']) {
+      assert.equal(store.set({ externalCodexServiceTier: tier }).externalCodexServiceTier, tier);
     }
 
     store.set({
       externalSubagents: true,
       externalWorkerTarget: 'codex::cpa/GPT-6.2-Astra',
       externalPermission: 'workspace-exec',
-      externalCodexEffort: 'ultra'
+      externalCodexEffort: 'ultra',
+      externalCodexServiceTier: 'ultrafast'
     });
     const reloaded = createSettingsStore(dir).get();
     assert.equal(reloaded.externalSubagents, true);
     assert.equal(reloaded.externalWorkerTarget, 'codex::cpa/GPT-6.2-Astra');
     assert.equal(reloaded.externalPermission, 'workspace-exec');
     assert.equal(reloaded.externalCodexEffort, 'ultra');
+    assert.equal(reloaded.externalCodexServiceTier, 'ultrafast');
 
     // Legacy settings.json containing externalCollabMode / externalReasoningEffort / externalReviewTargets loads cleanly and strips removed keys
     writeFileSync(
@@ -1065,6 +1074,7 @@ test('External subagent settings default safely, validate externalCodexEffort, s
     assert.equal(legacyLoaded.externalWorkerTarget, 'codex::cpa/GPT-6.2-Astra');
     assert.equal(legacyLoaded.externalPermission, 'workspace-exec');
     assert.equal(legacyLoaded.externalCodexEffort, 'ultra');
+    assert.equal(legacyLoaded.externalCodexServiceTier, 'ultrafast');
 
     const before = readFileSync(join(dir, 'settings.json'), 'utf8');
     for (const bad of [
@@ -1080,6 +1090,11 @@ test('External subagent settings default safely, validate externalCodexEffort, s
       { externalCodexEffort: 'low medium' },
       { externalCodexEffort: 'high\n' },
       { externalCodexEffort: 42 },
+      { externalCodexServiceTier: 'a'.repeat(33) },
+      { externalCodexServiceTier: 'fast;rm' },
+      { externalCodexServiceTier: 'fast tier' },
+      { externalCodexServiceTier: 'fast\n' },
+      { externalCodexServiceTier: 42 },
       { externalCollabMode: 'on_demand' },
       { externalReasoningEffort: 'high' },
       { externalReviewTargets: ['cli::codex'] }
@@ -1090,7 +1105,7 @@ test('External subagent settings default safely, validate externalCodexEffort, s
 
     // Non-portable exclusion on export & import prevents imported settings from silently enabling subagents/permissions
     const exported = exportSettingsPayload(store.get());
-    for (const key of ['externalSubagents', 'externalWorkerTarget', 'externalPermission', 'externalCodexEffort', 'externalCollabMode', 'externalReasoningEffort', 'externalReviewTargets']) {
+    for (const key of ['externalSubagents', 'externalWorkerTarget', 'externalPermission', 'externalCodexEffort', 'externalCodexServiceTier', 'externalCollabMode', 'externalReasoningEffort', 'externalReviewTargets']) {
       assert.equal(Object.hasOwn(exported.settings, key), false, `exported settings must exclude ${key}`);
     }
     const sanitized = sanitizeImportedSettings({
@@ -1101,6 +1116,7 @@ test('External subagent settings default safely, validate externalCodexEffort, s
         externalWorkerTarget: 'codex::cpa/GPT-6.2-Astra',
         externalPermission: 'workspace-exec',
         externalCodexEffort: 'ultra',
+        externalCodexServiceTier: 'ultrafast',
         externalCollabMode: 'prefer_external',
         externalReasoningEffort: 'high',
         externalReviewTargets: ['cli::codex'],
@@ -1110,7 +1126,7 @@ test('External subagent settings default safely, validate externalCodexEffort, s
     assert.deepEqual(sanitized.patch, { compact: false });
     assert.deepEqual(
       sanitized.skippedKeys.sort(),
-      ['externalCodexEffort', 'externalCollabMode', 'externalPermission', 'externalReasoningEffort', 'externalReviewTargets', 'externalSubagents', 'externalWorkerTarget']
+      ['externalCodexEffort', 'externalCodexServiceTier', 'externalCollabMode', 'externalPermission', 'externalReasoningEffort', 'externalReviewTargets', 'externalSubagents', 'externalWorkerTarget']
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -4704,6 +4704,91 @@ test('Powertools Subagents Context Ring, Context/Speed popovers, Codex terminal 
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(settingsTree)), false);
 });
 
+test('ExternalSubagentsSection shows Codex service tier selector with discovered tiers + presets, updates setting, and clears on switching away from Codex', async () => {
+  const changes = [];
+  const codexCatalog = {
+    available: true,
+    version: '0.173.0',
+    source: 'codex-cli',
+    path: '/opt/homebrew/bin/codex',
+    defaultModel: 'gpt-6.2-sol',
+    defaultEffort: 'xhigh',
+    defaultServiceTier: 'priority',
+    models: [
+      {
+        model: 'gpt-6.2-sol',
+        displayName: 'GPT-6.2-Sol',
+        isDefault: true,
+        defaultReasoningEffort: 'low',
+        supportedReasoningEfforts: [{ reasoningEffort: 'high', description: '' }],
+        defaultServiceTier: '',
+        supportedServiceTiers: [
+          { serviceTier: 'priority', name: 'Fast', description: '2x speed, increased usage' }
+        ]
+      }
+    ]
+  };
+  const providersStore = [
+    { id: 'prov-relay', name: 'Relay', protocol: 'openai', baseUrl: 'https://relay.example/v1', models: ['gpt-6.2-astra'] }
+  ];
+
+  const ui = createPanelHarness(
+    null,
+    {
+      enabled: true,
+      language: 'zh-CN',
+      externalSubagents: true,
+      externalWorkerTarget: '',
+      externalCodexEffort: '',
+      externalCodexServiceTier: '',
+      externalPermission: 'read-only'
+    },
+    {
+      onChange: patch => changes.push(patch),
+      betaProviders: () => providersStore,
+      externalWorkers: () => ({ codex: codexCatalog, providers: providersStore, active: [], recent: [] }),
+      listExternalWorkers: async () => ({ ok: true, enabled: true, codex: codexCatalog, providers: providersStore, activeWorkers: [], recentWorkers: [] })
+    }
+  );
+
+  // Hidden when target is Auto
+  let settingsTree = ui.renderSettings();
+  ui.find(settingsTree, 'agy-settings-cat-beta').props.onClick();
+  settingsTree = ui.renderSettings();
+  let drawer = ui.find(settingsTree, 'agy-setting-row-externalSubagentsOptions');
+  assert.ok(drawer);
+  assert.equal(ui.find(drawer, 'agy-setting-row-externalCodexServiceTier'), null, 'Service tier row hidden when target is Auto');
+
+  // Pick codex::gpt-6.2-sol -> reveals 速度档位 with config default label, discovered priority (Fast), and standard presets
+  ui.find(drawer, 'agy-setting-externalWorkerTarget').props.onClick();
+  settingsTree = ui.renderSettings();
+  ui.find(settingsTree, 'agy-setting-externalWorkerTarget-option-codex::gpt-6.2-sol').props.onClick();
+  settingsTree = ui.renderSettings();
+  drawer = ui.find(settingsTree, 'agy-setting-row-externalSubagentsOptions');
+  const tierRow = ui.find(drawer, 'agy-setting-row-externalCodexServiceTier');
+  assert.ok(tierRow, 'Service tier row appears for Codex targets');
+  assert.ok(ui.collectText(tierRow).includes('速度档位'));
+  assert.ok(ui.collectText(tierRow).includes('跟随配置 (priority)'));
+  assert.ok(ui.collectText(tierRow).includes('priority (Fast)'));
+  for (const tier of ['default', 'priority', 'fast', 'flex', 'ultrafast']) {
+    assert.ok(ui.find(tierRow, `agy-setting-externalCodexServiceTier-${tier}`), `Service tier option ${tier} must appear`);
+  }
+
+  // Pick ultrafast -> persists externalCodexServiceTier
+  ui.find(tierRow, 'agy-setting-externalCodexServiceTier-ultrafast').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalCodexServiceTier: 'ultrafast' });
+
+  // Switch to Direct-API model -> clears stale externalCodexServiceTier and hides row
+  settingsTree = ui.renderSettings();
+  ui.find(settingsTree, 'agy-setting-externalWorkerTarget').props.onClick();
+  settingsTree = ui.renderSettings();
+  ui.find(settingsTree, 'agy-setting-externalWorkerTarget-option-prov-relay::gpt-6.2-astra').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'prov-relay::gpt-6.2-astra', externalCodexServiceTier: '' });
+  settingsTree = ui.renderSettings();
+  assert.equal(ui.find(settingsTree, 'agy-setting-row-externalCodexServiceTier'), null, 'Service tier row hidden for Direct-API models');
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(settingsTree)), false);
+});
+
 test('Docked Subagent Pane, Native Markdown/ErrorBoundary fallback, Native k0 Collapsible, Native User Bubble, and Escape handling work cleanly', () => {
   const nativeMdCalls = [];
   const k0Calls = [];

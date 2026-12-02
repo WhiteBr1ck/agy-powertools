@@ -102,6 +102,10 @@ export const TOOLS = [
           type: 'string',
           description: 'Optional reasoning effort override for Native Codex targets (must match a supported effort for the selected Codex model, e.g. none, minimal, low, medium, high, xhigh, max, ultra).'
         },
+        serviceTier: {
+          type: 'string',
+          description: 'Optional service tier override for Native Codex targets (e.g. default, priority, fast, flex, ultrafast). Omit to inherit externalCodexServiceTier or ~/.codex/config.toml.'
+        },
         timeoutMs: {
           type: 'integer',
           description: 'Optional request timeout in milliseconds.'
@@ -145,6 +149,10 @@ export const TOOLS = [
         reasoningEffort: {
           type: 'string',
           description: 'Optional reasoning effort override for Native Codex targets (e.g. none, minimal, low, medium, high, xhigh, max, ultra).'
+        },
+        serviceTier: {
+          type: 'string',
+          description: 'Optional service tier override for Native Codex targets (e.g. default, priority, fast, flex, ultrafast). Omit to inherit externalCodexServiceTier or ~/.codex/config.toml.'
         },
         maxSteps: {
           type: 'integer',
@@ -237,6 +245,7 @@ function buildStillRunningPayload(sessionId, worker = null, job = null) {
     ...(Number.isFinite(worker?.totalRemoved) ? { totalRemoved: worker.totalRemoved } : {}),
     ...(worker?.codexThreadId ? { codexThreadId: worker.codexThreadId } : {}),
     ...(worker?.reasoningEffort ? { reasoningEffort: worker.reasoningEffort } : {}),
+    ...(worker?.serviceTier ? { serviceTier: worker.serviceTier } : {}),
     resumeCommand: worker?.resumeCommand || '',
     message: STILL_RUNNING_MESSAGE
   };
@@ -295,6 +304,7 @@ function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
       codexSource: session?.codexSource || worker?.codexSource || '',
       codexThreadId: session?.codexThreadId || worker?.codexThreadId || '',
       reasoningEffort: session?.reasoningEffort || worker?.reasoningEffort || '',
+      serviceTier: session?.serviceTier || worker?.serviceTier || '',
       resumeCommand: session?.resumeCommand || worker?.resumeCommand || ''
     } : {}),
     target: session?.target || worker?.target || '',
@@ -646,6 +656,7 @@ export function createExternalAgentMcpServer({
       cwd,
       permission: args.permission,
       reasoningEffort: args.reasoningEffort,
+      serviceTier: args.serviceTier,
       maxSteps: args.maxSteps,
       timeoutMs: workerTimeoutMs,
       ...(args.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: args.idleTimeoutMs }),
@@ -755,6 +766,7 @@ export function createExternalAgentMcpServer({
           prompt: args.prompt,
           systemPrompt: args.systemPrompt,
           reasoningEffort: args.reasoningEffort,
+          serviceTier: args.serviceTier,
           timeoutMs: args.timeoutMs,
           signal
         });
