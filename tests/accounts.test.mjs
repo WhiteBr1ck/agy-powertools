@@ -3567,6 +3567,91 @@ test('Issues #151/#153 & #161: About localizes RATE_LIMITED errors for non-ZH UI
   assert.equal(enUi.collectText(filteredBody).includes('Gemini 3.1 Pro'), false);
 });
 
+test('EventTable renders Commit badge, tooltips, duration, and search filtering for auto-generated commit requests without middle dots', () => {
+  const now = Date.now();
+  const commitDash = {
+    requests: [
+      {
+        id: 'commit-req-1',
+        conversationId: 'ephemeral-commit-1',
+        model: 'Gemini 3.5 Flash (High)',
+        kind: 'commit',
+        role: 'commit',
+        captureSource: 'trajectory',
+        timestampMs: now - 10_000,
+        durationMs: 2400,
+        ttftMs: 500,
+        streamingMs: 1900,
+        tps: 63.2,
+        inputTokens: 2500,
+        cacheReadTokens: 0,
+        cacheHitPercent: 0,
+        outputTokens: 120,
+        costUsd: 0.002,
+        status: 'success'
+      },
+      {
+        id: 'commit-console-1',
+        conversationId: 'commit-console-1',
+        model: '',
+        kind: 'commit',
+        role: 'commit',
+        captureSource: 'console',
+        timestampMs: now - 6_000,
+        durationMs: 18830,
+        ttftMs: null,
+        tps: null,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheHitPercent: null,
+        outputTokens: 0,
+        costUsd: null,
+        status: 'recorded'
+      },
+      {
+        id: 'normal-chat-1',
+        conversationId: 'conv-chat-1',
+        model: 'Gemini 3.1 Pro (High)',
+        role: 'planner',
+        timestampMs: now - 2_000,
+        durationMs: 1800,
+        ttftMs: 400,
+        tps: 75,
+        inputTokens: 1000,
+        cacheReadTokens: 9000,
+        cacheHitPercent: 90,
+        outputTokens: 300,
+        costUsd: 0.01,
+        status: 'success'
+      }
+    ]
+  };
+
+  const zhUi = createPanelHarness(null, { enabled: true, language: 'zh-CN', multiAccount: false });
+  const zhTable = zhUi.renderEventTable(commitDash, false);
+  const zhBadges = zhUi.findAll(zhTable, n => n.props?.['data-testid'] === 'agy-request-commit-badge');
+  assert.equal(zhBadges.length, 2);
+  assert.equal(zhBadges[0].props.className, 'pt-commit-tag');
+  assert.equal(zhUi.collectText(zhBadges[0]).trim(), 'Commit');
+  assert.equal(zhBadges[0].props['data-pt-tip'], '侧边栏提交信息自动生成');
+  assert.match(zhBadges[1].props['data-pt-tip'], /控制台兜底捕获/);
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(zhUi.collectText(zhTable)), false);
+
+  const enUi = createPanelHarness(null, { enabled: true, language: 'en', multiAccount: false });
+  let enTable = enUi.renderEventTable(commitDash, false);
+  const enBadges = enUi.findAll(enTable, n => n.props?.['data-testid'] === 'agy-request-commit-badge');
+  assert.equal(enBadges.length, 2);
+  assert.equal(enBadges[0].props['data-pt-tip'], 'Sidebar auto-generated commit message');
+  assert.equal(enBadges[1].props['data-pt-tip'], 'Sidebar auto-generated commit message (console fallback, no model/token metadata)');
+
+  const searchInput = enUi.findAll(enTable, n => n.type === 'input' && n.props?.type === 'search')[0];
+  searchInput.props.onChange({ target: { value: 'commit' } });
+  enTable = enUi.renderEventTable(commitDash, false);
+  const filteredBody = enUi.findAll(enTable, n => n.type === 'tbody')[0];
+  assert.equal(enUi.findAll(filteredBody, n => n.props?.['data-testid'] === 'agy-request-commit-badge').length, 2);
+  assert.equal(enUi.collectText(filteredBody).includes('Gemini 3.1 Pro'), false);
+});
+
 test('PR #155 NetworkProxySection auto-detect fills verified candidates, clears authDraft on host:port change, preserves auth on same host:port, warns on needsAuth, and guards SSH windows', async () => {
   // 1. Verified candidate on DIFFERENT host:port MUST clear saved authDraft (security!) and stay draft-only (no auto-save)
   const changes = [];
