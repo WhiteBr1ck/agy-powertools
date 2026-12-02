@@ -13946,3 +13946,91 @@ test('Issue #264 composer popovers: context children accordion, TTFT quantiles, 
 
   p.context.__agyPowertools.dispose();
 });
+
+test('refreshAccountQuotas targets capabilities.email when activeId lags and preserves credentialMismatch across local refreshes and edits', async () => {
+  const p = page(true);
+  let capturedEnv = null;
+  let currentEmail = 'beta@example.com';
+  let reportMismatch = true;
+  const calls = [];
+  const baseAccounts = {
+    activeId: 'acct-a',
+    vaultSupported: true,
+    accounts: [
+      { id: 'acct-a', email: 'alpha@example.com', name: 'Alpha', hasCredential: true },
+      { id: 'acct-b', email: 'beta@example.com', name: 'Beta', hasCredential: true }
+    ]
+  };
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.capabilities = () => ({
+    email: currentEmail,
+    name: currentEmail.split('@')[0],
+    plan: 'Google AI Ultra',
+    planId: 'g1-ultra-tier'
+  });
+  p.context.__agyNativeAdapter.service = () => ({
+    retrieveUserQuotaSummary: async () => ({
+      response: {
+        groups: [{
+          displayName: 'Gemini Models',
+          buckets: [{ bucketId: 'gemini-5h', window: '5h', remaining: { case: 'remainingFraction', value: 0.72 }, resetTime: null }]
+        }]
+      }
+    })
+  });
+  p.context.__agyPanels = env => {
+    capturedEnv = env;
+    return { Page: () => null, Sidebar: () => null, AccountSwitcher: () => null, dispose() {} };
+  };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    calls.push(req);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') {
+        p.context.__agyPowertoolsReceive(req.id, { enabled: true, multiAccount: true, composerQuota: true, language: 'zh-CN' });
+      } else if (req.method === 'accounts.list' || req.method === 'accounts.refreshLocalQuotas' || req.method === 'accounts.rename' || req.method === 'accounts.setDisabled' || req.method === 'accounts.reorder' || req.method === 'accounts.remove') {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true, ...baseAccounts });
+      } else if (req.method === 'accounts.syncActive') {
+        p.context.__agyPowertoolsReceive(req.id, reportMismatch
+          ? { ...baseAccounts, credentialMismatch: { uiEmail: 'beta@example.com', credentialEmail: 'alpha@example.com' } }
+          : { ...baseAccounts, activeId: 'acct-b' });
+      } else {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true, estimates: [] });
+      }
+    });
+  };
+  p.context.__agyInitialSettings = { enabled: true, multiAccount: true, composerQuota: true, language: 'zh-CN' };
+  vm.runInContext(source, p.context);
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(capturedEnv);
+  assert.deepEqual(p.context.__agyPowertools.accounts.credentialMismatch, { uiEmail: 'beta@example.com', credentialEmail: 'alpha@example.com' });
+
+  // Refreshing 'acct-b' when capabilities().email matches beta must execute active sync and global local quota refresh
+  const syncBefore = calls.filter(c => c.method === 'accounts.syncActive').length;
+  const mismatchRefresh = await capturedEnv.refreshAccountQuotas('acct-b');
+  assert.equal(mismatchRefresh.ok, false);
+  assert.equal(calls.filter(c => c.method === 'accounts.syncActive').length, syncBefore + 1);
+  assert.equal(calls.filter(c => c.method === 'accounts.refreshLocalQuotas').at(-1).accountId, '');
+  assert.deepEqual(p.context.__agyPowertools.accounts.credentialMismatch, { uiEmail: 'beta@example.com', credentialEmail: 'alpha@example.com' });
+
+  // Metadata edits and inactive local refreshes must NOT clear credentialMismatch
+  await capturedEnv.renameAccount('acct-a', 'Work');
+  assert.deepEqual(p.context.__agyPowertools.accounts.credentialMismatch, { uiEmail: 'beta@example.com', credentialEmail: 'alpha@example.com' });
+  await capturedEnv.setAccountDisabled('acct-a', true);
+  assert.deepEqual(p.context.__agyPowertools.accounts.credentialMismatch, { uiEmail: 'beta@example.com', credentialEmail: 'alpha@example.com' });
+  await capturedEnv.reorderAccounts(['acct-b', 'acct-a']);
+  assert.deepEqual(p.context.__agyPowertools.accounts.credentialMismatch, { uiEmail: 'beta@example.com', credentialEmail: 'alpha@example.com' });
+  await capturedEnv.refreshAccountQuotas('acct-a');
+  assert.equal(calls.filter(c => c.method === 'accounts.refreshLocalQuotas').at(-1).accountId, 'acct-a');
+  assert.deepEqual(p.context.__agyPowertools.accounts.credentialMismatch, { uiEmail: 'beta@example.com', credentialEmail: 'alpha@example.com' });
+  await capturedEnv.removeAccount('acct-a');
+  assert.deepEqual(p.context.__agyPowertools.accounts.credentialMismatch, { uiEmail: 'beta@example.com', credentialEmail: 'alpha@example.com' });
+
+  // Clean active sync clears credentialMismatch
+  reportMismatch = false;
+  await capturedEnv.refreshAccountQuotas('acct-b');
+  assert.equal(p.context.__agyPowertools.accounts.credentialMismatch, undefined);
+
+  p.context.__agyPowertools.dispose();
+});
