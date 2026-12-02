@@ -2333,6 +2333,7 @@ test('right-clicking .pt-run-item opens native-menu-backed or fallback conversat
       if (menuMode === 'empty') return [];
       return [
         { id: 'mark-read', label: 'Mark Read', onClick: () => nativeActionCalls.push(['mark-read', id]) },
+        { id: 'mark-unread', label: 'Mark Unread', disabled: true },
         { id: 'rename', label: 'Rename', onClick: () => opts.onRenameClick?.() },
         { id: 'split', label: 'Split', subItems: [{ id: 'split-right', label: 'Split Right', onClick: () => nativeActionCalls.push(['split-right', id]) }] }
       ];
@@ -2368,6 +2369,14 @@ test('right-clicking .pt-run-item opens native-menu-backed or fallback conversat
   assert.ok(markReadItem);
   markReadItem.props.onClick();
   assert.deepEqual(nativeActionCalls, [['mark-read', 'conv-ctx-1']]);
+  // Native disabled/handlerless Mark Unread item is automatically enabled and backed by setConversationUnread(id, true)
+  const markUnreadItem = nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-mark-unread');
+  assert.ok(markUnreadItem);
+  assert.equal(markUnreadItem.props.disabled, false);
+  markUnreadItem.props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(unreadCalls, [['conv-ctx-1', true]]);
+  unreadCalls.length = 0;
   assert.ok(nodes.find(n => n.props?.['data-testid'] === 'agy-fork-session-menu-item'));
   assert.ok(nodes.find(n => n.props?.['data-testid'] === 'agy-conv-menu-split'));
 
