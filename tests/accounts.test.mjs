@@ -3591,12 +3591,12 @@ test('EventTable renders Commit badge, tooltips, duration, and search filtering 
         status: 'success'
       },
       {
-        id: 'commit-console-1',
-        conversationId: 'commit-console-1',
+        id: 'commit-rpc-1',
+        conversationId: 'commit-rpc-1',
         model: '',
         kind: 'commit',
         role: 'commit',
-        captureSource: 'console',
+        captureSource: 'rpc',
         timestampMs: now - 6_000,
         durationMs: 18830,
         ttftMs: null,
@@ -3634,7 +3634,7 @@ test('EventTable renders Commit badge, tooltips, duration, and search filtering 
   assert.equal(zhBadges[0].props.className, 'pt-commit-tag');
   assert.equal(zhUi.collectText(zhBadges[0]).trim(), 'Commit');
   assert.equal(zhBadges[0].props['data-pt-tip'], '侧边栏提交信息自动生成');
-  assert.match(zhBadges[1].props['data-pt-tip'], /控制台兜底捕获/);
+  assert.match(zhBadges[1].props['data-pt-tip'], /RPC 元数据/);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(zhUi.collectText(zhTable)), false);
 
   const enUi = createPanelHarness(null, { enabled: true, language: 'en', multiAccount: false });
@@ -3642,7 +3642,7 @@ test('EventTable renders Commit badge, tooltips, duration, and search filtering 
   const enBadges = enUi.findAll(enTable, n => n.props?.['data-testid'] === 'agy-request-commit-badge');
   assert.equal(enBadges.length, 2);
   assert.equal(enBadges[0].props['data-pt-tip'], 'Sidebar auto-generated commit message');
-  assert.equal(enBadges[1].props['data-pt-tip'], 'Sidebar auto-generated commit message (console fallback, no model/token metadata)');
+  assert.equal(enBadges[1].props['data-pt-tip'], 'Sidebar auto-generated commit message (RPC metadata only)');
 
   const searchInput = enUi.findAll(enTable, n => n.type === 'input' && n.props?.type === 'search')[0];
   searchInput.props.onChange({ target: { value: 'commit' } });
