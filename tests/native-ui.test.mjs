@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { resolveCurrentAccount } from '../lib/account-helpers.mjs';
 import { getLocalePack } from '../lib/locales/index.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 
@@ -28,7 +29,7 @@ function page(ready = false) {
   const context = vm.createContext({
     document, location: { pathname: '/' }, AbortController,
     React: { createElement() { return {}; } }, ReactDOM: { createRoot() { throw new Error('No DOM roots expected'); } }, HC() {},
-    __agyNativeAdapter: { wrap() {} },
+    __agyNativeAdapter: { wrap() {} }, __agyAccounts: { resolveCurrentAccount },
     MutationObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}
   });
@@ -998,6 +999,16 @@ test('refreshAccount handles out-of-order concurrency, failure retry without 60s
   await passiveDash;
   assert.equal(p.context.__agyPowertools.dashboard.requests[0].id, 'fresh-dash');
   assert.ok(quotaCalls.some(c => c.forceRefresh === true));
+
+  baseAccounts.activeId = 'acct-2';
+  await capturedEnv.loadAccounts();
+  const beforeInactiveRefresh = quotaCalls.length;
+  await capturedEnv.refreshAccountQuotas('acct-2');
+  assert.equal(quotaCalls.length, beforeInactiveRefresh, 'the cached activeId must not fetch another user’s live quota');
+  assert.equal(calls.filter(c => c.method === 'accounts.refreshLocalQuotas').at(-1).accountId, 'acct-2');
+  await capturedEnv.refreshAccountQuotas('acct-1');
+  assert.ok(quotaCalls.length > beforeInactiveRefresh);
+  assert.equal(calls.filter(c => c.method === 'accounts.refreshLocalQuotas').at(-1).accountId, '');
 
   p.context.__agyPowertools.dispose();
 });
@@ -5876,6 +5887,8 @@ test('Issues #115/#116: muted & icon-only composer indicators (main + subagent),
   let quotaFractionGemini = 0.88;
   let quotaFractionGeminiWeekly = 0.42;
   let quotaFractionClaude = 0.14;
+  const account = { id: 'active', email: 'active@example.com' };
+  p.context.__agyNativeAdapter.capabilities = () => account;
   p.context.__agyNativeAdapter.service = () => ({
     retrieveUserQuotaSummary: async () => ({
       response: {
@@ -5961,6 +5974,11 @@ test('Issues #115/#116: muted & icon-only composer indicators (main + subagent),
       if (req.method === 'settings.get') p.context.__agyPowertoolsReceive(req.id, { ...curSettings });
       else if (req.method === 'settings.set') { curSettings = { ...curSettings, ...req.settings }; p.context.__agyPowertoolsReceive(req.id, { ...curSettings }); }
       else if (req.method === 'state') p.context.__agyPowertoolsReceive(req.id, makeState());
+      else if (req.method === 'accounts.list' || req.method === 'accounts.syncActive') {
+        p.context.__agyPowertoolsReceive(req.id, {
+          activeId: account.id, accounts: [account], confirmedQuotaEmail: account.email, canRecordQuota: true
+        });
+      }
       else if (req.method === 'subagents.stats') {
         p.context.__agyPowertoolsReceive(req.id, {
           items: {
@@ -14346,4 +14364,68 @@ test('Issue #289: ComposerHalo working beam lights up for main turns and real su
   assert.equal(currentBeamActive(), 'true', 'real background task with notFullyIdle and no /btw must still light beam');
 
   p.context.__agyPowertools.dispose();
+});
+
+test('live quota stays scoped to the window identity while quota and verification requests are pending', async t => {
+  const p = page(true);
+  const options = { enabled: true, multiAccount: true, composerQuota: true, autoSwitchAccount: true };
+  const accounts = { activeId: 'a', accounts: [
+    { id: 'a', email: 'a@example.com' }, { id: 'b', email: 'b@example.com' }
+  ] };
+  const calls = [];
+  let email = 'a@example.com', env, pendingQuota, pendingSync;
+  const quota = { response: { groups: [{ displayName: 'Gemini', buckets: [{ remainingFraction: 0 }] }] } };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  p.context.__agyInitialSettings = options;
+  p.context.__agyPanels = value => { env = value; return { dispose() {} }; };
+  p.context.__agyNativeAdapter.capabilities = () => ({ email });
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.service = () => ({
+    retrieveUserQuotaSummary: () => new Promise(resolve => { pendingQuota = () => resolve(quota); })
+  });
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    calls.push(req);
+    const reply = data => p.context.__agyPowertoolsReceive(req.id, data);
+    if (req.method === 'accounts.syncActive') { pendingSync = reply; return; }
+    queueMicrotask(() => reply(req.method.startsWith('settings.') ? options :
+      req.method.startsWith('accounts.') ? accounts : {}));
+  };
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools.dispose());
+  await settle();
+
+  pendingQuota();
+  await settle();
+  assert.equal(env.account(), null, 'quota must wait for the credential check');
+  pendingSync({ ...accounts, canRecordQuota: true, confirmedQuotaEmail: email });
+  await settle();
+  assert.equal(env.account().groups.length, 1);
+
+  const count = method => calls.filter(req => req.method === method).length;
+  const observations = count('quota.observe'), candidates = count('accounts.autoSwitchCandidate');
+  const refresh = env.refreshAccountQuotas();
+  await settle();
+  const syncs = count('accounts.syncActive');
+  email = 'b@example.com';
+  assert.equal(env.account(), null, 'cached quota from A is immediately hidden from B');
+  assert.equal(env.accountFetchedAt(), null);
+  assert.equal(env.estimates().length, 0);
+  pendingQuota();
+  await refresh;
+  assert.equal(count('accounts.syncActive'), syncs, 'an A response cannot be saved in B’s slot');
+
+  const mismatched = env.refreshAccountQuotas();
+  await settle();
+  pendingQuota();
+  await settle();
+  pendingSync({ ...accounts, canRecordQuota: false, credentialMismatch: { uiEmail: email } });
+  assert.ok((await mismatched).credentialMismatch);
+  assert.equal(env.accounts().credentialMismatch.uiEmail, email, 'quota timestamp refresh must preserve the mismatch');
+  email = 'a@example.com';
+  assert.equal(env.accounts().credentialMismatch, undefined, 'a warning for B must not follow the window back to A');
+  email = 'b@example.com';
+  assert.equal(env.account(), null);
+  assert.equal(count('quota.observe'), observations);
+  assert.equal(count('accounts.autoSwitchCandidate'), candidates);
 });
