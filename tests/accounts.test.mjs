@@ -4789,6 +4789,133 @@ test('ExternalSubagentsSection shows Codex service tier selector with discovered
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(settingsTree)), false);
 });
 
+test('ExternalSubagentsSection Follow config label prefers configured service_tier over model catalog defaultServiceTier', () => {
+  const models = [
+    {
+      model: 'gpt-6-sol',
+      displayName: 'GPT-6-Sol',
+      isDefault: true,
+      defaultReasoningEffort: 'medium',
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: '' }],
+      defaultServiceTier: 'priority',
+      supportedServiceTiers: [{ serviceTier: 'priority', name: 'Fast', description: '1.5x speed' }]
+    },
+    {
+      model: 'gpt-6.2-sol',
+      displayName: 'GPT-6.2-Sol',
+      isDefault: false,
+      defaultReasoningEffort: 'low',
+      supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }],
+      defaultServiceTier: '',
+      supportedServiceTiers: [{ serviceTier: 'priority', name: 'Fast', description: '2x speed' }]
+    }
+  ];
+
+  // Case 1: config.toml sets service_tier = "default" while selected model advertises defaultServiceTier: "priority" -> shows Follow config (default)
+  const uiConfigured = createPanelHarness(
+    null,
+    {
+      enabled: true,
+      language: 'zh-CN',
+      externalSubagents: true,
+      externalWorkerTarget: 'codex::gpt-6-sol',
+      externalCodexEffort: '',
+      externalCodexServiceTier: '',
+      externalPermission: 'read-only'
+    },
+    {
+      externalWorkers: () => ({
+        codex: {
+          available: true,
+          defaultModel: 'gpt-6-sol',
+          defaultEffort: 'medium',
+          configuredServiceTier: 'default',
+          defaultServiceTier: 'default',
+          models
+        },
+        providers: [],
+        active: [],
+        recent: []
+      })
+    }
+  );
+  let tree = uiConfigured.renderSettings();
+  uiConfigured.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = uiConfigured.renderSettings();
+  const rowConfigured = uiConfigured.find(tree, 'agy-setting-row-externalCodexServiceTier');
+  assert.ok(uiConfigured.collectText(rowConfigured).includes('跟随配置 (default)'), 'Configured tier must take precedence over model catalog default');
+  assert.equal(uiConfigured.collectText(rowConfigured).includes('跟随配置 (priority)'), false);
+
+  // Case 2: config.toml has no service_tier (configuredServiceTier: "") -> selected model without defaultServiceTier does not inherit another model's catalog default
+  const uiUnconfiguredOther = createPanelHarness(
+    null,
+    {
+      enabled: true,
+      language: 'zh-CN',
+      externalSubagents: true,
+      externalWorkerTarget: 'codex::gpt-6.2-sol',
+      externalCodexEffort: '',
+      externalCodexServiceTier: '',
+      externalPermission: 'read-only'
+    },
+    {
+      externalWorkers: () => ({
+        codex: {
+          available: true,
+          defaultModel: 'gpt-6-sol',
+          defaultEffort: 'medium',
+          configuredServiceTier: '',
+          defaultServiceTier: 'priority',
+          models
+        },
+        providers: [],
+        active: [],
+        recent: []
+      })
+    }
+  );
+  tree = uiUnconfiguredOther.renderSettings();
+  uiUnconfiguredOther.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = uiUnconfiguredOther.renderSettings();
+  const rowUnconfigured = uiUnconfiguredOther.find(tree, 'agy-setting-row-externalCodexServiceTier');
+  assert.ok(uiUnconfiguredOther.collectText(rowUnconfigured).includes('跟随配置'));
+  assert.equal(uiUnconfiguredOther.collectText(rowUnconfigured).includes('跟随配置 (priority)'), false);
+
+  // Case 3: config.toml has no service_tier, selected model itself declares defaultServiceTier: "priority" -> falls back to model default
+  const uiModelFallback = createPanelHarness(
+    null,
+    {
+      enabled: true,
+      language: 'zh-CN',
+      externalSubagents: true,
+      externalWorkerTarget: 'codex::gpt-6-sol',
+      externalCodexEffort: '',
+      externalCodexServiceTier: '',
+      externalPermission: 'read-only'
+    },
+    {
+      externalWorkers: () => ({
+        codex: {
+          available: true,
+          defaultModel: 'gpt-6-sol',
+          defaultEffort: 'medium',
+          configuredServiceTier: '',
+          defaultServiceTier: 'priority',
+          models
+        },
+        providers: [],
+        active: [],
+        recent: []
+      })
+    }
+  );
+  tree = uiModelFallback.renderSettings();
+  uiModelFallback.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = uiModelFallback.renderSettings();
+  const rowModelFallback = uiModelFallback.find(tree, 'agy-setting-row-externalCodexServiceTier');
+  assert.ok(uiModelFallback.collectText(rowModelFallback).includes('跟随配置 (priority)'));
+});
+
 test('Docked Subagent Pane, Native Markdown/ErrorBoundary fallback, Native k0 Collapsible, Native User Bubble, and Escape handling work cleanly', () => {
   const nativeMdCalls = [];
   const k0Calls = [];
