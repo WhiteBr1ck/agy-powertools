@@ -109,7 +109,7 @@ test('ephemeral commit store normalizes enum models, upgrades console stubs, ded
   }
 });
 
-test('native-client captures ephemeral commit cascade before cancel, skips chat prompt injection, and restores on dispose', async () => {
+test('native-client captures ephemeral commit cascade before cancel, preserves parent prompt config for cache parity, and restores on dispose', async () => {
   const order = [];
   const sentPayloads = [];
   const captured = [];
@@ -213,17 +213,17 @@ test('native-client captures ephemeral commit cascade before cancel, skips chat 
   assert.equal(captured.length, 0);
   assert.ok(sentPayloads[0].cascadeConfig?.plannerConfig?.promptSectionCustomizationConfig?.appendPromptSections?.length > 0);
 
-  // Ephemeral commit cascade is captured BEFORE cancel and does NOT get chat prompt rules injected
-  await svc.startCascade({ cascadeId: 'ephemeral-commit-045fffea' });
+  // Ephemeral commit cascade is captured BEFORE cancel and preserves parent System Prompt config overrides for cache parity
+  await svc.startCascade({ cascadeId: 'ephemeral-commit-045fffea', trajectoryType: 23 });
   await svc.sendUserCascadeMessage({
     cascadeId: 'ephemeral-commit-045fffea',
     blocking: false,
     items: [{ text: 'Generate a concise git commit message for the following staged changes diff' }],
-    cascadeConfig: { plannerConfig: { requestedModel: 1132 } }
+    cascadeConfig: { plannerConfig: { planModel: 1132 } }
   });
   await svc.cancelCascadeInvocation({ cascadeId: 'ephemeral-commit-045fffea' });
 
-  assert.equal(sentPayloads[1].cascadeConfig?.plannerConfig?.promptSectionCustomizationConfig, undefined);
+  assert.ok(sentPayloads[1].cascadeConfig?.plannerConfig?.promptSectionCustomizationConfig?.appendPromptSections?.length > 0);
   const getIdx = order.indexOf('get:ephemeral-commit-045fffea');
   const cancelIdx = order.indexOf('cancel:ephemeral-commit-045fffea');
   assert.ok(getIdx >= 0 && cancelIdx > getIdx, 'getCascadeTrajectory must run before cancelCascadeInvocation');
@@ -354,12 +354,12 @@ test('native-client filters inherited parent generations on forked commit cascad
                   inputTokens: 4120n,
                   cacheReadTokens: 1880n,
                   outputTokens: 96n,
-                  thinkingTokens: 24n,
-                  responseTokens: 72n
+                  thinkingOutputTokens: 24n,
+                  responseOutputTokens: 72n
                 },
                 timeToFirstToken: { seconds: 0n, nanos: 620000000 },
                 streamingDuration: { seconds: 1n, nanos: 380000000 },
-                responseHeader: { request_id: 'req-forked-commit-real' }
+                customMetadata: { request_id: 'req-forked-commit-real' }
               }
             }
           }
