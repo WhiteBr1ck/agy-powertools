@@ -1827,3 +1827,58 @@ test('service_tier validation, model catalog discovery, and runCodexExec arg for
     { code: 'invalid-service-tier' }
   );
 });
+
+test('listCodexModels does not copy flagged default model serviceTier onto a different configured model', async () => {
+  clearCodexCaches();
+  const makeEnv = () => ({ PATH: '/usr/local/bin', CODEX_HOME: '/tmp/codex-tier-home' });
+  const catalogJson = JSON.stringify({
+    models: [
+      {
+        slug: 'gpt-6.2-sol',
+        display_name: 'GPT-6.2-Sol',
+        is_default: true,
+        default_service_tier: 'priority',
+        supported_service_tiers: [{ service_tier: 'priority', name: 'Fast' }]
+      },
+      {
+        slug: 'gpt-5.4-nano',
+        display_name: 'GPT-5.4-Nano',
+        is_default: false,
+        default_service_tier: ''
+      }
+    ]
+  });
+
+  const runCase = async configToml => {
+    clearCodexCaches();
+    return listCodexModels({
+      force: true,
+      home: '/tmp/fake-home',
+      env: makeEnv(),
+      existsFn: p => p === '/tmp/codex-tier-home/config.toml' || p === '/tmp/codex-tier-home/models_cache.json',
+      readFileFn: p => (p.endsWith('config.toml') ? configToml : catalogJson),
+      statFn: () => ({ size: Buffer.byteLength(catalogJson, 'utf8') }),
+      detectFn: async () => ({ available: true, path: '/usr/local/bin/codex', version: '0.173.0', source: 'codex-cli', fromPath: true, hasCodexHome: true }),
+      spawnFn: () => { throw new Error('skip app-server'); },
+      execFn: async () => ({ ok: false, exitCode: 1, stdout: '', stderr: '' })
+    });
+  };
+
+  // Case 1: config.toml selects tierless gpt-5.4-nano while flagged isDefault model advertises priority -> defaultServiceTier must stay empty
+  const nano = await runCase('model = "gpt-5.4-nano"\n');
+  assert.equal(nano.defaultModel, 'gpt-5.4-nano');
+  assert.equal(nano.configuredServiceTier, '');
+  assert.equal(nano.defaultServiceTier, '');
+
+  // Case 2: config.toml selects an unlisted model with no service_tier -> must not copy flagged default model's priority
+  const unlisted = await runCase('model = "custom-unlisted"\n');
+  assert.equal(unlisted.defaultModel, 'custom-unlisted');
+  assert.equal(unlisted.configuredServiceTier, '');
+  assert.equal(unlisted.defaultServiceTier, '');
+
+  // Case 3: config.toml omits model -> flagged isDefault model IS the resolved default, so its defaultServiceTier applies
+  const flagged = await runCase('\n');
+  assert.equal(flagged.defaultModel, 'gpt-6.2-sol');
+  assert.equal(flagged.configuredServiceTier, '');
+  assert.equal(flagged.defaultServiceTier, 'priority');
+});

@@ -3771,4 +3771,14 @@ test('listWorkers resolves Codex configured serviceTier using explicit config fi
   }), 'utf8');
   listed = await service.listWorkers();
   assert.equal(listed.configured.serviceTier, 'priority');
+
+  // 6. codex::default with tierless configured defaultModel (gpt-5.4-nano) does not copy flagged isDefault model's priority
+  mockCodex = { ...mockCodex, defaultModel: 'gpt-5.4-nano', configuredServiceTier: '', defaultServiceTier: 'priority' };
+  listed = await service.listWorkers();
+  assert.equal(listed.configured.serviceTier, '');
+
+  // 7. codex::default with unlisted configured defaultModel does not copy flagged isDefault model's priority
+  mockCodex = { ...mockCodex, defaultModel: 'custom-unlisted', configuredServiceTier: '', defaultServiceTier: 'priority' };
+  listed = await service.listWorkers();
+  assert.equal(listed.configured.serviceTier, '');
 });
