@@ -339,3 +339,253 @@ test('Issue #264: pricedSession computes cacheSavingsUsd and multi-model breakdo
   assert.deepEqual(singlePriced.modelBreakdown, []);
   assert.equal(singlePriced.cacheSavingsUsd, 0);
 });
+
+test('native-host proxy allowlist RPCs hot-reload router on settings changes, expose router status, and ensure/stop router on relaunch', async t => {
+  const net = await import('node:net');
+  const { createSettingsStore, exportSettingsPayload } = await import('../lib/settings.mjs');
+
+  const upstreamServer = net.createServer(sock => sock.end());
+  await new Promise(resolveListen => upstreamServer.listen(0, '127.0.0.1', resolveListen));
+  t.after(() => new Promise(resolveClose => upstreamServer.close(() => resolveClose())));
+  const openPort = upstreamServer.address().port;
+  const openProxyUrl = `http://127.0.0.1:${openPort}`;
+
+  const closedServer = net.createServer();
+  await new Promise(resolveListen => closedServer.listen(0, '127.0.0.1', resolveListen));
+  const closedPort = closedServer.address().port;
+  await new Promise(resolveClose => closedServer.close(() => resolveClose()));
+  const closedProxyUrl = `http://127.0.0.1:${closedPort}`;
+
+  let settingsStore;
+  const reloadCalls = [];
+  const ensureCalls = [];
+  const stopCalls = [];
+  const relaunchCalls = [];
+  let fakeRouterState = {
+    id: 'agy-powertools-proxy-router',
+    pid: process.pid,
+    host: '127.0.0.1',
+    port: 54321,
+    url: 'http://127.0.0.1:54321',
+    token: 'c'.repeat(48)
+  };
+  let probeReply = {
+    ok: true,
+    pid: process.pid,
+    port: 54321,
+    url: 'http://127.0.0.1:54321',
+    ruleMode: 'allowlist',
+    allowlist: '.google.com',
+    displayUpstream: openProxyUrl,
+    reloadedAt: 123456
+  };
+  let ensureResult = { ok: true, url: 'http://127.0.0.1:54321', port: 54321, pid: process.pid };
+  let relaunchResult = { scheduled: true, confirmed: true, proxyActive: true };
+
+  const dataDirFixture = mkdtempSync(join(tmpdir(), 'agy-host-proxy-settings-'));
+  t.after(() => rmSync(dataDirFixture, { recursive: true, force: true }));
+  settingsStore = createSettingsStore(dataDirFixture);
+  settingsStore.set({
+    enabled: true,
+    proxyEnabled: true,
+    proxyUrl: openProxyUrl,
+    proxyRuleMode: 'allowlist',
+    proxyAllowlist: '.google.com'
+  });
+
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    platform: 'darwin',
+    env: {
+      HTTPS_PROXY: 'http://127.0.0.1:54321',
+      AGY_POWERTOOLS_PROXY_SPEC: `router|${openProxyUrl}|allowlist|auto`
+    },
+    options: {
+      settings: settingsStore,
+      scheduleRelaunch: opts => {
+        relaunchCalls.push(opts);
+        return relaunchResult;
+      },
+      verifyRelaunch: async scheduled => scheduled,
+      proxyRouter: {
+        readState: () => fakeRouterState,
+        probe: async () => probeReply,
+        reload: async dir => { reloadCalls.push(dir); return { ok: true, running: true }; },
+        ensure: async opts => { ensureCalls.push(opts); return ensureResult; },
+        stop: async dir => { stopCalls.push(dir); return { ok: true, stopped: true }; }
+      }
+    }
+  });
+
+  // 1. proxy.status includes router health info in router mode
+  const status1 = await rpc('proxy.status', '');
+  assert.equal(status1.reason, 'active');
+  assert.equal(status1.usesLocalRouter, true);
+  assert.equal(status1.routerActive, true);
+  assert.equal(status1.router.running, true);
+  assert.equal(status1.router.healthy, true);
+  assert.equal(status1.router.portMatch, true);
+  assert.equal(status1.router.port, 54321);
+  assert.equal(status1.router.allowlist, '.google.com');
+
+  // 1b. proxy.status attempts single in-place same-port recovery when router is down; falls back to router-down if unavailable
+  const savedProbeReply = probeReply;
+  const savedRouterState = fakeRouterState;
+  const savedEnsureResult = ensureResult;
+  probeReply = { ok: false, error: 'connection-refused' };
+  ensureResult = { ok: false, error: 'preferred-port-unavailable' };
+  const statusCrashed = await rpc('proxy.status', '');
+  assert.equal(statusCrashed.active, false);
+  assert.equal(statusCrashed.mismatch, true);
+  assert.equal(statusCrashed.reason, 'router-down');
+  assert.equal(statusCrashed.router.running, false);
+  assert.equal(statusCrashed.router.healthy, false);
+  assert.equal(ensureCalls.length, 1);
+  assert.equal(ensureCalls[0].preferredPort, 54321);
+  assert.equal(ensureCalls[0].strictPort, true);
+  assert.equal(relaunchCalls.length, 0);
+
+  // Subsequent poll on same port does NOT retry in-place ensure in a loop
+  const statusCrashed2 = await rpc('proxy.status', '');
+  assert.equal(statusCrashed2.reason, 'router-down');
+  assert.equal(ensureCalls.length, 1);
+
+  fakeRouterState = { ...savedRouterState, port: 59999, url: 'http://127.0.0.1:59999' };
+  probeReply = { ...savedProbeReply, port: 59999, url: 'http://127.0.0.1:59999' };
+  const statusPortMismatch = await rpc('proxy.status', '');
+  assert.equal(statusPortMismatch.active, false);
+  assert.equal(statusPortMismatch.mismatch, true);
+  assert.equal(statusPortMismatch.reason, 'router-down');
+  assert.equal(statusPortMismatch.router.running, true);
+  assert.equal(statusPortMismatch.router.portMatch, false);
+  assert.equal(statusPortMismatch.router.healthy, false);
+
+  // Successful in-place recovery on a fresh host revives on the exact same port with zero relaunch
+  let recoveredAlive = false;
+  const recoverEnsureCalls = [];
+  const { rpc: rpcRecover } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    platform: 'darwin',
+    env: {
+      HTTPS_PROXY: 'http://127.0.0.1:54321',
+      AGY_POWERTOOLS_PROXY_SPEC: `router|${openProxyUrl}|allowlist|auto`
+    },
+    options: {
+      settings: settingsStore,
+      scheduleRelaunch: () => assert.fail('must not relaunch when in-place recovery succeeds'),
+      proxyRouter: {
+        readState: () => (recoveredAlive ? savedRouterState : null),
+        probe: async () => (recoveredAlive ? savedProbeReply : { ok: false }),
+        ensure: async opts => {
+          recoverEnsureCalls.push(opts);
+          recoveredAlive = true;
+          return { ok: true, port: 54321, url: 'http://127.0.0.1:54321', pid: process.pid };
+        },
+        reload: async () => ({ ok: true }),
+        stop: async () => ({ ok: true })
+      }
+    }
+  });
+  const recoveredStatus = await rpcRecover('proxy.status', '');
+  assert.equal(recoverEnsureCalls.length, 1);
+  assert.equal(recoverEnsureCalls[0].preferredPort, 54321);
+  assert.equal(recoverEnsureCalls[0].strictPort, true);
+  assert.equal(recoveredStatus.active, true);
+  assert.equal(recoveredStatus.mismatch, false);
+  assert.equal(recoveredStatus.reason, 'active');
+  assert.equal(recoveredStatus.router.healthy, true);
+
+  fakeRouterState = savedRouterState;
+  probeReply = savedProbeReply;
+  ensureResult = savedEnsureResult;
+  ensureCalls.length = 0;
+
+  // 2. settings.set editing proxyAllowlist triggers non-blocking router reload without mismatch
+  await rpc('settings.set', '', { settings: { proxyAllowlist: '.google.com,.googleapis.com' } });
+  await new Promise(r => setImmediate(r));
+  assert.equal(reloadCalls.length, 1);
+  const statusAfterEdit = await rpc('proxy.status', '');
+  assert.equal(statusAfterEdit.reason, 'active');
+  assert.equal(statusAfterEdit.mismatch, false);
+
+  // Non-proxy settings change does NOT reload router
+  await rpc('settings.set', '', { settings: { language: 'en' } });
+  await new Promise(r => setImmediate(r));
+  assert.equal(reloadCalls.length, 1);
+
+  // 3. settings.import changing proxyRuleMode / proxyAllowlist triggers reload
+  const importPayload = exportSettingsPayload({
+    ...settingsStore.get(),
+    proxyRuleMode: 'allowlist',
+    proxyAllowlist: '.github.com'
+  });
+  const importRes = await rpc('settings.import', '', { payload: importPayload });
+  assert.equal(importRes.settings.proxyAllowlist, '.github.com');
+  await new Promise(r => setImmediate(r));
+  assert.equal(reloadCalls.length, 2);
+
+  // 4. proxy.relaunch in router mode checks upstream reachability first
+  settingsStore.set({ proxyUrl: closedProxyUrl });
+  const unreachableRes = await rpc('proxy.relaunch', '', { force: false });
+  assert.equal(unreachableRes.ok, false);
+  assert.equal(unreachableRes.portUnreachable, true);
+  assert.equal(ensureCalls.length, 0);
+  assert.equal(relaunchCalls.length, 0);
+
+  // 5. proxy.relaunch with reachable upstream ensures router and forwards routerUrl to relaunch
+  settingsStore.set({ proxyUrl: openProxyUrl });
+  const relaunchRouterRes = await rpc('proxy.relaunch', '', { force: false });
+  assert.equal(relaunchRouterRes.ok, true);
+  assert.equal(relaunchRouterRes.usesRouter, true);
+  assert.equal(relaunchRouterRes.routerUrl, 'http://127.0.0.1:54321');
+  assert.equal(ensureCalls.length, 1);
+  assert.equal(relaunchCalls.length, 1);
+  assert.equal(relaunchCalls[0].proxy.routerUrl, 'http://127.0.0.1:54321');
+  assert.equal(stopCalls.length, 0);
+
+  // 6. proxy.relaunch returns routerError cleanly when ensure fails
+  ensureResult = { ok: false, error: 'router-start-timeout' };
+  const routerErrRes = await rpc('proxy.relaunch', '', { force: true });
+  assert.equal(routerErrRes.ok, false);
+  assert.equal(routerErrRes.routerError, true);
+  assert.equal(relaunchCalls.length, 1);
+  ensureResult = { ok: true, url: 'http://127.0.0.1:54321', port: 54321, pid: process.pid };
+
+  // 7. Switching away from router mode (e.g. settings.reset -> bypass & proxyEnabled:false) reloads on reset and stops stale router on relaunch
+  await rpc('settings.reset', '');
+  await new Promise(r => setImmediate(r));
+  assert.equal(reloadCalls.length, 3);
+
+  // Wait out relaunchPendingUntil guard by creating a fresh host or verifying blocked relaunch does not stop router
+  const { rpc: rpc2 } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    platform: 'darwin',
+    env: {},
+    options: {
+      settings: settingsStore,
+      scheduleRelaunch: () => relaunchResult,
+      verifyRelaunch: async scheduled => scheduled,
+      proxyRouter: {
+        readState: () => fakeRouterState,
+        probe: async () => probeReply,
+        reload: async dir => { reloadCalls.push(dir); return { ok: true, running: true }; },
+        ensure: async opts => { ensureCalls.push(opts); return ensureResult; },
+        stop: async dir => { stopCalls.push(dir); return { ok: true, stopped: true }; }
+      }
+    }
+  });
+  relaunchResult = { scheduled: false, confirmed: false, manualRestartRequired: true, reason: 'relaunch-blocked' };
+  const blockedRes = await rpc2('proxy.relaunch', '', { force: true });
+  assert.equal(blockedRes.ok, false);
+  assert.equal(stopCalls.length, 0, 'must not stop router if relaunch was blocked');
+
+  relaunchResult = { scheduled: true, confirmed: true, proxyActive: false };
+  const disableRes = await rpc2('proxy.relaunch', '', { force: true });
+  assert.equal(disableRes.ok, true);
+  assert.equal(disableRes.usesRouter, false);
+  assert.equal(stopCalls.length, 1, 'must stop stale router when relaunching out of router mode');
+
+  // Plain disabled/bypass status omits router field
+  const plainStatus = await rpc2('proxy.status', '');
+  assert.equal(plainStatus.router, undefined);
+});

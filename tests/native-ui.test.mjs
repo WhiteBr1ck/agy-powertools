@@ -14607,3 +14607,419 @@ test('PR #236: Linux viewport guard clamps overflowing X11 bounds and Base UI vi
     nonLinux.p.context.__agyPowertools.dispose();
   }
 });
+
+test('NetworkProxySection rule mode toggle switches between bypass and allowlist, preserves drafts, validates allowlist, supports hot-reload feedback, and indexes search', async () => {
+  const panelsSrc = readFileSync('lib/native-panels.js', 'utf8');
+  const dashboardSrc = readFileSync('lib/dashboard.mjs', 'utf8').replace(/^export /gm, '');
+  const i18nSrc = readFileSync('lib/native-i18n.js', 'utf8');
+  const states = new Map();
+  const effects = new Map();
+  let currentComp = '', slotIdx = 0, effIdx = 0;
+
+  let opts = {
+    enabled: true,
+    language: 'zh-CN',
+    proxyEnabled: true,
+    proxyUrl: 'http://127.0.0.1:7897',
+    proxyRuleMode: 'bypass',
+    proxyBypass: 'localhost,127.0.0.1,::1',
+    proxyAllowlist: '*',
+    proxyForceHttp1: false
+  };
+  let currentProxyStatus = {
+    configured: true,
+    configuredUrl: 'http://127.0.0.1:7897',
+    configuredDisplayUrl: 'http://127.0.0.1:7897',
+    configuredRuleMode: 'bypass',
+    configuredBypass: 'localhost,127.0.0.1,::1',
+    configuredAllowlist: '*',
+    usesLocalRouter: false,
+    active: true,
+    activeDisplayUrl: 'http://127.0.0.1:7897',
+    routerActive: false,
+    mismatch: false,
+    reason: 'active',
+    canRelaunch: true
+  };
+  const changeCalls = [];
+  const ctx = vm.createContext({
+    document: {
+      nodeType: 9,
+      head: { append() {} },
+      body: { append() {} },
+      createElement: () => ({ dataset: {}, setAttribute() {}, remove() {}, style: {} }),
+      createTreeWalker: () => ({ nextNode: () => null }),
+      getElementById: () => null,
+      querySelectorAll: () => []
+    },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    URL,
+    window: { addEventListener() {}, removeEventListener() {} },
+    navigator: { platform: 'MacIntel', userAgent: '' },
+    location: { pathname: '/powertools' },
+    setTimeout: () => 1,
+    clearTimeout() {},
+    __agyToZhTw: toZhTw,
+    React: {
+      Fragment: Symbol('Fragment'),
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useId: () => 'id-proxy-mode',
+      useState: init => {
+        const key = `${currentComp}:${slotIdx++}`;
+        if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init);
+        return [states.get(key), next => { states.set(key, typeof next === 'function' ? next(states.get(key)) : next); }];
+      },
+      useEffect: (fn, deps) => {
+        const key = `${currentComp}:eff:${effIdx++}`;
+        const prev = effects.get(key);
+        const changed = !prev || !Array.isArray(deps) || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]));
+        if (changed) {
+          effects.set(key, Array.isArray(deps) ? [...deps] : null);
+          fn();
+        }
+      },
+      useRef: v => ({ current: v }),
+      useMemo: fn => fn(),
+      useCallback: fn => fn,
+      useSyncExternalStore: (_, g) => g()
+    },
+    HC: ({ children }) => children,
+    IC: ({ children }) => children,
+    JC: ({ children }) => children,
+    KC: ({ children }) => children,
+    GC: ({ children }) => children,
+    kT: ({ children }) => children,
+    lT: ({ children }) => children,
+    mT: ({ children }) => children,
+    nT: props => ({ type: 'menu-item', props, children: props.children || [] }),
+    Uy: props => ({ type: 'button', props, children: props.children || [] }),
+    XP: props => ({ type: 'switch', props, children: [] }),
+    UP: props => ({ type: 'row', props, children: [props.label, props.description, props.rightElement, props.extraContent] }),
+    TP: ({ children }) => ({ type: 'card', props: {}, children }),
+    VP: ({ children }) => ({ type: 'section', props: {}, children }),
+    dq: props => ({ type: 'icon', props, children: [] }),
+    Sy: ({ children }) => children,
+    Wz: ({ children }) => children
+  });
+  vm.runInContext(`(() => { ${dashboardSrc}; globalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels, summarizeDevices, distributionDevices, annotateCacheAnomalies, isBufferedTailFlush, resolveRequestSpeed, robustPeakTps }; })();`, ctx);
+  vm.runInContext(i18nSrc, ctx);
+  vm.runInContext(panelsSrc, ctx);
+
+  const expandStateful = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expandStateful);
+    if (typeof node.type === 'function') {
+      const prevComp = currentComp, prevSlot = slotIdx, prevEff = effIdx;
+      currentComp = node.type.name || 'anon';
+      slotIdx = 0;
+      effIdx = 0;
+      const out = node.type({ ...(node.props || {}), children: node.children });
+      const res = expandStateful(out);
+      currentComp = prevComp;
+      slotIdx = prevSlot;
+      effIdx = prevEff;
+      return res;
+    }
+    return { ...node, children: Array.isArray(node.children) ? node.children.map(expandStateful) : node.children };
+  };
+
+  const panels = ctx.__agyPanels({
+    adapter: { router: () => ({ navigate() {} }) },
+    t: s => s,
+    version: '2.19.9',
+    platform: 'darwin',
+    defaults: { enabled: true, language: 'zh-CN', proxyRuleMode: 'bypass', proxyBypass: 'localhost,127.0.0.1,::1', proxyAllowlist: '*' },
+    project: { name: 'Agy Powertools', githubUrl: '', subscriptionUrl: '' },
+    options: () => opts,
+    dashboard: () => ({ requests: [], errors: [], models: [], summary: {} }),
+    state: () => ({ contextWindow: { maxTokens: 1000000 } }),
+    capabilities: () => ({ email: 'user@example.com', models: [] }),
+    settingsError: () => '',
+    proxyStatus: () => currentProxyStatus,
+    loadProxyStatus: async () => currentProxyStatus,
+    change: async patch => {
+      changeCalls.push(patch);
+      opts = { ...opts, ...patch };
+    },
+    subscribe: () => () => {},
+    revision: () => 0
+  });
+
+  const findByTestId = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) { for (const c of node) { const h = findByTestId(c, id); if (h) return h; } return null; }
+    if (node.props?.['data-testid'] === id) return node;
+    return findByTestId(node.children, id);
+  };
+  const collectText = node => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join('');
+    if (typeof node === 'object') return collectText(node.children);
+    return '';
+  };
+
+  const renderSettings = () => expandStateful({ type: panels.Settings, props: {}, children: [] });
+  let tree = renderSettings();
+  findByTestId(tree, 'agy-settings-cat-accounts').props.onClick();
+  tree = renderSettings();
+
+  // Default state: bypass mode active, bypass input visible, allowlist input absent
+  assert.ok(findByTestId(tree, 'agy-proxy-rule-mode'));
+  assert.equal(findByTestId(tree, 'agy-proxy-rule-mode-bypass').props['aria-pressed'], true);
+  assert.equal(findByTestId(tree, 'agy-proxy-rule-mode-allowlist').props['aria-pressed'], false);
+  assert.equal(findByTestId(tree, 'agy-proxy-bypass-input').props.value, 'localhost,127.0.0.1,::1');
+  assert.equal(findByTestId(tree, 'agy-proxy-allowlist-input'), null);
+
+  // Edit bypass draft, switch to allowlist, verify allowlist default '*' and switch back preserves bypass draft
+  findByTestId(tree, 'agy-proxy-bypass-input').props.onChange({ target: { value: 'localhost,127.0.0.1,::1,.corp.local' } });
+  tree = renderSettings();
+  findByTestId(tree, 'agy-proxy-rule-mode-allowlist').props.onClick();
+  tree = renderSettings();
+  assert.equal(findByTestId(tree, 'agy-proxy-rule-mode-bypass').props['aria-pressed'], false);
+  assert.equal(findByTestId(tree, 'agy-proxy-rule-mode-allowlist').props['aria-pressed'], true);
+  assert.equal(findByTestId(tree, 'agy-proxy-bypass-input'), null);
+  assert.equal(findByTestId(tree, 'agy-proxy-allowlist-input').props.value, '*');
+
+  findByTestId(tree, 'agy-proxy-allowlist-input').props.onChange({ target: { value: '.google.com,.googleapis.com' } });
+  tree = renderSettings();
+  findByTestId(tree, 'agy-proxy-rule-mode-bypass').props.onClick();
+  tree = renderSettings();
+  assert.equal(findByTestId(tree, 'agy-proxy-bypass-input').props.value, 'localhost,127.0.0.1,::1,.corp.local');
+  findByTestId(tree, 'agy-proxy-rule-mode-allowlist').props.onClick();
+  tree = renderSettings();
+  assert.equal(findByTestId(tree, 'agy-proxy-allowlist-input').props.value, '.google.com,.googleapis.com');
+
+  // Unsafe shell chars in allowlist block save and show error feedback
+  findByTestId(tree, 'agy-proxy-allowlist-input').props.onChange({ target: { value: '.google.com|whoami' } });
+  tree = renderSettings();
+  await findByTestId(tree, 'agy-proxy-save-btn').props.onClick();
+  tree = renderSettings();
+  assert.equal(changeCalls.length, 0);
+  assert.equal(findByTestId(tree, 'agy-proxy-feedback').props['data-tone'], 'error');
+
+  // Valid allowlist saves proxyRuleMode, proxyBypass, and proxyAllowlist together
+  findByTestId(tree, 'agy-proxy-allowlist-input').props.onChange({ target: { value: '.google.com,.googleapis.com' } });
+  tree = renderSettings();
+  findByTestId(tree, 'agy-proxy-save-btn').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderSettings();
+  assert.equal(changeCalls.length, 1);
+  assert.deepEqual({ ...changeCalls[0] }, {
+    proxyUrl: 'http://127.0.0.1:7897',
+    proxyRuleMode: 'allowlist',
+    proxyBypass: 'localhost,127.0.0.1,::1,.corp.local',
+    proxyAllowlist: '.google.com,.googleapis.com'
+  });
+  assert.equal(findByTestId(tree, 'agy-proxy-feedback').props['data-tone'], 'ok');
+  assert.match(collectText(findByTestId(tree, 'agy-proxy-feedback')), /重启 Antigravity 后生效/);
+
+  // Hot-reload feedback when already running in local router mode and editing between two non-wildcard allowlists
+  currentProxyStatus = {
+    ...currentProxyStatus,
+    configuredRuleMode: 'allowlist',
+    configuredAllowlist: '.google.com,.googleapis.com',
+    usesLocalRouter: true,
+    routerActive: true,
+    reason: 'active',
+    mismatch: false
+  };
+  findByTestId(tree, 'agy-proxy-allowlist-input').props.onChange({ target: { value: '.google.com,.googleapis.com,.gstatic.com' } });
+  tree = renderSettings();
+  findByTestId(tree, 'agy-proxy-save-btn').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderSettings();
+  assert.equal(changeCalls.length, 2);
+  assert.equal(changeCalls[1].proxyAllowlist, '.google.com,.googleapis.com,.gstatic.com');
+  assert.match(collectText(findByTestId(tree, 'agy-proxy-feedback')), /立即生效/);
+
+  // Empty allowlist string '' is valid and persists cleanly (proxy nothing)
+  findByTestId(tree, 'agy-proxy-allowlist-input').props.onChange({ target: { value: '' } });
+  tree = renderSettings();
+  findByTestId(tree, 'agy-proxy-save-btn').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderSettings();
+  assert.equal(changeCalls.length, 3);
+  assert.equal(changeCalls[2].proxyAllowlist, '');
+  assert.equal(findByTestId(tree, 'agy-proxy-allowlist-input').props.value, '');
+
+  // When router is unhealthy (router-down), status bar shows router-down recovery text (not idle prompt) and save does not claim hot-reload
+  currentProxyStatus = {
+    ...currentProxyStatus,
+    active: false,
+    mismatch: true,
+    reason: 'router-down',
+    routerActive: true,
+    router: { running: false, healthy: false, portMatch: false }
+  };
+  tree = renderSettings();
+  const routerDownBar = findByTestId(tree, 'agy-proxy-status-bar');
+  assert.ok(routerDownBar);
+  assert.equal(routerDownBar.props['data-state'], 'mismatch');
+  assert.match(collectText(routerDownBar), /本地代理分流进程已停止/);
+
+  // Even if reason is active, router.healthy === false must prevent hot-reload-only feedback
+  currentProxyStatus = {
+    ...currentProxyStatus,
+    active: true,
+    mismatch: false,
+    reason: 'active',
+    routerActive: true,
+    router: { running: false, healthy: false }
+  };
+  findByTestId(tree, 'agy-proxy-allowlist-input').props.onChange({ target: { value: '.google.com' } });
+  tree = renderSettings();
+  findByTestId(tree, 'agy-proxy-save-btn').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderSettings();
+  assert.equal(changeCalls.length, 4);
+  assert.match(collectText(findByTestId(tree, 'agy-proxy-feedback')), /重启 Antigravity 后生效/);
+
+  // Settings search indexes allowlist / proxied addresses in Chinese and English
+  const searchInput = findByTestId(tree, 'agy-settings-search');
+  for (const query of ['走代理的地址', 'allowlist', '白名单', 'proxied']) {
+    searchInput.props.onChange({ target: { value: query } });
+    const filtered = renderSettings();
+    assert.ok(findByTestId(filtered, 'agy-proxy-rule-mode'), `Expected search query "${query}" to find NetworkProxySection`);
+  }
+});
+
+test('native-ui proxy defaults, proxyPatch, and proxyBannerIdentity handle proxyRuleMode and proxyAllowlist transitions', async () => {
+  const source = readFileSync('lib/native-ui.js', 'utf8');
+  const p = page(true);
+  const bodyChildren = [];
+  const makeEl = tag => {
+    const el = {
+      tagName: String(tag || 'div').toUpperCase(),
+      dataset: {},
+      style: {},
+      children: [],
+      textContent: '',
+      listeners: new Map(),
+      attrs: new Map(),
+      setAttribute(k, v) { this.attrs.set(k, String(v)); },
+      getAttribute(k) { return this.attrs.get(k) ?? null; },
+      addEventListener(type, fn) { this.listeners.set(type, fn); },
+      append(...nodes) { this.children.push(...nodes); },
+      remove() { const idx = bodyChildren.indexOf(this); if (idx >= 0) bodyChildren.splice(idx, 1); },
+      click() { this.listeners.get('click')?.({ preventDefault() {}, stopPropagation() {} }); }
+    };
+    return el;
+  };
+  p.context.document.createElement = makeEl;
+  p.context.document.body = {
+    append(...nodes) { bodyChildren.push(...nodes); },
+    appendChild(node) { bodyChildren.push(node); return node; },
+    contains: () => true
+  };
+  let envRef = null;
+  p.context.__agyPanels = value => { envRef = value; return { dispose() {} }; };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  let stored = {
+    enabled: true,
+    proxyEnabled: true,
+    proxyUrl: 'http://127.0.0.1:7897',
+    proxyRuleMode: 'bypass',
+    proxyBypass: 'localhost,127.0.0.1,::1',
+    proxyAllowlist: '*',
+    proxyForceHttp1: false,
+    language: 'en'
+  };
+  let statusResp = {
+    configured: true,
+    configuredUrl: 'http://127.0.0.1:7897',
+    configuredDisplayUrl: 'http://127.0.0.1:7897',
+    configuredRuleMode: 'bypass',
+    configuredBypass: 'localhost,127.0.0.1,::1',
+    configuredAllowlist: '*',
+    usesLocalRouter: false,
+    active: false,
+    mismatch: true,
+    reason: 'not-applied',
+    canRelaunch: true
+  };
+  const calls = [];
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    calls.push(req);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') {
+        p.context.__agyPowertoolsReceive(req.id, stored);
+      } else if (req.method === 'settings.set') {
+        stored = { ...stored, ...req.settings };
+        p.context.__agyPowertoolsReceive(req.id, stored);
+      } else if (req.method === 'proxy.status') {
+        p.context.__agyPowertoolsReceive(req.id, statusResp);
+      } else {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true });
+      }
+    });
+  };
+  p.context.__agyInitialSettings = { enabled: true, proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897', language: 'en' };
+  vm.runInContext(source, p.context);
+  await new Promise(r => setTimeout(r, 30));
+
+  // Defaults expose proxyRuleMode and proxyAllowlist
+  assert.equal(envRef.defaults.proxyRuleMode, 'bypass');
+  assert.equal(envRef.defaults.proxyAllowlist, '*');
+
+  const findBanner = () => bodyChildren.find(el => el.dataset.testid === 'agy-proxy-prompt-banner');
+  const findBtn = (root, id) => {
+    if (!root) return null;
+    if (root.dataset?.testid === id) return root;
+    for (const c of root.children || []) { const hit = findBtn(c, id); if (hit) return hit; }
+    return null;
+  };
+  assert.ok(findBanner(), 'Initial proxy banner should appear on mismatch');
+  findBtn(findBanner(), 'agy-proxy-banner-dismiss').click();
+  assert.equal(findBanner(), undefined, 'Dismissing hides banner for current identity');
+
+  // Changing proxyRuleMode / proxyAllowlist triggers proxy.status refresh and shows banner again for new mode
+  const statusCountBefore = calls.filter(c => c.method === 'proxy.status').length;
+  statusResp = {
+    ...statusResp,
+    configuredRuleMode: 'allowlist',
+    configuredAllowlist: '.google.com',
+    usesLocalRouter: true,
+    reason: 'config-changed',
+    mismatch: true
+  };
+  await envRef.change({ proxyRuleMode: 'allowlist', proxyAllowlist: '.google.com' });
+  await new Promise(r => setTimeout(r, 30));
+  assert.ok(calls.filter(c => c.method === 'proxy.status').length > statusCountBefore, 'proxyRuleMode/proxyAllowlist patch must refresh proxy.status');
+  assert.ok(findBanner(), 'Banner should reappear for updated allowlist router mode mismatch');
+
+  // When already active in router mode, editing proxyAllowlist between two non-wildcard lists refreshes status without showing mismatch banner
+  statusResp = {
+    ...statusResp,
+    configuredAllowlist: '.google.com,.googleapis.com',
+    usesLocalRouter: true,
+    routerActive: true,
+    active: true,
+    mismatch: false,
+    reason: 'active'
+  };
+  const statusCountBeforeHotReload = calls.filter(c => c.method === 'proxy.status').length;
+  await envRef.change({ proxyAllowlist: '.google.com,.googleapis.com' });
+  await new Promise(r => setTimeout(r, 30));
+  assert.ok(calls.filter(c => c.method === 'proxy.status').length > statusCountBeforeHotReload, 'proxyAllowlist patch must refresh proxy.status');
+  assert.equal(findBanner(), undefined, 'Active router hot-reload must not show mismatch banner');
+
+  // router-down mismatch displays recovery prompt in floating proxy banner
+  statusResp = {
+    ...statusResp,
+    active: false,
+    mismatch: true,
+    reason: 'router-down',
+    routerActive: true,
+    router: { running: false, healthy: false }
+  };
+  await envRef.loadProxyStatus();
+  const routerDownBanner = findBanner();
+  assert.ok(routerDownBanner, 'router-down mismatch must show recovery banner');
+  assert.match(routerDownBanner.children[0].textContent, /Local proxy router stopped/);
+  assert.equal(findBtn(routerDownBanner, 'agy-proxy-banner-relaunch').textContent, 'Relaunch now');
+
+  p.context.__agyPowertools.dispose();
+});

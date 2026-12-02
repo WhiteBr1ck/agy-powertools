@@ -8,22 +8,38 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  DEFAULT_PROXY_ALLOWLIST,
   DEFAULT_PROXY_BYPASS,
+  DEFAULT_PROXY_RULE_MODE,
+  PROXY_RULE_MODES,
   checkProxyPortOpen,
   chromiumProxyArgs,
+  clearProxyAddressHealth,
   createProxyFetcher,
   httpsGetThroughProxy,
   httpsRequestThroughProxy,
   inspectProxyRuntime,
+  isLoopbackHost,
+  isValidProxyAllowlist,
   isValidProxyBypass,
   isValidProxyUrl,
+  isWildcardAllowlist,
+  markProxyAddressHealth,
   maskProxyUrl,
+  matchesHostRules,
+  needsLocalProxyRouter,
+  normalizeProxyAllowlist,
   normalizeProxyBypass,
+  normalizeProxyRuleMode,
   normalizeProxyUrl,
+  openUpstreamTunnel,
   probeProxyConnectivity,
   proxySpecFromSettings,
   resolveEffectiveProxyConfig,
-  shouldBypassProxy
+  resolveOrderedProxyAddresses,
+  shouldBypassProxy,
+  shouldProxyUrl,
+  shouldUseProxyForTarget
 } from '../lib/proxy.mjs';
 
 function listenTcp(onConnection) {
@@ -1181,5 +1197,356 @@ test('proxy URL normalization preserves password-only auth, maskProxyUrl always 
   } finally {
     await new Promise(resolve => fakeHttpProxy.close(resolve));
     await new Promise(resolve => fakeSocksProxy.close(resolve));
+  }
+});
+
+test('proxy allowlist normalization, rule matching, loopback protection, specKey, and runtime status', () => {
+  assert.deepEqual([...PROXY_RULE_MODES], ['bypass', 'allowlist']);
+  assert.equal(DEFAULT_PROXY_RULE_MODE, 'bypass');
+  assert.equal(DEFAULT_PROXY_ALLOWLIST, '*');
+
+  assert.equal(normalizeProxyRuleMode('allowlist'), 'allowlist');
+  assert.equal(normalizeProxyRuleMode('bypass'), 'bypass');
+  assert.equal(normalizeProxyRuleMode('invalid'), 'bypass');
+
+  assert.equal(normalizeProxyAllowlist('*'), '*');
+  assert.equal(normalizeProxyAllowlist(''), '');
+  assert.equal(normalizeProxyAllowlist('   '), '');
+  assert.equal(normalizeProxyAllowlist('.google.com; *.googleapis.com, .GOOGLE.COM [::1]'), '.google.com,*.googleapis.com,::1');
+  assert.equal(isValidProxyAllowlist(''), true);
+  assert.equal(isValidProxyAllowlist('*'), true);
+  assert.equal(isValidProxyAllowlist('a.example.com"bad'), false);
+  const longValid = Array.from({ length: 80 }, (_, i) => `svc-${String(i).padStart(2, '0')}.example.com`).join(',');
+  assert.ok(longValid.length > 512 && longValid.length <= 2048);
+  assert.equal(isValidProxyAllowlist(longValid), true);
+  assert.equal(isValidProxyAllowlist('a'.repeat(2049)), false);
+
+  assert.equal(isWildcardAllowlist('*'), true);
+  assert.equal(isWildcardAllowlist('googleapis.com, *'), true);
+  assert.equal(isWildcardAllowlist('*.googleapis.com'), false);
+  assert.equal(isWildcardAllowlist(''), false);
+
+  for (const h of ['localhost', '127.0.0.1', '::1', '[::1]', 'api.localhost']) {
+    assert.equal(isLoopbackHost(h), true, `expected loopback: ${h}`);
+    assert.equal(shouldUseProxyForTarget({ host: h, port: 443, ruleMode: 'allowlist', allowlist: '*' }), false);
+    assert.equal(shouldUseProxyForTarget({ host: h, port: 443, ruleMode: 'bypass', bypass: '' }), false);
+  }
+  assert.equal(isLoopbackHost('example.com'), false);
+
+  // Allowlist matching rules
+  assert.equal(matchesHostRules('daily-cloudcode-pa.googleapis.com', 443, '*.googleapis.com'), true);
+  assert.equal(matchesHostRules('googleapis.com', 443, '*.googleapis.com'), false);
+  assert.equal(matchesHostRules('googleapis.com', 443, '.googleapis.com'), true);
+  assert.equal(matchesHostRules('a.googleapis.com', 443, '.googleapis.com'), true);
+  assert.equal(matchesHostRules('10.2.3.4', 8080, '10.0.0.0/8'), true);
+  assert.equal(matchesHostRules('api.example.com', 8443, 'api.example.com:8443'), true);
+  assert.equal(matchesHostRules('api.example.com', 443, 'api.example.com:8443'), false);
+
+  assert.equal(shouldProxyUrl('https://daily-cloudcode-pa.googleapis.com/v1', { ruleMode: 'allowlist', allowlist: '.googleapis.com' }), true);
+  assert.equal(shouldProxyUrl('https://github.com/org/repo', { ruleMode: 'allowlist', allowlist: '.googleapis.com' }), false);
+  assert.equal(shouldProxyUrl('https://github.com/org/repo', { ruleMode: 'allowlist', allowlist: '*' }), true);
+  assert.equal(shouldProxyUrl('https://localhost:8443/v1', { ruleMode: 'allowlist', allowlist: '*' }), false);
+  assert.equal(shouldProxyUrl('https://github.com/org/repo', { ruleMode: 'allowlist', allowlist: '' }), false);
+
+  // Wildcard fast path -> usesRouter: false, specKey stays safe & compact
+  const PROXY_SPEC_VALUE_RE = /^[^\x00-\x1f\x7f'"`\\$&<>]{1,768}$/;
+  const wildcardSpec = proxySpecFromSettings({
+    proxyEnabled: true,
+    proxyUrl: 'http://127.0.0.1:7897',
+    proxyRuleMode: 'allowlist',
+    proxyBypass: '192.168.0.0/16',
+    proxyAllowlist: '*',
+    proxyForceHttp1: false
+  });
+  assert.equal(wildcardSpec.usesRouter, false);
+  assert.equal(needsLocalProxyRouter(wildcardSpec), false);
+  assert.equal(wildcardSpec.bypass, DEFAULT_PROXY_BYPASS);
+  assert.equal(wildcardSpec.specKey, 'http://127.0.0.1:7897|allowlist:*|auto');
+  assert.match(wildcardSpec.specKey, PROXY_SPEC_VALUE_RE);
+
+  // Specific allowlist -> usesRouter: true, specKey omits domain list for hot-reload
+  const routerSpecA = proxySpecFromSettings({
+    proxyEnabled: true,
+    proxyUrl: 'http://user:secret@127.0.0.1:7897',
+    proxyRuleMode: 'allowlist',
+    proxyAllowlist: '.googleapis.com',
+    proxyForceHttp1: true
+  });
+  const routerSpecB = proxySpecFromSettings({
+    proxyEnabled: true,
+    proxyUrl: 'http://user:secret@127.0.0.1:7897',
+    proxyRuleMode: 'allowlist',
+    proxyAllowlist: '.googleapis.com,.google.com,openai.com',
+    proxyForceHttp1: true
+  });
+  assert.equal(routerSpecA.usesRouter, true);
+  assert.equal(needsLocalProxyRouter({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897', proxyRuleMode: 'allowlist', proxyAllowlist: '.googleapis.com' }), true);
+  assert.equal(routerSpecA.specKey, 'router|http://user:secret@127.0.0.1:7897|allowlist|h1');
+  assert.equal(routerSpecA.specKey, routerSpecB.specKey);
+  assert.match(routerSpecA.specKey, PROXY_SPEC_VALUE_RE);
+
+  // chromiumProxyArgs substitutes local routerUrl when usesRouter is true
+  assert.deepEqual(chromiumProxyArgs(routerSpecA, { routerUrl: 'http://127.0.0.1:54321' }), [
+    '--proxy-server=http://127.0.0.1:54321',
+    '--proxy-bypass-list=localhost;127.0.0.1;[::1]'
+  ]);
+
+  // inspectProxyRuntime: hot-reloaded allowlist edit does NOT trigger mismatch; displays masked upstream URL
+  const activeRouter = inspectProxyRuntime(
+    {
+      proxyEnabled: true,
+      proxyUrl: 'http://user:secret@127.0.0.1:7897',
+      proxyRuleMode: 'allowlist',
+      proxyAllowlist: '.googleapis.com,.google.com',
+      proxyForceHttp1: true
+    },
+    {
+      HTTPS_PROXY: 'http://127.0.0.1:54321',
+      GODEBUG: 'http2client=0',
+      AGY_POWERTOOLS_PROXY_SPEC: routerSpecA.specKey
+    }
+  );
+  assert.equal(activeRouter.reason, 'active');
+  assert.equal(activeRouter.mismatch, false);
+  assert.equal(activeRouter.usesLocalRouter, true);
+  assert.equal(activeRouter.routerActive, true);
+  assert.equal(activeRouter.configuredRuleMode, 'allowlist');
+  assert.equal(activeRouter.activeDisplayUrl, 'http://***@127.0.0.1:7897');
+
+  // Switching from router mode back to wildcard '*' or bypass mode triggers config-changed
+  const switchToWildcard = inspectProxyRuntime(
+    {
+      proxyEnabled: true,
+      proxyUrl: 'http://user:secret@127.0.0.1:7897',
+      proxyRuleMode: 'allowlist',
+      proxyAllowlist: '*',
+      proxyForceHttp1: true
+    },
+    {
+      HTTPS_PROXY: 'http://127.0.0.1:54321',
+      GODEBUG: 'http2client=0',
+      AGY_POWERTOOLS_PROXY_SPEC: routerSpecA.specKey
+    }
+  );
+  assert.equal(switchToWildcard.reason, 'config-changed');
+  assert.equal(switchToWildcard.mismatch, true);
+  assert.equal(switchToWildcard.usesLocalRouter, false);
+  assert.equal(switchToWildcard.routerActive, true);
+});
+
+test('createProxyFetcher and openUpstreamTunnel honor proxyRuleMode allowlist', async () => {
+  const seenTargets = [];
+  const mockHttpProxy = await listenTcp(socket => {
+    socket.once('data', chunk => {
+      const text = chunk.toString('utf8');
+      const m = text.match(/^CONNECT\s+([^\s]+)\s+HTTP/i);
+      if (m) seenTargets.push(m[1]);
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      socket.on('data', payload => socket.write(payload));
+    });
+  });
+
+  try {
+    const proxyUrl = `http://127.0.0.1:${mockHttpProxy.port}`;
+    const tunnel = await openUpstreamTunnel(proxyUrl, { targetHost: 'tunnel.test', targetPort: 443, timeoutMs: 3000 });
+    const echoed = await new Promise((resolvePromise, reject) => {
+      tunnel.once('data', chunk => resolvePromise(chunk.toString('utf8')));
+      tunnel.once('error', reject);
+      tunnel.write('ping-tunnel');
+    });
+    tunnel.destroy();
+    assert.equal(echoed, 'ping-tunnel');
+    assert.equal(seenTargets[0], 'tunnel.test:443');
+
+    const directHits = [];
+    const fetcher = createProxyFetcher({
+      proxyUrl,
+      ruleMode: 'allowlist',
+      allowlist: '.googleapis.com',
+      fallback: async url => {
+        directHits.push(String(url));
+        return { ok: true, status: 200, async text() { return 'direct'; } };
+      },
+      strictProxy: true
+    });
+    await fetcher('https://github.com/org/repo');
+    await fetcher('https://localhost:8443/v1');
+    assert.deepEqual(directHits, ['https://github.com/org/repo', 'https://localhost:8443/v1']);
+    assert.equal(seenTargets.length, 1, 'non-allowlisted URLs must stay direct');
+  } finally {
+    await mockHttpProxy.close();
+  }
+});
+
+async function listenDualStackPair(onV4Connection, onV6Connection) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const v4Sockets = new Set();
+    const v6Sockets = new Set();
+    const s4 = net.createServer(sock => {
+      v4Sockets.add(sock);
+      sock.on('error', () => {});
+      sock.once('close', () => v4Sockets.delete(sock));
+      onV4Connection(sock);
+    });
+    await new Promise((res, rej) => { s4.once('error', rej); s4.listen(0, '127.0.0.1', res); });
+    const { port } = s4.address();
+    const s6 = net.createServer(sock => {
+      v6Sockets.add(sock);
+      sock.on('error', () => {});
+      sock.once('close', () => v6Sockets.delete(sock));
+      onV6Connection(sock);
+    });
+    try {
+      await new Promise((res, rej) => {
+        s6.once('error', rej);
+        s6.listen({ port, host: '::1', ipv6Only: true }, res);
+      });
+      return {
+        port,
+        close: async () => {
+          for (const s of v4Sockets) { try { s.destroy(); } catch {} }
+          for (const s of v6Sockets) { try { s.destroy(); } catch {} }
+          await new Promise(done => s4.close(() => done()));
+          await new Promise(done => s6.close(() => done()));
+        }
+      };
+    } catch {
+      await new Promise(done => s4.close(() => done()));
+    }
+  }
+  throw new Error('Could not bind matching 127.0.0.1 and ::1 test ports');
+}
+
+test('openUpstreamTunnel fails over across multi-IP VIPs, caches healthy IP, respects 407/403 noRetry, and honors AbortSignal', async () => {
+  clearProxyAddressHealth();
+
+  // 1. Address health ordering & 60s TTL
+  const mockLookupOrder = async () => [
+    { address: '10.0.0.1', family: 4 },
+    { address: '10.0.0.2', family: 4 },
+    { address: '10.0.0.3', family: 4 }
+  ];
+  const t0 = 1_000_000;
+  markProxyAddressHealth('vip-order.test', 8118, '10.0.0.1', false, t0);
+  markProxyAddressHealth('vip-order.test', 8118, '10.0.0.3', true, t0 + 10);
+  const ordered = await resolveOrderedProxyAddresses('vip-order.test', 8118, { lookup: mockLookupOrder, now: t0 + 1000 });
+  assert.deepEqual(ordered.map(c => c.address), ['10.0.0.3', '10.0.0.2', '10.0.0.1']);
+  // Expired after 60s -> original DNS order restored
+  const expired = await resolveOrderedProxyAddresses('vip-order.test', 8118, { lookup: mockLookupOrder, now: t0 + 70_000 });
+  assert.deepEqual(expired.map(c => c.address), ['10.0.0.1', '10.0.0.2', '10.0.0.3']);
+
+  // 2. Real multi-IP failover: 127.0.0.1 stalls on CONNECT, ::1 succeeds
+  let stalledHits = 0;
+  let healthyHits = 0;
+  let v4Mode = 'stall';
+  const pair = await listenDualStackPair(
+    sock => {
+      stalledHits++;
+      if (v4Mode === '407') {
+        sock.once('data', () => sock.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n'));
+      } else if (v4Mode === '403') {
+        sock.once('data', () => sock.end('HTTP/1.1 403 Forbidden\r\n\r\n'));
+      }
+      // In 'stall' mode, accept TCP and never reply to CONNECT
+    },
+    sock => {
+      healthyHits++;
+      sock.once('data', () => {
+        sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        sock.on('data', chunk => sock.write(chunk));
+      });
+    }
+  );
+
+  const dualLookup = async () => [
+    { address: '127.0.0.1', family: 4 },
+    { address: '::1', family: 6 }
+  ];
+
+  try {
+    // Attempt 1: hits stalled 127.0.0.1 -> times out in ~120ms -> fails over to ::1 and succeeds
+    const sock1 = await openUpstreamTunnel(`http://multi-vip.test:${pair.port}`, {
+      targetHost: 'oauth2.googleapis.com',
+      targetPort: 443,
+      timeoutMs: 2500,
+      perAttemptTimeoutMs: 120,
+      lookup: dualLookup
+    });
+    const echo1 = await new Promise((res, rej) => {
+      sock1.once('data', d => res(d.toString('utf8')));
+      sock1.once('error', rej);
+      sock1.write('first');
+    });
+    sock1.destroy();
+    assert.equal(echo1, 'first');
+    assert.equal(stalledHits, 1);
+    assert.equal(healthyHits, 1);
+
+    // Attempt 2: cached healthy ::1 is tried FIRST, stalled 127.0.0.1 is NOT touched!
+    const sock2 = await openUpstreamTunnel(`http://multi-vip.test:${pair.port}`, {
+      targetHost: 'oauth2.googleapis.com',
+      targetPort: 443,
+      timeoutMs: 2500,
+      perAttemptTimeoutMs: 120,
+      lookup: dualLookup
+    });
+    const echo2 = await new Promise((res, rej) => {
+      sock2.once('data', d => res(d.toString('utf8')));
+      sock2.once('error', rej);
+      sock2.write('second');
+    });
+    sock2.destroy();
+    assert.equal(echo2, 'second');
+    assert.equal(stalledHits, 1, 'cached healthy IP must be dialed on attempt #1 without hitting degraded IP');
+    assert.equal(healthyHits, 2);
+
+    // 3. HTTP 407 and 403 rejections must NOT retry remaining candidates
+    clearProxyAddressHealth();
+    v4Mode = '407';
+    await assert.rejects(
+      () => openUpstreamTunnel(`http://auth-reject.test:${pair.port}`, {
+        targetHost: 'example.com',
+        targetPort: 443,
+        timeoutMs: 2000,
+        perAttemptTimeoutMs: 200,
+        lookup: dualLookup
+      }),
+      /407/
+    );
+    assert.equal(healthyHits, 2, '407 must not fail over to second candidate');
+
+    v4Mode = '403';
+    await assert.rejects(
+      () => openUpstreamTunnel(`http://forbid-reject.test:${pair.port}`, {
+        targetHost: 'example.com',
+        targetPort: 443,
+        timeoutMs: 2000,
+        perAttemptTimeoutMs: 200,
+        lookup: dualLookup
+      }),
+      /403/
+    );
+    assert.equal(healthyHits, 2, '403 must not fail over to second candidate');
+
+    // 4. Caller AbortSignal aborts immediately without trying remaining candidates
+    clearProxyAddressHealth();
+    v4Mode = 'stall';
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(new Error('caller-cancelled')), 50);
+    await assert.rejects(
+      () => openUpstreamTunnel(`http://abort-vip.test:${pair.port}`, {
+        targetHost: 'example.com',
+        targetPort: 443,
+        timeoutMs: 2000,
+        perAttemptTimeoutMs: 500,
+        signal: ac.signal,
+        lookup: dualLookup
+      }),
+      /caller-cancelled/
+    );
+    assert.equal(healthyHits, 2, 'aborted call must not try fallback candidate');
+  } finally {
+    clearProxyAddressHealth();
+    await pair.close();
   }
 });

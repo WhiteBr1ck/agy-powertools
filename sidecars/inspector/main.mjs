@@ -8,10 +8,108 @@ import { installationPaths } from '../../lib/lifecycle.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS } from '../../lib/settings.mjs';
 import { createExchangeRateStore } from '../../lib/pricing.mjs';
 import { configureLaunchers, createColdStartRelaunchCoordinator, isRemoteSshEnvironment, manualLaunchCommand, maybePromptPostUpdateRelaunch, recordDebugPortReady, recordProxyReady, resetProxyAutoRelaunchCircuit, scheduleRelaunchWithDebugPort, verifyRelaunchStarted } from '../../lib/launcher.mjs';
-import { checkProxyPortOpen, inspectProxyRuntime } from '../../lib/proxy.mjs';
+import { checkProxyPortOpen, inspectProxyRuntime, proxySpecFromSettings } from '../../lib/proxy.mjs';
+import { ensureProxyRouter, probeProxyRouter, readProxyRouterState, reloadProxyRouter, stopProxyRouter } from '../../lib/proxy-router.mjs';
 import { startSidecarWebUi } from '../../lib/sidecar-ui.mjs';
 import { checkForUpdates } from '../../lib/updates.mjs';
 import { startUpdate, updateStatus } from '../../lib/update-manager.mjs';
+
+export function needsBootProxyRelaunch(runtime) {
+  return Boolean(
+    runtime?.configured && (
+      runtime.reason === 'not-applied' ||
+      (!runtime.managedByPowertools && runtime.reason === 'config-changed')
+    )
+  );
+}
+
+export function parseLoopbackRouterPort(rawUrl = '') {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'http:') return 0;
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost') return 0;
+    const port = Number(parsed.port);
+    return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function createProxyRouterInPlaceRecovery({
+  dataDir,
+  execPath = process.execPath,
+  readState = readProxyRouterState,
+  probe = probeProxyRouter,
+  ensure = ensureProxyRouter,
+  onRecovered
+} = {}) {
+  const attemptedPorts = new Set();
+  const inFlightByPort = new Map();
+
+  const inspectRouter = async runtime => {
+    const state = readState(dataDir);
+    const probed = state ? await Promise.resolve(probe(state)).catch(() => null) : null;
+    const running = Boolean(probed?.ok);
+    const routerUrl = probed?.url || state?.url || '';
+    const portMatch = !runtime?.routerActive || !runtime?.activeUrl || !routerUrl
+      ? running
+      : runtime.activeUrl === routerUrl;
+    return {
+      running,
+      healthy: running && portMatch,
+      portMatch,
+      pid: probed?.pid || state?.pid || null,
+      port: probed?.port || state?.port || null,
+      url: routerUrl,
+      ruleMode: probed?.ruleMode || '',
+      allowlist: probed?.allowlist ?? '',
+      displayUpstream: probed?.displayUpstream || '',
+      reloadedAt: probed?.reloadedAt || 0
+    };
+  };
+
+  const checkOrRecover = async runtime => {
+    if (!runtime || (!runtime.usesLocalRouter && !runtime.routerActive)) {
+      return { healthy: true, recovered: false, router: null };
+    }
+    const router = await inspectRouter(runtime);
+    if (router.healthy || runtime.reason !== 'active' || !runtime.routerActive) {
+      return { healthy: router.healthy, recovered: false, router };
+    }
+    const port = parseLoopbackRouterPort(runtime.activeUrl);
+    if (!port) {
+      return { healthy: false, recovered: false, router };
+    }
+    if (inFlightByPort.has(port)) {
+      return inFlightByPort.get(port);
+    }
+    if (attemptedPorts.has(port)) {
+      return { healthy: false, recovered: false, router };
+    }
+    attemptedPorts.add(port);
+    const job = (async () => {
+      const ensured = await Promise.resolve(
+        ensure({ dataDir, execPath, preferredPort: port, strictPort: true })
+      ).catch(err => ({ ok: false, error: err?.message || 'router-start-failed' }));
+      if (ensured?.ok && (ensured.port === port || ensured.url === runtime.activeUrl)) {
+        const refreshed = await inspectRouter(runtime);
+        if (refreshed.healthy) {
+          try { onRecovered?.(); } catch {}
+          return { healthy: true, recovered: true, router: refreshed };
+        }
+        return { healthy: false, recovered: false, router: refreshed };
+      }
+      return { healthy: false, recovered: false, router };
+    })().finally(() => {
+      inFlightByPort.delete(port);
+    });
+    inFlightByPort.set(port, job);
+    return job;
+  };
+
+  return { checkOrRecover };
+}
 
 export { getAppDataDir, listRecentConversations, resolveConversationId, parseSessionData, exportTranscript };
 
@@ -43,8 +141,13 @@ if (isDirectRun) {
   const proxyRetryTimers = [];
   let deferredProxyAfterDebugPort = false;
   let bootProxyLastReason = '';
-  const needsBootProxyRelaunch = runtime =>
-    Boolean(runtime?.configured && (runtime.reason === 'not-applied' || (!runtime.managedByPowertools && runtime.reason === 'config-changed')));
+  const routerRecovery = createProxyRouterInPlaceRecovery({
+    dataDir: paths.data,
+    execPath: process.execPath,
+    onRecovered: () => {
+      try { recordProxyReady({ dataDir: paths.data }); } catch {}
+    }
+  });
   const attemptBootProxy = async (attempt = 0) => {
     if (remoteSsh || relaunchCoordinator.isScheduled()) return;
     const cur = settings.get();
@@ -82,8 +185,14 @@ if (isDirectRun) {
   if (!remoteSsh) {
     const bootSettings = settings.get();
     const bootProxy = inspectProxyRuntime(bootSettings, process.env);
-    if (bootProxy.reason === 'active') {
+    if (bootProxy.reason === 'active' && !bootProxy.routerActive) {
       try { recordProxyReady({ dataDir: paths.data }); } catch {}
+    } else if (bootProxy.reason === 'active' && bootProxy.routerActive) {
+      void routerRecovery.checkOrRecover(bootProxy).then(res => {
+        if (res.healthy) {
+          try { recordProxyReady({ dataDir: paths.data }); } catch {}
+        }
+      });
     } else if (bootSettings.enabled !== false && needsBootProxyRelaunch(bootProxy)) {
       void attemptBootProxy(0);
     }
@@ -102,6 +211,13 @@ if (isDirectRun) {
       const needsProxy = Boolean(runtime && needsBootProxyRelaunch(runtime));
       if (!wasConnected) {
         try { recordDebugPortReady({ dataDir: paths.data, preserveBlocked: needsProxy }); } catch {}
+      }
+      if (!remoteSsh && runtime?.reason === 'active' && runtime?.routerActive) {
+        void routerRecovery.checkOrRecover(runtime).then(res => {
+          if (res.healthy) {
+            try { recordProxyReady({ dataDir: paths.data }); } catch {}
+          }
+        });
       }
       if (
         !remoteSsh &&
@@ -146,6 +262,17 @@ if (isDirectRun) {
     getStatus: async () => {
       const current = settings.get();
       const health = await stop.health();
+      let proxy = remoteSsh ? null : inspectProxyRuntime(current, process.env);
+      if (proxy && (proxy.usesLocalRouter || proxy.routerActive)) {
+        const check = await routerRecovery.checkOrRecover(proxy);
+        const router = check.router;
+        const routerDown = Boolean(proxy.reason === 'active' && proxy.routerActive && router && !router.healthy);
+        proxy = {
+          ...proxy,
+          ...(routerDown ? { active: false, mismatch: true, reason: 'router-down' } : {}),
+          ...(router ? { router } : {})
+        };
+      }
       return {
         healthy: health.healthy,
         compatibilityError: health.compatibilityError || '',
@@ -157,15 +284,33 @@ if (isDirectRun) {
         macAutoRelaunch: current.macAutoRelaunch !== false,
         mode: remoteSsh ? 'ssh-remote' : 'local',
         manualCommand: remoteSsh ? '' : manualLaunchCommand({ home: paths.home }),
-        proxy: remoteSsh ? null : inspectProxyRuntime(current, process.env),
+        proxy,
         update: updateStatus(paths.home, version)
       };
     },
     onRelaunch: async () => {
       if (remoteSsh) return { scheduled: false, reason: 'ssh-remote' };
+      const current = settings.get();
+      const spec = proxySpecFromSettings(current);
+      let routerUrl = '';
+      if (spec.usesRouter) {
+        const ensured = await ensureProxyRouter({ dataDir: paths.data, execPath: process.execPath }).catch(err => ({ ok: false, error: err?.message }));
+        if (!ensured?.ok || !ensured?.url) {
+          return { scheduled: false, reason: ensured?.reason || 'router-start-failed', error: ensured?.error || '' };
+        }
+        routerUrl = ensured.url;
+      }
       try { resetProxyAutoRelaunchCircuit(paths.data); } catch {}
-      const scheduled = scheduleRelaunchWithDebugPort({ dataDir: paths.data, home: paths.home });
-      return verifyRelaunchStarted(scheduled, { dataDir: paths.data });
+      const scheduled = scheduleRelaunchWithDebugPort({
+        dataDir: paths.data,
+        home: paths.home,
+        ...(routerUrl ? { proxy: { ...current, routerUrl } } : {})
+      });
+      const verified = await verifyRelaunchStarted(scheduled, { dataDir: paths.data });
+      if (verified?.scheduled && !spec.usesRouter) {
+        await stopProxyRouter(paths.data).catch(() => {});
+      }
+      return verified;
     },
     onSetSettings: patch => {
       const prev = settings.get();
@@ -180,6 +325,20 @@ if (isDirectRun) {
         nextPatch.betaSidebarTitleTranslateSince = Date.now();
       }
       const next = settings.set(nextPatch);
+      if (
+        prev.proxyEnabled !== next.proxyEnabled ||
+        prev.proxyUrl !== next.proxyUrl ||
+        prev.proxyRuleMode !== next.proxyRuleMode ||
+        prev.proxyBypass !== next.proxyBypass ||
+        prev.proxyAllowlist !== next.proxyAllowlist ||
+        prev.proxyForceHttp1 !== next.proxyForceHttp1
+      ) {
+        try {
+          if (readProxyRouterState(paths.data)) {
+            void reloadProxyRouter(paths.data).catch(() => {});
+          }
+        } catch {}
+      }
       if (prev.betaThinkingTranslate && !next.betaThinkingTranslate) stop.purgeTranslateCache?.();
       stop.syncTitleRenamer?.();
       if (next.currency && next.currency !== 'USD') void fxStore.refresh({ currency: next.currency }).catch(() => {});

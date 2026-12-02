@@ -784,6 +784,146 @@ test('Windows real .lnk integration: WScript.Shell properties, configureLauncher
   }
 });
 
+test('scripts/launch-windows.mjs supports allowlist wildcard fast path, dry-run router plans without spawning, and live router launch', async () => {
+  const { PROXY_ROUTER_ID, proxyRouterStatePath } = await import('../lib/proxy-router.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'agy-win-allowlist-'));
+  try {
+    const home = join(root, 'home');
+    const dataDir = join(root, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    const store = createSettingsStore(dataDir);
+    const exe = join(home, 'AppData', 'Local', 'Programs', 'antigravity', 'Antigravity.exe');
+
+    // 1. Allowlist wildcard (*) fast path reuses upstream proxy directly with no router spawn
+    const wildcardSettings = store.set({
+      proxyEnabled: true,
+      proxyUrl: 'http://127.0.0.1:7897',
+      proxyRuleMode: 'allowlist',
+      proxyBypass: '.ignored.local',
+      proxyAllowlist: '*',
+      proxyForceHttp1: false
+    });
+    let wildcardEnsureCalls = 0;
+    const wildcardRes = launchWindowsDirect({
+      platform: 'win32',
+      home,
+      dataDir,
+      targetExe: exe,
+      env: {},
+      ensureRouter: () => { wildcardEnsureCalls++; return { ok: true, url: 'http://127.0.0.1:59999' }; },
+      spawnProcess: () => ({ pid: 1001, on() {}, unref() {} })
+    });
+    assert.equal(wildcardEnsureCalls, 0);
+    assert.equal(wildcardRes.plan.proxy.usesRouter, false);
+    assert.equal(wildcardRes.plan.env.HTTPS_PROXY, 'http://127.0.0.1:7897');
+    assert.equal(wildcardRes.plan.env.NO_PROXY, 'localhost,127.0.0.1,::1');
+    assert.equal(wildcardRes.plan.env.AGY_POWERTOOLS_PROXY_SPEC, 'http://127.0.0.1:7897|allowlist:*|auto');
+    assert.equal(inspectProxyRuntime(wildcardSettings, wildcardRes.plan.env).reason, 'active');
+
+    // 2. Allowlist specific domains: dryRun never spawns router and redacts upstream credentials in sanitized output
+    const routerSettings = store.set({
+      proxyEnabled: true,
+      proxyUrl: 'socks5h://carol:secret-pass@127.0.0.1:7897',
+      proxyRuleMode: 'allowlist',
+      proxyAllowlist: '.google.com,.googleapis.com',
+      proxyForceHttp1: true
+    });
+    let dryEnsureCalls = 0;
+    const dryRes = launchWindowsDirect({
+      platform: 'win32',
+      home,
+      dataDir,
+      targetExe: exe,
+      env: {},
+      dryRun: true,
+      ensureRouter: () => { dryEnsureCalls++; return { ok: true, url: 'http://127.0.0.1:54321' }; },
+      spawnProcess: () => assert.fail('must not spawn in dryRun')
+    });
+    assert.equal(dryEnsureCalls, 0);
+    assert.equal(dryRes.plan.proxy.usesRouter, true);
+    assert.equal(dryRes.plan.proxy.routerPending, true);
+    assert.equal(dryRes.plan.proxy.routerUrl, 'http://127.0.0.1:0');
+    assert.deepEqual(dryRes.plan.args, [
+      '--remote-debugging-port=0',
+      '--proxy-server=http://127.0.0.1:0',
+      '--proxy-bypass-list=localhost;127.0.0.1;[::1]'
+    ]);
+    const safeDry = sanitizeWindowsLaunchPlanForOutput(dryRes.plan);
+    assert.equal(JSON.stringify(safeDry).includes('secret-pass'), false);
+    assert.equal(safeDry.proxy.displayUrl, 'socks5h://***@127.0.0.1:7897');
+    assert.equal(safeDry.proxy.usesRouter, true);
+    assert.equal(safeDry.proxy.routerPending, true);
+    assert.equal(safeDry.proxyEnv.AGY_POWERTOOLS_PROXY_SPEC, 'router|socks5h://***@127.0.0.1:7897|allowlist|h1');
+
+    // 3. Existing healthy state file is read by buildWindowsDirectLaunchPlan without spawning
+    writeFileSync(proxyRouterStatePath(dataDir), JSON.stringify({
+      id: PROXY_ROUTER_ID,
+      pid: process.pid,
+      host: '127.0.0.1',
+      port: 52345,
+      token: 'b'.repeat(48),
+      settingsPath: join(dataDir, 'settings.json'),
+      startedAt: Date.now()
+    }), 'utf8');
+    const statePlan = buildWindowsDirectLaunchPlan({ platform: 'win32', home, dataDir, targetExe: exe, env: {} });
+    assert.equal(statePlan.proxy.routerPending, false);
+    assert.equal(statePlan.proxy.routerUrl, 'http://127.0.0.1:52345');
+    assert.equal(statePlan.env.HTTPS_PROXY, 'http://127.0.0.1:52345');
+
+    // 4. Real launch ensures router, clears stale mixed-case proxy env, and injects live router URL
+    const ensureCalls = [];
+    const spawnCalls = [];
+    const liveRes = launchWindowsDirect({
+      platform: 'win32',
+      home,
+      dataDir,
+      targetExe: exe,
+      env: { Http_Proxy: 'http://stale:8080', HTTPS_PROXY: 'http://old:8080' },
+      ensureRouter(opts) {
+        ensureCalls.push(opts);
+        return { ok: true, url: 'http://127.0.0.1:56789', port: 56789, pid: process.pid };
+      },
+      spawnProcess(cmd, args, opts) {
+        spawnCalls.push({ cmd, args, opts });
+        return { pid: 9001, on() {}, unref() {} };
+      }
+    });
+    assert.equal(ensureCalls.length, 1);
+    assert.equal(spawnCalls.length, 1);
+    assert.equal(liveRes.pid, 9001);
+    assert.equal(liveRes.plan.proxy.routerPending, false);
+    assert.equal(liveRes.plan.proxy.routerUrl, 'http://127.0.0.1:56789');
+    assert.equal(spawnCalls[0].opts.env.Http_Proxy, undefined);
+    assert.equal(spawnCalls[0].opts.env.HTTPS_PROXY, 'http://127.0.0.1:56789');
+    assert.equal(spawnCalls[0].opts.env.NO_PROXY, 'localhost,127.0.0.1,::1');
+    assert.deepEqual(spawnCalls[0].args, [
+      '--remote-debugging-port=0',
+      '--proxy-server=http://127.0.0.1:56789',
+      '--proxy-bypass-list=localhost;127.0.0.1;[::1]'
+    ]);
+    const rtLive = inspectProxyRuntime(routerSettings, spawnCalls[0].opts.env);
+    assert.equal(rtLive.reason, 'active');
+    assert.equal(rtLive.routerActive, true);
+    assert.equal(rtLive.activeDisplayUrl, 'socks5h://***@127.0.0.1:7897');
+
+    // 5. Router start failure aborts launch clearly
+    assert.throws(
+      () => launchWindowsDirect({
+        platform: 'win32',
+        home,
+        dataDir,
+        targetExe: exe,
+        env: {},
+        ensureRouter: () => ({ ok: false, error: 'router-spawn-failed' }),
+        spawnProcess: () => assert.fail('must not spawn when router fails')
+      }),
+      /Failed to start local proxy router: router-spawn-failed/
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('Windows direct launcher source and tests contain zero middle dots and zero hardcoded local paths', () => {
   const files = [
     join('scripts', 'launch-windows.mjs'),

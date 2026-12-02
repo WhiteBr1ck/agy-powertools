@@ -5,7 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEBUG_FLAG, resolveAntigravityExecutable } from '../lib/launcher.mjs';
-import { chromiumProxyArgs, maskProxyUrl, proxySpecFromSettings } from '../lib/proxy.mjs';
+import { chromiumProxyArgs, DEFAULT_PROXY_BYPASS, maskProxyUrl, normalizeProxyUrl, proxySpecFromSettings } from '../lib/proxy.mjs';
+import { ensureProxyRouterSync, readProxyRouterState } from '../lib/proxy-router.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
 
 const SCRUB_ENV_EXACT = new Set([
@@ -39,23 +40,56 @@ const PROXY_URL_ENV_KEYS = new Set([
   'all_proxy'
 ]);
 
-export function buildWindowsProxyEnv(spec) {
-  if (!spec?.enabled || !spec?.url) return {};
+function resolveEffectiveWindowsProxyTarget(spec, { dataDir, routerUrl = '' } = {}) {
+  if (!spec?.enabled || !spec?.url) {
+    return { effectiveUrl: '', routerUrl: '', routerPending: false };
+  }
+  if (!spec.usesRouter) {
+    return { effectiveUrl: spec.url, routerUrl: '', routerPending: false };
+  }
+  const explicit = typeof routerUrl === 'string' ? routerUrl.trim() : '';
+  if (explicit) {
+    const normalized = normalizeProxyUrl(explicit) || explicit;
+    return { effectiveUrl: normalized, routerUrl: normalized, routerPending: false };
+  }
+  const existing = dataDir ? readProxyRouterState(dataDir) : null;
+  if (existing?.url) {
+    return { effectiveUrl: existing.url, routerUrl: existing.url, routerPending: false };
+  }
+  return { effectiveUrl: 'http://127.0.0.1:0', routerUrl: 'http://127.0.0.1:0', routerPending: true };
+}
+
+function buildWindowsChromiumProxyArgs(spec, target) {
+  if (!spec?.enabled || !spec?.url) return [];
+  if (spec.usesRouter && target?.routerPending) {
+    return [
+      '--proxy-server=http://127.0.0.1:0',
+      '--proxy-bypass-list=localhost;127.0.0.1;[::1]'
+    ];
+  }
+  return chromiumProxyArgs(spec, spec.usesRouter ? { routerUrl: target?.routerUrl } : undefined);
+}
+
+export function buildWindowsProxyEnv(spec, { routerUrl } = {}) {
+  if (!spec?.enabled) return {};
+  const proxyUrl = spec.usesRouter ? (routerUrl || spec.routerUrl || '') : spec.url;
+  if (!proxyUrl) return {};
+  const bypass = spec.usesRouter ? DEFAULT_PROXY_BYPASS : spec.bypass;
   return {
-    HTTP_PROXY: spec.url,
-    HTTPS_PROXY: spec.url,
-    ALL_PROXY: spec.url,
-    http_proxy: spec.url,
-    https_proxy: spec.url,
-    all_proxy: spec.url,
-    NO_PROXY: spec.bypass,
-    no_proxy: spec.bypass,
+    HTTP_PROXY: proxyUrl,
+    HTTPS_PROXY: proxyUrl,
+    ALL_PROXY: proxyUrl,
+    http_proxy: proxyUrl,
+    https_proxy: proxyUrl,
+    all_proxy: proxyUrl,
+    NO_PROXY: bypass,
+    no_proxy: bypass,
     AGY_POWERTOOLS_PROXY_SPEC: spec.specKey,
     ...(spec.forceHttp1 ? { GODEBUG: 'http2client=0' } : {})
   };
 }
 
-export function buildWindowsTargetEnv(baseEnv = process.env, spec = { enabled: false }) {
+export function buildWindowsTargetEnv(baseEnv = process.env, spec = { enabled: false }, opts = {}) {
   const env = { ...(baseEnv || {}) };
   for (const key of Object.keys(env)) {
     const upper = key.toUpperCase();
@@ -64,14 +98,15 @@ export function buildWindowsTargetEnv(baseEnv = process.env, spec = { enabled: f
     }
   }
 
-  if (spec?.enabled && spec?.url) {
+  const effectiveUrl = spec?.usesRouter ? (opts?.routerUrl || spec?.routerUrl || '') : spec?.url;
+  if (spec?.enabled && effectiveUrl) {
     for (const key of Object.keys(env)) {
       const upper = key.toUpperCase();
       if (CLEAR_PROXY_ENV_UPPER.has(upper) || (spec.forceHttp1 && upper === 'GODEBUG')) {
         delete env[key];
       }
     }
-    const proxyEnv = buildWindowsProxyEnv(spec);
+    const proxyEnv = buildWindowsProxyEnv(spec, opts);
     for (const [key, value] of Object.entries(proxyEnv)) {
       env[key] = value;
     }
@@ -108,7 +143,8 @@ export function buildWindowsDirectLaunchPlan({
   settings,
   targetExe,
   resolveExecutable,
-  extraArgs = []
+  extraArgs = [],
+  routerUrl = ''
 } = {}) {
   if (platform !== 'win32') {
     throw new Error('This launcher requires Windows.');
@@ -134,11 +170,12 @@ export function buildWindowsDirectLaunchPlan({
     ? settings
     : createSettingsStore(resolvedDataDir).get();
   const spec = proxySpecFromSettings(liveSettings);
-  const proxyEnv = buildWindowsProxyEnv(spec);
-  const targetEnv = buildWindowsTargetEnv(env, spec);
+  const proxyTarget = resolveEffectiveWindowsProxyTarget(spec, { dataDir: resolvedDataDir, routerUrl });
+  const proxyEnv = buildWindowsProxyEnv(spec, { routerUrl: proxyTarget.routerUrl });
+  const targetEnv = buildWindowsTargetEnv(env, spec, { routerUrl: proxyTarget.routerUrl });
   const forwardedArgs = (Array.isArray(extraArgs) ? extraArgs : [])
     .filter(arg => typeof arg === 'string' && arg.length > 0);
-  const appArgs = [DEBUG_FLAG, ...chromiumProxyArgs(spec), ...forwardedArgs];
+  const appArgs = [DEBUG_FLAG, ...buildWindowsChromiumProxyArgs(spec, proxyTarget), ...forwardedArgs];
 
   return {
     command: exe,
@@ -148,8 +185,14 @@ export function buildWindowsDirectLaunchPlan({
     proxy: {
       enabled: spec.enabled,
       url: spec.url,
+      effectiveUrl: proxyTarget.effectiveUrl,
       displayUrl: spec.displayUrl,
+      ruleMode: spec.ruleMode,
       bypass: spec.bypass,
+      allowlist: spec.allowlist,
+      usesRouter: spec.usesRouter,
+      routerUrl: proxyTarget.routerUrl,
+      routerPending: proxyTarget.routerPending,
       forceHttp1: spec.forceHttp1,
       specKey: spec.specKey
     },
@@ -184,7 +227,14 @@ export function sanitizeWindowsLaunchPlanForOutput(plan) {
     proxy: {
       enabled: Boolean(plan?.proxy?.enabled),
       displayUrl,
+      ruleMode: plan?.proxy?.ruleMode || 'bypass',
       bypass: plan?.proxy?.bypass || '',
+      allowlist: plan?.proxy?.allowlist ?? '*',
+      usesRouter: Boolean(plan?.proxy?.usesRouter),
+      ...(plan?.proxy?.usesRouter ? {
+        routerUrl: plan?.proxy?.routerUrl || '',
+        routerPending: Boolean(plan?.proxy?.routerPending)
+      } : {}),
       forceHttp1: Boolean(plan?.proxy?.forceHttp1)
     },
     proxyEnv: safeProxyEnv,
@@ -206,9 +256,12 @@ export function launchWindowsDirect({
   resolveExecutable,
   extraArgs = [],
   dryRun = false,
+  routerUrl = '',
+  pluginDir = '',
+  ensureRouter = ensureProxyRouterSync,
   spawnProcess = spawn
 } = {}) {
-  const plan = buildWindowsDirectLaunchPlan({
+  let plan = buildWindowsDirectLaunchPlan({
     platform,
     env,
     home,
@@ -217,7 +270,8 @@ export function launchWindowsDirect({
     settings,
     targetExe,
     resolveExecutable,
-    extraArgs
+    extraArgs,
+    routerUrl
   });
 
   if (dryRun) {
@@ -230,6 +284,27 @@ export function launchWindowsDirect({
       args: plan.args,
       plan
     };
+  }
+
+  if (plan.proxy.usesRouter && !routerUrl) {
+    const resolvedPluginDir = pluginDir || dirname(dirname(fileURLToPath(import.meta.url)));
+    const router = ensureRouter({ dataDir: plan.dataDir, pluginDir: resolvedPluginDir, execPath, env });
+    if (!router?.ok || !router?.url) {
+      const detail = String(router?.error || router?.reason || '').trim();
+      throw new Error(detail ? `Failed to start local proxy router: ${detail}` : 'Failed to start local proxy router.');
+    }
+    plan = buildWindowsDirectLaunchPlan({
+      platform,
+      env,
+      home,
+      execPath,
+      dataDir: plan.dataDir,
+      settings,
+      targetExe: plan.exe,
+      resolveExecutable,
+      extraArgs,
+      routerUrl: router.url
+    });
   }
 
   let child;

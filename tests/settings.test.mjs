@@ -15,6 +15,7 @@ import {
   exportSettingsPayload,
   EXTERNAL_PERMISSIONS,
   NON_PORTABLE_SETTING_KEYS,
+  PROXY_RULE_MODES,
   sanitizeImportedSettings,
   SETTINGS_EXPORT_FORMAT,
   SETTINGS_EXPORT_SCHEMA_VERSION,
@@ -1444,6 +1445,74 @@ test('Issue #250: autoSwitchQuotaGroup defaults to any, validates any|active|gem
 
     assert.equal(store.reset().autoSwitchQuotaGroup, 'any');
     assert.equal(store.get().autoSwitchQuotaGroup, 'any');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('proxyRuleMode and proxyAllowlist persist, normalize, validate, and roundtrip via export/import', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-proxy-allowlist-'));
+  try {
+    assert.deepEqual([...PROXY_RULE_MODES], ['bypass', 'allowlist']);
+    assert.equal(DEFAULT_SETTINGS.proxyRuleMode, 'bypass');
+    assert.equal(DEFAULT_SETTINGS.proxyAllowlist, '*');
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has('proxyRuleMode'), false);
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has('proxyAllowlist'), false);
+
+    const store = createSettingsStore(dir);
+    assert.equal(store.get().proxyRuleMode, 'bypass');
+    assert.equal(store.get().proxyAllowlist, '*');
+
+    store.set({ proxyRuleMode: 'allowlist', proxyAllowlist: '.google.com; *.googleapis.com, .GOOGLE.COM' });
+    assert.equal(createSettingsStore(dir).get().proxyRuleMode, 'allowlist');
+    assert.equal(createSettingsStore(dir).get().proxyAllowlist, '.google.com,*.googleapis.com');
+
+    // Empty allowlist string is valid (matches nothing -> all direct)
+    store.set({ proxyAllowlist: '   ' });
+    assert.equal(createSettingsStore(dir).get().proxyAllowlist, '');
+
+    // Up to 2048 chars is allowed
+    const longList = Array.from({ length: 80 }, (_, i) => `host-${String(i).padStart(2, '0')}.example.com`).join(',');
+    assert.ok(longList.length > 512 && longList.length <= 2048);
+    store.set({ proxyAllowlist: longList });
+    assert.equal(createSettingsStore(dir).get().proxyAllowlist, longList);
+
+    const snapshot = readFileSync(join(dir, 'settings.json'), 'utf8');
+    for (const bad of [
+      { proxyRuleMode: 'whitelist' },
+      { proxyRuleMode: '' },
+      { proxyRuleMode: true },
+      { proxyAllowlist: 'a.example.com"bad' },
+      { proxyAllowlist: 'a.example.com|calc' },
+      { proxyAllowlist: 'x'.repeat(2049) },
+      { proxyAllowlist: 123 }
+    ]) {
+      assert.throws(() => store.set(bad), /设置/);
+    }
+    assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), snapshot);
+
+    // Export / import roundtrip
+    const exported = exportSettingsPayload({
+      ...DEFAULT_SETTINGS,
+      proxyRuleMode: 'allowlist',
+      proxyAllowlist: '.googleapis.com, *.google.com'
+    }, { pluginVersion: '2.19.9' });
+    assert.equal(exported.settings.proxyRuleMode, 'allowlist');
+    assert.equal(exported.settings.proxyAllowlist, '.googleapis.com,*.google.com');
+
+    const imported = sanitizeImportedSettings(JSON.stringify(exported));
+    assert.equal(imported.patch.proxyRuleMode, 'allowlist');
+    assert.equal(imported.patch.proxyAllowlist, '.googleapis.com,*.google.com');
+
+    // Backward compatibility: older settings.json without proxyRuleMode/proxyAllowlist defaults cleanly
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897' }));
+    const loadedLegacy = createSettingsStore(dir).get();
+    assert.equal(loadedLegacy.proxyRuleMode, 'bypass');
+    assert.equal(loadedLegacy.proxyAllowlist, '*');
+
+    const reset = store.reset();
+    assert.equal(reset.proxyRuleMode, 'bypass');
+    assert.equal(reset.proxyAllowlist, '*');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

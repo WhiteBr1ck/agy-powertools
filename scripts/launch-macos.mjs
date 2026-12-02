@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -10,7 +10,8 @@ import {
   resolveAntigravityExecutable,
   resolveMacSourceApp
 } from '../lib/launcher.mjs';
-import { chromiumProxyArgs, maskProxyUrl, proxySpecFromSettings } from '../lib/proxy.mjs';
+import { chromiumProxyArgs, DEFAULT_PROXY_BYPASS, maskProxyUrl, normalizeProxyUrl, proxySpecFromSettings } from '../lib/proxy.mjs';
+import { ensureProxyRouterSync, readProxyRouterState } from '../lib/proxy-router.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
 
 const MAC_OPEN_BIN = '/usr/bin/open';
@@ -44,23 +45,56 @@ const PROXY_URL_ENV_KEYS = new Set([
   'all_proxy'
 ]);
 
-export function buildMacProxyEnv(spec) {
-  if (!spec?.enabled || !spec?.url) return {};
+function resolveEffectiveMacProxyTarget(spec, { dataDir, routerUrl = '' } = {}) {
+  if (!spec?.enabled || !spec?.url) {
+    return { effectiveUrl: '', routerUrl: '', routerPending: false };
+  }
+  if (!spec.usesRouter) {
+    return { effectiveUrl: spec.url, routerUrl: '', routerPending: false };
+  }
+  const explicit = typeof routerUrl === 'string' ? routerUrl.trim() : '';
+  if (explicit) {
+    const normalized = normalizeProxyUrl(explicit) || explicit;
+    return { effectiveUrl: normalized, routerUrl: normalized, routerPending: false };
+  }
+  const existing = dataDir ? readProxyRouterState(dataDir) : null;
+  if (existing?.url) {
+    return { effectiveUrl: existing.url, routerUrl: existing.url, routerPending: false };
+  }
+  return { effectiveUrl: 'http://127.0.0.1:0', routerUrl: 'http://127.0.0.1:0', routerPending: true };
+}
+
+function buildMacChromiumProxyArgs(spec, target) {
+  if (!spec?.enabled || !spec?.url) return [];
+  if (spec.usesRouter && target?.routerPending) {
+    return [
+      '--proxy-server=http://127.0.0.1:0',
+      '--proxy-bypass-list=localhost;127.0.0.1;[::1]'
+    ];
+  }
+  return chromiumProxyArgs(spec, spec.usesRouter ? { routerUrl: target?.routerUrl } : undefined);
+}
+
+export function buildMacProxyEnv(spec, { routerUrl } = {}) {
+  if (!spec?.enabled) return {};
+  const proxyUrl = spec.usesRouter ? (routerUrl || spec.routerUrl || '') : spec.url;
+  if (!proxyUrl) return {};
+  const bypass = spec.usesRouter ? DEFAULT_PROXY_BYPASS : spec.bypass;
   return {
-    HTTP_PROXY: spec.url,
-    HTTPS_PROXY: spec.url,
-    ALL_PROXY: spec.url,
-    http_proxy: spec.url,
-    https_proxy: spec.url,
-    all_proxy: spec.url,
-    NO_PROXY: spec.bypass,
-    no_proxy: spec.bypass,
+    HTTP_PROXY: proxyUrl,
+    HTTPS_PROXY: proxyUrl,
+    ALL_PROXY: proxyUrl,
+    http_proxy: proxyUrl,
+    https_proxy: proxyUrl,
+    all_proxy: proxyUrl,
+    NO_PROXY: bypass,
+    no_proxy: bypass,
     AGY_POWERTOOLS_PROXY_SPEC: spec.specKey,
     ...(spec.forceHttp1 ? { GODEBUG: 'http2client=0' } : {})
   };
 }
 
-export function buildMacTargetEnv(baseEnv = process.env, spec = { enabled: false }) {
+export function buildMacTargetEnv(baseEnv = process.env, spec = { enabled: false }, opts = {}) {
   const env = { ...(baseEnv || {}) };
   for (const key of Object.keys(env)) {
     const upper = key.toUpperCase();
@@ -69,8 +103,9 @@ export function buildMacTargetEnv(baseEnv = process.env, spec = { enabled: false
     }
   }
 
-  if (spec?.enabled && spec?.url) {
-    const proxyEnv = buildMacProxyEnv(spec);
+  const effectiveUrl = spec?.usesRouter ? (opts?.routerUrl || spec?.routerUrl || '') : spec?.url;
+  if (spec?.enabled && effectiveUrl) {
+    const proxyEnv = buildMacProxyEnv(spec, opts);
     for (const [key, value] of Object.entries(proxyEnv)) {
       env[key] = value;
     }
@@ -109,7 +144,8 @@ export function buildMacDirectLaunchPlan({
   sourceApp,
   resolveApp,
   extraArgs = [],
-  newInstance = false
+  newInstance = false,
+  routerUrl = ''
 } = {}) {
   if (platform !== 'darwin') {
     throw new Error('This launcher requires macOS.');
@@ -138,11 +174,12 @@ export function buildMacDirectLaunchPlan({
     ? settings
     : createSettingsStore(resolvedDataDir).get();
   const spec = proxySpecFromSettings(liveSettings);
-  const proxyEnv = buildMacProxyEnv(spec);
-  const targetEnv = buildMacTargetEnv(env, spec);
+  const proxyTarget = resolveEffectiveMacProxyTarget(spec, { dataDir: resolvedDataDir, routerUrl });
+  const proxyEnv = buildMacProxyEnv(spec, { routerUrl: proxyTarget.routerUrl });
+  const targetEnv = buildMacTargetEnv(env, spec, { routerUrl: proxyTarget.routerUrl });
   const forwardedArgs = (Array.isArray(extraArgs) ? extraArgs : [])
     .filter(arg => typeof arg === 'string' && arg.length > 0 && !/^-psn_/i.test(arg));
-  const appArgs = [DEBUG_FLAG, ...chromiumProxyArgs(spec), ...forwardedArgs];
+  const appArgs = [DEBUG_FLAG, ...buildMacChromiumProxyArgs(spec, proxyTarget), ...forwardedArgs];
   const envFlags = Object.entries(proxyEnv).flatMap(([key, value]) => ['--env', `${key}=${value}`]);
   const openTargetArgs = [...(newInstance ? ['-n'] : []), '-a', app, '--args', ...appArgs];
   const primaryArgs = envFlags.length ? [...envFlags, ...openTargetArgs] : [...openTargetArgs];
@@ -155,8 +192,14 @@ export function buildMacDirectLaunchPlan({
     proxy: {
       enabled: spec.enabled,
       url: spec.url,
+      effectiveUrl: proxyTarget.effectiveUrl,
       displayUrl: spec.displayUrl,
+      ruleMode: spec.ruleMode,
       bypass: spec.bypass,
+      allowlist: spec.allowlist,
+      usesRouter: spec.usesRouter,
+      routerUrl: proxyTarget.routerUrl,
+      routerPending: proxyTarget.routerPending,
       forceHttp1: spec.forceHttp1,
       specKey: spec.specKey
     },
@@ -210,7 +253,14 @@ export function sanitizeLaunchPlanForOutput(plan) {
     proxy: {
       enabled: Boolean(plan?.proxy?.enabled),
       displayUrl,
+      ruleMode: plan?.proxy?.ruleMode || 'bypass',
       bypass: plan?.proxy?.bypass || '',
+      allowlist: plan?.proxy?.allowlist ?? '*',
+      usesRouter: Boolean(plan?.proxy?.usesRouter),
+      ...(plan?.proxy?.usesRouter ? {
+        routerUrl: plan?.proxy?.routerUrl || '',
+        routerPending: Boolean(plan?.proxy?.routerPending)
+      } : {}),
       forceHttp1: Boolean(plan?.proxy?.forceHttp1)
     },
     proxyEnv: safeProxyEnv,
@@ -234,9 +284,12 @@ export function launchMacDirect({
   extraArgs = [],
   newInstance = false,
   dryRun = false,
+  routerUrl = '',
+  pluginDir = '',
+  ensureRouter = ensureProxyRouterSync,
   run = spawnSync
 } = {}) {
-  const plan = buildMacDirectLaunchPlan({
+  let plan = buildMacDirectLaunchPlan({
     platform,
     env,
     home,
@@ -247,7 +300,8 @@ export function launchMacDirect({
     sourceApp,
     resolveApp,
     extraArgs,
-    newInstance
+    newInstance,
+    routerUrl
   });
 
   if (dryRun) {
@@ -260,6 +314,29 @@ export function launchMacDirect({
       args: plan.primaryArgs,
       plan
     };
+  }
+
+  if (plan.proxy.usesRouter && !routerUrl) {
+    const resolvedPluginDir = pluginDir || dirname(dirname(fileURLToPath(import.meta.url)));
+    const router = ensureRouter({ dataDir: plan.dataDir, pluginDir: resolvedPluginDir, execPath, env });
+    if (!router?.ok || !router?.url) {
+      const detail = String(router?.error || router?.reason || '').trim();
+      throw new Error(detail ? `Failed to start local proxy router: ${detail}` : 'Failed to start local proxy router.');
+    }
+    plan = buildMacDirectLaunchPlan({
+      platform,
+      env,
+      home,
+      execPath,
+      sandbox,
+      dataDir: plan.dataDir,
+      settings,
+      sourceApp: plan.app,
+      resolveApp,
+      extraArgs,
+      newInstance,
+      routerUrl: router.url
+    });
   }
 
   const spawnOpts = { env: plan.env, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' };

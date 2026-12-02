@@ -2166,3 +2166,53 @@ test('Codex service tier selector strings localize cleanly across all 13 languag
     }
   }
 });
+
+test('proxy rule mode (bypass / allowlist) UI strings localize cleanly across all 13 languages without forbidden dots', () => {
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const doc = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const ctx = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyToZhTw: toZhTw
+  });
+  vm.runInContext(source, ctx);
+  const { uiText } = ctx.__agyI18n;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+
+  const pairs = [
+    ['不走代理的地址（NO_PROXY）', 'Bypass addresses (NO_PROXY)'],
+    ['走代理的地址', 'Proxied addresses'],
+    ['代理规则模式', 'Proxy rule mode'],
+    ['默认 * 代理全部流量，可填逗号分隔的域名仅代理匹配地址', 'Default * proxies all traffic, or enter comma-separated domains to proxy only matches'],
+    ['不走代理的地址包含无效字符或过长', 'Bypass addresses contain invalid characters or exceed the length limit.'],
+    ['走代理的地址包含无效字符或过长', 'Proxied addresses contain invalid characters or exceed the length limit.'],
+    ['代理配置已保存并立即生效', 'Proxy settings saved and applied.'],
+    ['本地代理分流进程已停止，需重启 Antigravity 恢复', 'Local proxy router stopped; relaunch Antigravity to recover'],
+    ['本地代理分流进程已停止，是否重启 Antigravity 恢复？', 'Local proxy router stopped. Relaunch Antigravity to recover?']
+  ];
+
+  for (const [zh, en] of pairs) {
+    const tw = toZhTw(zh);
+    assert.equal(uiText(zh, en, 'zh-CN'), zh);
+    assert.equal(uiText(zh, en, 'zh-TW'), tw);
+    assert.equal(uiText(zh, en, 'en'), en);
+    assert.doesNotMatch(zh, forbiddenDot);
+    assert.doesNotMatch(tw, forbiddenDot);
+    assert.doesNotMatch(en, forbiddenDot);
+  }
+
+  assert.equal(packLanguages.length, 10);
+  for (const lang of packLanguages) {
+    const pack = getLocalePack(lang);
+    ctx.__agyLocalePack = pack;
+    assert.equal(Object.hasOwn(pack.uiEntries, 'Bypass list (NO_PROXY)'), false, `${lang}: obsolete Bypass list (NO_PROXY) key should be removed`);
+    for (const [zh, en] of pairs) {
+      assert.ok(Object.hasOwn(pack.uiEntries, en) && pack.uiEntries[en]?.trim(), `${lang}: missing uiEntries[${en}]`);
+      const rendered = uiText(zh, en, lang);
+      assert.equal(rendered, pack.uiEntries[en], `${lang}: uiText mismatch for ${en}`);
+      assert.notEqual(rendered, en, `${lang}: untranslated ${en}`);
+      assert.doesNotMatch(rendered, forbiddenDot, `${lang}: forbidden dot in ${en}`);
+    }
+  }
+});

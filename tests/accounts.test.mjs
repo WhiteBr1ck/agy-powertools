@@ -6213,7 +6213,8 @@ test('Issue #225: unified Settings typography keeps sub-settings and slider labe
 
   ui.find(tree, 'agy-settings-cat-accounts').props.onClick();
   tree = ui.renderSettings();
-  assert.ok(ui.findAll(tree, n => n.props?.className === 'pt-proxy-field-label').length >= 2);
+  assert.ok(ui.findAll(tree, n => n.props?.className === 'pt-proxy-field-label').length >= 1);
+  assert.ok(ui.find(tree, 'agy-proxy-rule-mode'));
 });
 
 test('createAccountsStore preserves availableModels across reload for auto-switch capability filtering', () => {
