@@ -1,3 +1,4 @@
+// 验证侧边栏生成提交信息时的原生请求、父会话提示词复用和用量统计。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,6 +18,75 @@ import { preparePeerRequests, sanitizePeerRequest } from '../lib/usage-sync.mjs'
 import { parseCommitConsoleEvent, startNativeIntegration } from '../lib/native-host.mjs';
 
 const nativeClientSource = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+
+test('commit 在关闭提示词增强时仍复用指定父会话，保留工具限制并核对实际渲染结果', async () => {
+  const parentId='parent-A';
+  const childId='commit-A';
+  const info='<user_information>\n'+'父工作区'.repeat(500)+'\n</user_information>';
+  const system='固定前缀\n'+info;
+  const reads=[], starts=[], sends=[], captures=[];
+  const usage={inputTokens:100,outputTokens:20};
+  const rpc={
+    async getCascadeTrajectory({cascadeId}){
+      reads.push(cascadeId);
+      if(cascadeId==='unavailable')throw new Error('父轨迹已关闭');
+      const rendered=cascadeId===parentId?info:info+'!';
+      return {trajectory:{metadata:{workspaceUris:['file:///a','file:///b']},generatorMetadata:[{
+        metadata:{case:'chatModel',value:{usage,systemPrompt:system,promptSections:[{title:'user_information',content:rendered}]}}
+      }]}};
+    },
+    async startCascade(req){starts.push(req);return {cascadeId:req.cascadeId};},
+    async sendUserCascadeMessage(req){sends.push(req);return {};},
+    async deleteCascadeTrajectory(){return {};}
+  };
+  const svc={
+    forkConversation:async()=>({}),core:{projectManagementService:{lsClient:rpc}},
+    startCascade:req=>rpc.startCascade(req),
+    sendUserCascadeMessage:req=>rpc.sendUserCascadeMessage(req),
+    getCascadeTrajectory:req=>rpc.getCascadeTrajectory(req)
+  };
+  const element={__reactFiber$f:{tag:10,memoizedProps:{value:svc}}};
+  const I={PromptSectionSchema:'section',PromptSectionCustomizationConfigSchema:'prompts'};
+  const context=vm.createContext({document:{querySelector:()=>element},location:{pathname:'/c/other'},I,
+    Wb:(_schema,obj)=>({...obj}),setTimeout,clearTimeout});
+  vm.runInContext(nativeClientSource,context);
+  const adapter=context.__agyNativeAdapter;
+  adapter.ensureRequestHook();
+  adapter.onCommitDebug(capture=>captures.push(capture));
+  try{
+    const start={cascadeId:childId,trajectoryType:23,workspaceUris:[],
+      baseTrajectoryIdentifier:{identifier:{case:'cascadeId',value:parentId}}};
+    await svc.startCascade(start);
+    assert.deepEqual(reads,[parentId]);
+    assert.deepEqual(Array.from(starts[0].workspaceUris),['file:///a','file:///b']);
+    assert.deepEqual(start.workspaceUris,[]);
+    assert.equal(starts[0].baseTrajectoryIdentifier,start.baseTrajectoryIdentifier);
+    const planner={toolConfig:{forceDisableToolCalling:true},planModel:1532,
+      plannerTypeConfig:{case:'conversational',value:{overrideCascadeIdForPrompt:parentId}},
+      promptSectionCustomizationConfig:{replacePromptSections:[{title:'other'},{title:'user_information',content:'old'}]}};
+    const send={cascadeId:childId,blocking:false,cascadeConfig:{plannerConfig:planner}};
+    await svc.sendUserCascadeMessage(send);
+    const actual=sends[0].cascadeConfig.plannerConfig;
+    assert.deepEqual(Array.from(actual.promptSectionCustomizationConfig.replacePromptSections,s=>s.title),['other','user_information']);
+    assert.equal(actual.promptSectionCustomizationConfig.replacePromptSections[1].content,info);
+    assert.equal(planner.promptSectionCustomizationConfig.replacePromptSections[1].content,'old');
+    assert.equal(actual.toolConfig,planner.toolConfig);
+    assert.equal(actual.planModel,1532);
+    await rpc.sendUserCascadeMessage({...send,cascadeConfig:{plannerConfig:{...planner,toolConfig:{forceDisableToolCalling:false}}}});
+    assert.equal(sends[1].cascadeConfig.plannerConfig.promptSectionCustomizationConfig,planner.promptSectionCustomizationConfig);
+    await rpc.deleteCascadeTrajectory({cascadeId:childId});
+    assert.equal(captures[0].parentPromptComparison.userInformationEqual,false);
+    assert.equal(captures[0].parentPromptComparison.systemPromptEqual,true);
+
+    await rpc.startCascade({...start,trajectoryType:1});
+    assert.deepEqual(reads,[parentId,childId]);
+    await rpc.startCascade({...start,cascadeId:'another',workspaceUris:['file:///chosen'],
+      baseTrajectoryIdentifier:{identifier:{case:'cascadeId',value:'unavailable'}}});
+    assert.deepEqual(starts.at(-1).workspaceUris,['file:///chosen']);
+    await rpc.sendUserCascadeMessage({...send,cascadeId:'another'});
+    assert.equal(sends.at(-1).cascadeConfig.plannerConfig,planner);
+  }finally{adapter.dispose();}
+});
 
 test('ephemeral commit store normalizes enum models, upgrades console stubs, deduplicates, and preserves distinct requestIds', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-ephemeral-'));
