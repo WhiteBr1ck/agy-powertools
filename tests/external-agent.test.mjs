@@ -3648,3 +3648,127 @@ test('Codex serviceTier inherits externalCodexServiceTier, supports per-call ove
   assert.equal(badRun.ok, false);
   assert.equal(badRun.code, 'invalid-service-tier');
 });
+
+test('listWorkers resolves Codex configured serviceTier using explicit config first, then selected model default', async t => {
+  const tmp = makeTempDir('agy-ext-list-workers-tier-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const catalogModels = [
+    {
+      model: 'gpt-6.2-sol',
+      displayName: 'GPT-6.2-Sol',
+      description: '',
+      isDefault: true,
+      defaultReasoningEffort: 'medium',
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: '' }],
+      defaultServiceTier: 'priority',
+      supportedServiceTiers: [{ serviceTier: 'priority', name: 'Fast', description: '' }],
+      contextWindow: 250000
+    },
+    {
+      model: 'gpt-5.4-mini',
+      displayName: 'GPT-5.4-Mini',
+      description: '',
+      isDefault: false,
+      defaultReasoningEffort: 'low',
+      supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }],
+      defaultServiceTier: 'flex',
+      supportedServiceTiers: [{ serviceTier: 'flex', name: 'Flex', description: '' }],
+      contextWindow: 200000
+    },
+    {
+      model: 'gpt-5.4-nano',
+      displayName: 'GPT-5.4-Nano',
+      description: '',
+      isDefault: false,
+      defaultReasoningEffort: 'low',
+      supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }],
+      defaultServiceTier: '',
+      supportedServiceTiers: [],
+      contextWindow: 128000
+    }
+  ];
+
+  let mockCodex = {
+    available: true,
+    path: '/usr/local/bin/codex',
+    version: '0.173.0',
+    source: 'codex-cli',
+    fromPath: true,
+    hasCodexHome: true,
+    defaultModel: 'gpt-6.2-sol',
+    defaultEffort: 'medium',
+    configuredServiceTier: '',
+    defaultServiceTier: 'priority',
+    defaultContextWindow: 250000,
+    models: catalogModels
+  };
+
+  const service = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn: async () => mockCodex
+  });
+
+  // 1. Non-default model with its own catalog defaultServiceTier ("flex") while CLI default model advertises "priority"
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalWorkerTarget: 'codex::gpt-5.4-mini',
+    externalPermission: 'read-only',
+    externalCodexEffort: '',
+    externalCodexServiceTier: ''
+  }), 'utf8');
+  let listed = await service.listWorkers();
+  assert.equal(listed.configured.serviceTier, 'flex');
+
+  // 2. Non-default model with no catalog defaultServiceTier must NOT inherit the CLI default model's "priority"
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalWorkerTarget: 'codex::gpt-5.4-nano',
+    externalPermission: 'read-only',
+    externalCodexEffort: '',
+    externalCodexServiceTier: ''
+  }), 'utf8');
+  listed = await service.listWorkers();
+  assert.equal(listed.configured.serviceTier, '');
+
+  // 3. Explicit config.toml service_tier ("default") takes precedence over selected model's catalog default ("flex")
+  mockCodex = { ...mockCodex, configuredServiceTier: 'default', defaultServiceTier: 'default' };
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalWorkerTarget: 'codex::gpt-5.4-mini',
+    externalPermission: 'read-only',
+    externalCodexEffort: '',
+    externalCodexServiceTier: ''
+  }), 'utf8');
+  listed = await service.listWorkers();
+  assert.equal(listed.configured.serviceTier, 'default');
+
+  // 4. Powertools setting overrides both config.toml and catalog default
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalWorkerTarget: 'codex::gpt-5.4-mini',
+    externalPermission: 'read-only',
+    externalCodexEffort: '',
+    externalCodexServiceTier: 'fast'
+  }), 'utf8');
+  listed = await service.listWorkers();
+  assert.equal(listed.configured.serviceTier, 'fast');
+
+  // 5. codex::default uses CLI default model's catalog default when config.toml has no service_tier
+  mockCodex = { ...mockCodex, configuredServiceTier: '', defaultServiceTier: 'priority' };
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalWorkerTarget: 'codex::default',
+    externalPermission: 'read-only',
+    externalCodexEffort: '',
+    externalCodexServiceTier: ''
+  }), 'utf8');
+  listed = await service.listWorkers();
+  assert.equal(listed.configured.serviceTier, 'priority');
+});
