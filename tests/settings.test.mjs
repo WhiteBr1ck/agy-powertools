@@ -68,6 +68,12 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().overviewQuota, false);
     assert.equal(sanitizeImportedSettings(exportSettingsPayload(store.get())).patch.overviewCodexQuota, true);
     assert.throws(() => store.set({ overviewCodexQuota: 'true' }), /设置选项无效/);
+    assert.equal(store.get().externalCliQuotas, false);
+    store.set({ externalCliQuotas: true });
+    assert.equal(store.get().externalCliQuotas, true);
+    assert.equal(sanitizeImportedSettings(exportSettingsPayload(store.get())).patch.externalCliQuotas, true);
+    assert.throws(() => store.set({ externalCliQuotas: 'true' }), /设置选项无效/);
+    store.set({ externalCliQuotas: false });
     assert.equal(DEFAULT_SETTINGS.pinOverview, false);
     assert.equal(store.get().pinOverview, false);
     store.set({ pinOverview: true });
