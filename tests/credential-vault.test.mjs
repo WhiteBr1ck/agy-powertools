@@ -1276,3 +1276,138 @@ test('PowerShell installer and uninstaller find bundled Node under ConstrainedLa
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Windows async vault methods avoid blocking spawnSync, deduplicate probeAsync, batch inspectManyAsync, and skip redundant syncActiveAsync copies', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-vault-async-'));
+  try {
+    let syncCalls = 0;
+    const asyncOps = [];
+    const slots = new Map([
+      [ACTIVE_TARGET, { exists: true, bytes: 256, hash: 'HASH11112222', email: 'alpha@example.com', refreshHash: 'aabbccddeeff' }],
+      ['agy-powertools:account:acct-1', { exists: true, bytes: 256, hash: 'HASH11112222', email: 'alpha@example.com', refreshHash: 'aabbccddeeff' }],
+      ['agy-powertools:account:acct-2', { exists: true, bytes: 256, hash: 'HASH33334444', email: 'beta@example.com', refreshHash: '112233445566' }]
+    ]);
+    let failFirstProbe = true;
+    const vault = createCredentialVault({
+      platform: 'win32',
+      runSpawn() {
+        syncCalls += 1;
+        throw new Error('sync runSpawn must not be invoked by async paths');
+      },
+      async runSpawnAsync(_cmd, _args, opts) {
+        const op = opts.env.AGY_CRED_OP;
+        asyncOps.push({ op, src: opts.env.AGY_CRED_SRC, dst: opts.env.AGY_CRED_DST, input: opts.input });
+        await new Promise(r => setTimeout(r, 15));
+        if (op === 'probe') {
+          if (failFirstProbe) {
+            failFirstProbe = false;
+            return { status: -1, stdout: '', stderr: '', error: new Error('transient timeout') };
+          }
+          return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+        }
+        if (op === 'inspect-many') {
+          const targets = JSON.parse(opts.input || '[]');
+          const items = {};
+          for (const t of targets) {
+            const entry = slots.get(t);
+            items[t] = entry ? { ok: true, ...entry } : { ok: true, exists: false, hash: '' };
+          }
+          return { status: 0, stdout: JSON.stringify({ ok: true, items }) + '\n', stderr: '' };
+        }
+        if (op === 'inspect') {
+          const entry = slots.get(opts.env.AGY_CRED_SRC);
+          return { status: 0, stdout: JSON.stringify(entry ? { ok: true, ...entry } : { ok: true, exists: false, hash: '' }) + '\n', stderr: '' };
+        }
+        if (op === 'copy') {
+          const srcEntry = slots.get(opts.env.AGY_CRED_SRC);
+          if (!srcEntry) return { status: 1, stdout: '{"ok":false,"error":"read failed: 1168"}\n', stderr: '' };
+          slots.set(opts.env.AGY_CRED_DST, { ...srcEntry });
+          return { status: 0, stdout: JSON.stringify({ ok: true, ...srcEntry }) + '\n', stderr: '' };
+        }
+        if (op === 'remove') {
+          slots.delete(opts.env.AGY_CRED_SRC);
+          return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+        }
+        return { status: 1, stdout: '{"ok":false,"error":"unknown op"}\n', stderr: '' };
+      },
+      logError() {}
+    });
+
+    // Transient probe failure does NOT poison probeCache
+    const failedProbe = await vault.probeAsync();
+    assert.equal(failedProbe.supported, false);
+
+    // Concurrent probeAsync calls deduplicate to 1 async PowerShell invocation and populate probeCache
+    const [p1, p2] = await Promise.all([vault.probeAsync(), vault.probeAsync()]);
+    assert.deepEqual(p1, { supported: true, backend: 'win32-credman', reason: '' });
+    assert.deepEqual(p2, p1);
+    assert.equal(asyncOps.filter(x => x.op === 'probe').length, 2);
+    // Sync probe() now hits warm probeCache with zero spawnSync calls
+    assert.deepEqual(vault.probe(), { supported: true, backend: 'win32-credman', reason: '' });
+    assert.equal(syncCalls, 0);
+
+    // Seed accounts.json with two accounts
+    writeFileSync(join(dir, 'accounts.json'), JSON.stringify({
+      version: 2,
+      activeId: 'acct-1',
+      accounts: [
+        { id: 'acct-1', email: 'alpha@example.com', name: 'Alpha', hasCredential: true, credHash: 'HASH11112222', refreshHash: 'aabbccddeeff' },
+        { id: 'acct-2', email: 'beta@example.com', name: 'Beta', hasCredential: true, credHash: 'HASH33334444', refreshHash: '112233445566' }
+      ]
+    }));
+
+    const store = createAccountsStore(dir, { platform: 'win32', vault });
+    assert.equal(store.count(), 2);
+    const listed = await store.listAsync();
+    assert.equal(listed.vaultSupported, true);
+    assert.equal(listed.accounts.length, 2);
+
+    // syncActiveAsync when active hash already matches slot: 1 single inspect-many call, ZERO copy calls!
+    asyncOps.length = 0;
+    const syncedSame = await store.syncActiveAsync({ email: 'alpha@example.com', name: 'Alpha' });
+    assert.equal(syncedSame.confirmedQuotaEmail, 'alpha@example.com');
+    assert.deepEqual(asyncOps.map(x => x.op), ['inspect-many']);
+
+    // When active credential rotates, syncActiveAsync executes 1 inspect-many + 1 async copy
+    slots.set(ACTIVE_TARGET, { exists: true, bytes: 256, hash: 'HASH99990000', email: 'alpha@example.com', refreshHash: 'ffeeddccbbaa' });
+    asyncOps.length = 0;
+    const syncedRotated = await store.syncActiveAsync({ email: 'alpha@example.com', name: 'Alpha' });
+    assert.equal(syncedRotated.confirmedQuotaEmail, 'alpha@example.com');
+    assert.deepEqual(asyncOps.map(x => x.op), ['inspect-many', 'copy']);
+    assert.equal(slots.get('agy-powertools:account:acct-1').hash, 'HASH99990000');
+
+    // refreshCredentialsAsync inspects ALL accounts in 1 single batch call
+    asyncOps.length = 0;
+    const refreshed = await store.refreshCredentialsAsync();
+    assert.equal(refreshed.ok, true);
+    assert.equal(refreshed.valid, 2);
+    assert.deepEqual(asyncOps.map(x => x.op), ['inspect-many']);
+
+    // removeAccountAsync deletes saved slot asynchronously
+    asyncOps.length = 0;
+    const removed = await store.removeAccountAsync('acct-2');
+    assert.equal(removed.ok, true);
+    assert.equal(removed.accounts.length, 1);
+    assert.deepEqual(asyncOps.map(x => x.op), ['remove']);
+    assert.equal(syncCalls, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('real Windows inspectManyAsync does not block the Node.js event loop', { skip: process.platform !== 'win32' }, async () => {
+  const vault = createCredentialVault({ platform: 'win32' });
+  let ticks = 0;
+  const interval = setInterval(() => { ticks += 1; }, 40);
+  try {
+    const map = await vault.inspectManyAsync([
+      'agy-powertools:account:nonexistent-async-test-1',
+      'agy-powertools:account:nonexistent-async-test-2'
+    ]);
+    assert.equal(map.get('agy-powertools:account:nonexistent-async-test-1')?.exists, false);
+    assert.equal(map.get('agy-powertools:account:nonexistent-async-test-2')?.exists, false);
+    assert.ok(ticks >= 3, `Expected event loop ticks while inspectManyAsync ran, got ${ticks}`);
+  } finally {
+    clearInterval(interval);
+  }
+});

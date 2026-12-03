@@ -7424,7 +7424,7 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
     return collectText(node.children);
   };
 
-  // 1. Advanced (高级功能) is the 6th category tab right after system
+  // 1. Advanced (高级功能) is the last category tab right after system (with WebDAV Sync between accounts and system)
   let tree = renderTree(React.createElement(panels.Settings));
   const tabsNav = findById(tree, 'agy-settings-categories');
   const tabBtns = findAll(tabsNav, n => typeof n.props?.['data-testid'] === 'string' && n.props['data-testid'].startsWith('agy-settings-cat-'));
@@ -7433,10 +7433,11 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
     'agy-settings-cat-beams',
     'agy-settings-cat-features',
     'agy-settings-cat-accounts',
+    'agy-settings-cat-webdav',
     'agy-settings-cat-system',
     'agy-settings-cat-beta'
   ]);
-  assert.equal(collectText(tabBtns[5]).trim(), '高级功能');
+  assert.equal(collectText(tabBtns[6]).trim(), '高级功能');
 
   // 2. Click Advanced tab -> verify NO notice banner, deduplicated section headings, inline (Beta) tags, updated prediction copy, custom providers section
   findById(tree, 'agy-settings-cat-beta').props.onClick();
