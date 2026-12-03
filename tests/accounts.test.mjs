@@ -4640,12 +4640,12 @@ test('Powertools Subagents Context Ring, Context/Speed popovers, Codex terminal 
   assert.ok(ui.find(picker, 'agy-setting-externalWorkerTarget-option-codex::fast-No-Effort'));
   assert.ok(ui.find(picker, 'agy-setting-externalWorkerTarget-option-prov-relay::gpt-6.2-astra'));
 
-  // Clicking Refresh icon triggers listExternalWorkers({ forceCodexCatalog: true })
+  // Clicking Refresh icon triggers listExternalWorkers({ forceCodexCatalog: true, forceCodebuddyCatalog: true })
   const refreshBtn = ui.find(picker, 'agy-ext-catalog-refresh');
   assert.ok(refreshBtn);
   refreshBtn.props.onClick();
   await new Promise(r => setImmediate(r));
-  assert.deepEqual({ ...listCalls.at(-1) }, { forceCodexCatalog: true });
+  assert.deepEqual({ ...listCalls.at(-1) }, { forceCodexCatalog: true, forceCodebuddyCatalog: true });
 
   // Pick codex::cpa/GPT-6.2-Astra -> reveals dynamic 推理强度 with ONLY its 4 declared levels!
   exactCaseOpt.props.onClick();
@@ -7143,4 +7143,113 @@ test('PR #300: missing saved identity or unregistered live account cannot select
 
   const qpTree = mui.renderQuickPopover();
   assert.equal(mui.find(qpTree, 'agy-quick-trigger-tooltip'), null, 'QuickPopover must pause low-quota alerts while credentialMismatch is active');
+});
+
+test('ExternalSubagentsSection renders Local CodeBuddy models and effort selector, and SubagentWorkspaceView shows CodeBuddy badge & resume command', async () => {
+  const changes = [];
+  const codebuddyCatalog = {
+    available: true,
+    version: '2.188.1',
+    source: 'codebuddy-cli',
+    path: '/usr/local/bin/codebuddy',
+    defaultModel: 'step-5',
+    defaultEffort: '',
+    models: [
+      { model: 'step-5', displayName: 'step-5', description: '', isDefault: true, defaultReasoningEffort: '', supportedReasoningEfforts: [] },
+      { model: 'hy4flash-free', displayName: 'hy4flash-free', description: '', isDefault: false, defaultReasoningEffort: '', supportedReasoningEfforts: [] }
+    ]
+  };
+  let options = {
+    enabled: true,
+    language: 'zh-CN',
+    externalSubagents: true,
+    externalWorkerTarget: '',
+    externalPermission: 'read-only',
+    externalCodexEffort: '',
+    externalCodexServiceTier: '',
+    externalCodebuddyEffort: ''
+  };
+  const cbSession = {
+    version: 2,
+    backend: 'codebuddy',
+    sessionId: 'codebuddy_ui_1',
+    parentConversationId: 'conv-1',
+    role: 'CodeBuddy Reviewer',
+    target: 'codebuddy::step-5',
+    providerName: 'CodeBuddy',
+    model: 'step-5',
+    reasoningEffort: 'high',
+    resumeCommand: 'codebuddy --resume 01a23b4f',
+    cwd: '/work/repo',
+    permission: 'read-only',
+    status: 'completed',
+    phase: 'completed',
+    step: 1,
+    maxSteps: 0,
+    startedAt: 1000,
+    updatedAt: 2000,
+    durationMs: 1000,
+    usage: { inputTokens: 1000, outputTokens: 100, cachedInputTokens: 200, totalTokens: 1100 },
+    contextWindow: { usedTokens: 1000, maxTokens: 200000, usedPercent: 0.5, cachedTokens: 200, newInputTokens: 800, cacheHitPercent: 20 },
+    touchedFiles: [],
+    turns: [{ id: 't1', prompt: 'Review', status: 'completed', steps: [], finalText: 'Looks good', durationMs: 1000 }]
+  };
+
+  const ui = createPanelHarness(null, options, {
+    currentConversationId: () => 'conv-1',
+    onChange: patch => {
+      changes.push(patch);
+      Object.assign(options, patch);
+    },
+    externalWorkers: () => ({
+      ok: true,
+      codex: { available: false, models: [] },
+      codebuddy: codebuddyCatalog,
+      providers: [],
+      active: [],
+      recent: [cbSession]
+    }),
+    listExternalWorkers: async () => ({
+      ok: true,
+      codex: { available: false, models: [] },
+      codebuddy: codebuddyCatalog,
+      providers: [],
+      active: [],
+      recent: [cbSession]
+    }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: cbSession }),
+    externalWorkerDetail: id => (id === 'codebuddy_ui_1' ? cbSession : null)
+  });
+
+  // 1. Settings picker displays Local CodeBuddy section & selects codebuddy::step-5
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-setting-externalWorkerTarget').props.onClick();
+  tree = ui.renderSettings();
+  const cbSection = ui.find(tree, 'agy-ext-picker-section-codebuddy');
+  assert.ok(cbSection);
+  assert.ok(ui.collectText(cbSection).includes('本机 CodeBuddy'));
+  assert.ok(ui.collectText(cbSection).includes('CodeBuddy CLI 2.188.1'));
+
+  ui.find(tree, 'agy-setting-externalWorkerTarget-option-codebuddy::step-5').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'codebuddy::step-5' });
+  tree = ui.renderSettings();
+  const effortRow = ui.find(tree, 'agy-setting-row-externalCodebuddyEffort');
+  assert.ok(effortRow);
+  ui.find(effortRow, 'agy-setting-externalCodebuddyEffort-high').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalCodebuddyEffort: 'high' });
+
+  // Switching back to Auto clears externalCodebuddyEffort
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-setting-externalWorkerTarget').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-setting-externalWorkerTarget-auto').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: '', externalCodebuddyEffort: '' });
+
+  // 2. SubagentWorkspaceView displays CodeBuddy backend tag, effort pill, and resume command button
+  let wsTree = ui.renderSubagentWorkspace({ initialSessionId: 'codebuddy_ui_1' });
+  assert.equal(ui.collectText(ui.find(wsTree, 'agy-ext-subagent-backend')).trim(), 'CodeBuddy');
+  assert.equal(ui.collectText(ui.find(wsTree, 'agy-subws-effort')).trim(), 'high');
+  assert.ok(ui.find(wsTree, 'agy-ext-subagent-copy-resume'));
 });

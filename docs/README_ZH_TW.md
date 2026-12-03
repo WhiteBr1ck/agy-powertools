@@ -383,8 +383,8 @@ sh ./install.sh
 - `sidebar` 收窄懸停回覆預覽時的 DOM 觀察範圍，避免監聽全頁節點與重複觸發版面計算
 
 ### v2.18.0
-- **子智能體 (Powertools)（Beta，預設關閉）**：透過官方 MCP（`agy-powertools_external`）與漸進式 Skill，將本機程式碼庫的讀寫、測試與審查任務委派給本機 OpenAI Codex（自動偵測獨立 `codex` CLI 與 Windows Store / macOS `Codex Desktop` 內建二進位檔，依原始大小寫動態取得模型目錄與單一模型推理強度）或四協定自訂供應商模型；零 `PreInvocation` Hook，不增加一般對話的額外 Token 消耗。
-- **原生停靠側欄、分頁與全螢幕工作區**：右側概覽新增 `32px` 單列 `子智能體 (Powertools)` 清單（含上下文圓環與精確模型名稱）；點擊即可於原生輔助分欄停靠檢視並融入原生分頁列，或展開為獨立全螢幕工作區，複用原生 Markdown、折疊區塊與使用者氣泡呈現思考過程、工具呼叫、`+X -Y` 檔案變更、上下文與速度浮動視窗、底部多輪續聊，以及可複製的 Codex 終端機接管指令。
+- **子智能體 (Powertools)（Beta，預設關閉）**：透過官方 MCP（`agy-powertools_external`）與漸進式 Skill，將本機程式碼庫的讀寫、測試與審查任務委派給本機 OpenAI Codex（自動偵測獨立 `codex` CLI 與 Windows Store / macOS `Codex Desktop` 內建二進位檔，依原始大小寫動態取得模型目錄與單一模型推理強度）、本機 CodeBuddy CLI（自動偵測 `codebuddy` 二進位檔與支援模型目錄、嚴格三級權限與 `--strict-mcp-config` 隔離、即時 `stream-json` 思考/工具/精確上下文統計與多輪 `--resume` 接管）或四協定自訂供應商模型；零 `PreInvocation` Hook，不增加一般對話的額外 Token 消耗。
+- **原生停靠側欄、分頁與全螢幕工作區**：右側概覽新增 `32px` 單列 `子智能體 (Powertools)` 清單（含上下文圓環與精確模型名稱）；點擊即可於原生輔助分欄停靠檢視並融入原生分頁列，或展開為獨立全螢幕工作區，複用原生 Markdown、折疊區塊與使用者氣泡呈現思考過程、工具呼叫、`+X -Y` 檔案變更、上下文與速度浮動視窗、底部多輪續聊，以及可複製的 Codex / CodeBuddy 終端機接管指令。
 - **工作區工具引擎與四協定原生網路搜尋**：直連 API 供應商子智能體支援行號讀取、glob/grep 全域搜尋、LCS 精確行差異統計、單輪唯讀工具並行執行、逐步驟原子持久化會話狀態，以及 OpenAI / OpenAI Responses / Anthropic / Gemini 四協定原生網路搜尋（不支援時自動降級並快取）。
 
 ### v2.17.3

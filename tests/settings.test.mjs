@@ -1448,3 +1448,38 @@ test('Issue #250: autoSwitchQuotaGroup defaults to any, validates any|active|gem
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('externalCodebuddyEffort defaults to empty, validates allowed levels, strips from portable exports, and resets cleanly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cb-effort-'));
+  try {
+    const store = createSettingsStore(dir);
+    assert.equal(DEFAULT_SETTINGS.externalCodebuddyEffort, '');
+    assert.equal(store.get().externalCodebuddyEffort, '');
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has('externalCodebuddyEffort'), true);
+
+    for (const eff of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', '']) {
+      store.set({ externalCodebuddyEffort: ` ${eff} ` });
+      assert.equal(createSettingsStore(dir).get().externalCodebuddyEffort, eff);
+    }
+
+    store.set({ externalCodebuddyEffort: 'high' });
+    const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+    for (const bad of ['ultra', 'none', 'HIGH', 'high\n', 1, null, true]) {
+      assert.throws(() => store.set({ externalCodebuddyEffort: bad }), /设置/);
+    }
+    assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+    const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.19.13' });
+    assert.equal(Object.hasOwn(exported.settings, 'externalCodebuddyEffort'), false);
+
+    const imported = sanitizeImportedSettings({
+      format: SETTINGS_EXPORT_FORMAT,
+      schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+      settings: { externalCodebuddyEffort: 'high', compact: false }
+    });
+    assert.deepEqual(imported.patch, { compact: false });
+    assert.deepEqual(imported.skippedKeys, ['externalCodebuddyEffort']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -9116,8 +9116,8 @@ test('v2.18.0 native-host RPCs wire 4-protocol providers and full External Subag
     assert.equal(workersList.ok, true);
     const workersListForced = await rpc('external.workers.list', { forceCodexCatalog: true });
     assert.equal(workersListForced.ok, true);
-    assert.deepEqual(extCalls[0].opts, { forceCodexCatalog: false });
-    assert.deepEqual(extCalls[1].opts, { forceCodexCatalog: true });
+    assert.deepEqual(extCalls[0].opts, { forceCodexCatalog: false, forceCodebuddyCatalog: false });
+    assert.deepEqual(extCalls[1].opts, { forceCodexCatalog: true, forceCodebuddyCatalog: true });
     const workerStatus = await rpc('external.workers.status', { sessionId: 'sub_1' });
     assert.equal(workerStatus.ok, true);
     const workerDetail = await rpc('external.workers.detail', { sessionId: 'sub_1' });
@@ -10941,7 +10941,7 @@ test('native-host writes active-context.json on state updates when externalSubag
     await rpc('external.workers.list', { conversationId: 'conv-host-b' });
     await rpc('external.workers.clear', { conversationId: 'conv-host-b' });
     assert.deepEqual(extCalls[0], { method: 'getWorkerStatus', opts: { conversationId: 'conv-host-b' } });
-    assert.deepEqual(extCalls[1], { method: 'listWorkers', opts: { forceCodexCatalog: false, conversationId: 'conv-host-b' } });
+    assert.deepEqual(extCalls[1], { method: 'listWorkers', opts: { forceCodexCatalog: false, forceCodebuddyCatalog: false, conversationId: 'conv-host-b' } });
     assert.deepEqual(extCalls[2], { method: 'clearRecentWorkers', opts: { conversationId: 'conv-host-b' } });
   } finally {
     await stop?.();

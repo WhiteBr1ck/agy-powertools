@@ -383,8 +383,8 @@ sh ./install.sh
 - `sidebar` 호버 응답 미리보기의 DOM 감시 범위를 좁혀 전체 `document.body` 하위 트리 감시와 불필요한 레이아웃 재계산을 방지
 
 ### v2.18.0
-- **서브에이전트 (Powertools) (Beta, 기본 꺼짐)**: 공식 MCP(`agy-powertools_external`)와 점진적 Skill을 통해 로컬 저장소의 읽기/쓰기, 테스트, 리뷰 작업을 로컬 OpenAI Codex(독립 `codex` CLI 및 Windows Store / macOS `Codex Desktop` 내장 바이너리를 자동 감지하고 대소문자 그대로의 동적 모델 목록과 모델별 추론 강도 지원) 또는 4대 프로토콜 사용자 지정 제공자 모델로 위임하며, `PreInvocation` 훅 오버헤드가 전혀 없습니다.
-- **네이티브 도킹 사이드 창, 탭 및 전체 화면 작업 공간**: 개요 패널에 컨텍스트 링과 정확한 모델명 배지를 갖춘 `32px` 단일 줄 `서브에이전트 (Powertools)` 섹션을 추가했습니다. 클릭하면 기본 보조 창 탭 표시줄에 통합된 도킹 보기로 열거나 독립 전체 화면 작업 공간으로 확장할 수 있으며, 기본 Markdown, 접이식 블록, 사용자 말풍선을 재사용해 사고 과정, 도구 호출, `+X -Y` 파일 변경량, 컨텍스트/속도 팝오버, 후속 멀티턴 대화 및 복사 가능한 Codex 터미널 이어받기 명령을 표시합니다.
+- **서브에이전트 (Powertools) (Beta, 기본 꺼짐)**: 공식 MCP(`agy-powertools_external`)와 점진적 Skill을 통해 로컬 저장소의 읽기/쓰기, 테스트, 리뷰 작업을 로컬 OpenAI Codex(독립 `codex` CLI 및 Windows Store / macOS `Codex Desktop` 내장 바이너리를 자동 감지하고 대소문자 그대로의 동적 모델 목록과 모델별 추론 강도 지원), 로컬 CodeBuddy CLI(`codebuddy` 바이너리와 지원 모델 자동 감지, 엄격한 3단계 권한 및 `--strict-mcp-config` 격리, 실시간 `stream-json` 사고/도구/컨텍스트 텔레메트리 및 멀티턴 `--resume` 지원) 또는 4대 프로토콜 사용자 지정 제공자 모델로 위임하며, `PreInvocation` 훅 오버헤드가 전혀 없습니다.
+- **네이티브 도킹 사이드 창, 탭 및 전체 화면 작업 공간**: 개요 패널에 컨텍스트 링과 정확한 모델명 배지를 갖춘 `32px` 단일 줄 `서브에이전트 (Powertools)` 섹션을 추가했습니다. 클릭하면 기본 보조 창 탭 표시줄에 통합된 도킹 보기로 열거나 독립 전체 화면 작업 공간으로 확장할 수 있으며, 기본 Markdown, 접이식 블록, 사용자 말풍선을 재사용해 사고 과정, 도구 호출, `+X -Y` 파일 변경량, 컨텍스트/속도 팝오버, 후속 멀티턴 대화 및 복사 가능한 Codex / CodeBuddy 터미널 이어받기 명령을 표시합니다.
 - **Direct-API 작업 공간 도구 엔진 및 4대 프로토콜 네이티브 웹 검색**: Direct-API 서브에이전트에서 줄 번호 포함 파일 읽기, glob/grep 검색, LCS 기반 정확한 줄 diff 집계, 단일 턴 내 읽기 전용 도구 병렬 실행, 단계별 원자적 세션 영속 저장을 지원하며, OpenAI, OpenAI Responses, Anthropic, Gemini 4대 프로토콜의 네이티브 웹 검색(미지원 시 자동 폴백 캐싱)을 제공합니다.
 
 ### v2.17.3

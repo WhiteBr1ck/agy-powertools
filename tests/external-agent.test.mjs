@@ -386,7 +386,8 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       externalWorkerTarget: '',
       externalPermission: 'read-only',
       externalCodexEffort: '',
-      externalCodexServiceTier: ''
+      externalCodexServiceTier: '',
+      externalCodebuddyEffort: ''
     });
 
     let clock = 2_000_000;
@@ -3702,5 +3703,142 @@ test('Codex serviceTier inherits externalCodexServiceTier, supports per-call ove
     assert.equal(recordedExecCalls.at(-1).serviceTier, '');
     assert.equal(JSON.parse(readFileSync(sessionPath, 'utf8')).serviceTier, '');
     writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
+  }
+});
+
+test('Native CodeBuddy target routing, listWorkers, ask, runWorker, continueWorker, ephemeral guard, and permission clamping', async () => {
+  const tmp = makeTempDir('agy-codebuddy-ext-');
+  try {
+    const dataDir = join(tmp.dir, 'data');
+    const wsDir = join(tmp.dir, 'ws');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(wsDir, { recursive: true });
+
+    assert.deepEqual(parseExternalTarget('codebuddy::default'), {
+      kind: 'codebuddy',
+      providerId: 'codebuddy',
+      model: '',
+      isDefault: true,
+      raw: 'codebuddy::default',
+      canonical: 'codebuddy::default'
+    });
+    assert.deepEqual(parseExternalTarget('codebuddy::step-5'), {
+      kind: 'codebuddy',
+      providerId: 'codebuddy',
+      model: 'step-5',
+      isDefault: false,
+      raw: 'codebuddy::step-5',
+      canonical: 'codebuddy::step-5'
+    });
+    assert.equal(parseExternalTarget('codebuddy::').kind, 'invalid');
+    assert.equal(parseExternalTarget('codebuddy::-bad').kind, 'invalid');
+
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'codebuddy::step-5',
+      externalPermission: 'workspace-write',
+      externalCodebuddyEffort: 'high'
+    }));
+
+    const execCalls = [];
+    const service = createExternalAgentService({
+      dataDir,
+      listCodexModelsFn: async () => ({ available: false, path: '', version: '', source: '', fromPath: false, hasCodexHome: false, defaultModel: '', defaultEffort: '', defaultServiceTier: '', defaultContextWindow: null, models: [] }),
+      listCodebuddyModelsFn: async () => ({
+        available: true,
+        path: '/usr/local/bin/codebuddy',
+        version: '2.188.1',
+        source: 'codebuddy-cli',
+        fromPath: true,
+        hasCodebuddyHome: true,
+        catalogSource: 'cli-help',
+        defaultModel: 'step-5',
+        defaultEffort: '',
+        models: [
+          { model: 'step-5', displayName: 'step-5', description: '', isDefault: true, defaultReasoningEffort: '', supportedReasoningEfforts: [], contextWindow: null },
+          { model: 'hy4flash-free', displayName: 'hy4flash-free', description: '', isDefault: false, defaultReasoningEffort: '', supportedReasoningEfforts: [], contextWindow: null }
+        ]
+      }),
+      runCodebuddyExecFn: async opts => {
+        execCalls.push(opts);
+        opts.onStepUpdate?.({
+          eventType: 'assistant',
+          codebuddySessionId: opts.sessionId || 'cb-sess-001',
+          resolvedModel: opts.model || 'step-5',
+          resumeCommand: opts.ephemeral ? '' : `codebuddy --resume ${opts.sessionId || 'cb-sess-001'}`,
+          phase: 'tool',
+          steps: [{ index: 1, thinking: 'Inspecting files', text: '', toolCalls: [{ id: 'tc1', name: 'edit_file', ok: true, path: 'a.js', added: 3, removed: 1 }] }],
+          touchedFiles: [{ path: 'a.js', added: 3, removed: 1 }],
+          usage: { inputTokens: 12000, cachedInputTokens: 2000, outputTokens: 150, totalTokens: 12150 },
+          contextWindow: 256000,
+          codebuddyContextWindow: { usedTokens: 4500, cachedTokens: 2000, newInputTokens: 2500, maxTokens: 256000, usedPercent: 1.8, cacheHitPercent: 44.4 },
+          speedTps: 75
+        });
+        return {
+          ok: true,
+          sessionId: opts.sessionId || 'cb-sess-001',
+          codebuddySessionId: opts.sessionId || 'cb-sess-001',
+          resolvedModel: opts.model || 'step-5',
+          resumeCommand: opts.ephemeral ? '' : `codebuddy --resume ${opts.sessionId || 'cb-sess-001'}`,
+          text: `CodeBuddy response (${opts.sessionId ? 'resumed' : 'fresh'})`,
+          steps: [{ index: 1, thinking: 'Inspecting files', text: 'Done', toolCalls: [{ id: 'tc1', name: 'edit_file', ok: true, path: 'a.js', added: 3, removed: 1 }] }],
+          touchedFiles: [{ path: 'a.js', added: 3, removed: 1 }],
+          usage: { inputTokens: 12000, cachedInputTokens: 2000, outputTokens: 150, totalTokens: 12150 },
+          contextWindow: 256000,
+          codebuddyContextWindow: { usedTokens: 4500, cachedTokens: 2000, newInputTokens: 2500, maxTokens: 256000, usedPercent: 1.8, cacheHitPercent: 44.4 },
+          speedTps: 75,
+          durationMs: 2000
+        };
+      }
+    });
+
+    const listed = await service.listWorkers();
+    assert.equal(listed.ok, true);
+    assert.equal(listed.configured.backend, 'codebuddy');
+    assert.equal(listed.configured.providerName, 'CodeBuddy');
+    assert.equal(listed.configured.model, 'step-5');
+    assert.equal(listed.configured.reasoningEffort, 'high');
+    assert.equal(listed.codebuddy.available, true);
+    assert.equal(listed.codebuddy.models.length, 2);
+
+    // ask inherits externalCodebuddyEffort, disables tools, rejects serviceTier
+    const askBadTier = await service.ask({ prompt: 'hi', serviceTier: 'fast' });
+    assert.equal(askBadTier.ok, false);
+    assert.equal(askBadTier.code, 'unsupported-service-tier');
+
+    const askRes = await service.ask({ target: 'codebuddy::default', prompt: 'Explain architecture', systemPrompt: 'Sys' });
+    assert.equal(askRes.ok, true);
+    assert.equal(askRes.backend, 'codebuddy');
+    assert.equal(askRes.model, 'step-5');
+    assert.equal(askRes.reasoningEffort, 'high');
+    assert.equal(execCalls.at(-1).disableAllTools, true);
+    assert.equal(execCalls.at(-1).systemPrompt, 'Sys');
+
+    // runWorker clamps workspace-exec down to workspace-write, leaves maxSteps=0 by default
+    const run1 = await service.runWorker({ prompt: 'Edit a.js', cwd: wsDir, permission: 'workspace-exec', role: 'CB Coder' });
+    assert.equal(run1.ok, true);
+    assert.equal(run1.backend, 'codebuddy');
+    assert.equal(run1.permission, 'workspace-write');
+    assert.equal(run1.permissionClamped, true);
+    assert.equal(run1.codebuddySessionId, 'cb-sess-001');
+    assert.equal(run1.resumeCommand, 'codebuddy --resume cb-sess-001');
+    assert.equal(execCalls.at(-1).maxSteps, 0);
+
+    // continueWorker resumes cb-sess-001
+    const run2 = await service.continueWorker({ sessionId: run1.sessionId, prompt: 'Follow up', cwd: wsDir });
+    assert.equal(run2.ok, true);
+    assert.equal(execCalls.at(-1).sessionId, 'cb-sess-001');
+
+    // ephemeral CodeBuddy session cannot be resumed
+    const eph = await service.runWorker({ prompt: 'One shot', cwd: wsDir, ephemeral: true });
+    assert.equal(eph.ok, true);
+    assert.equal(eph.ephemeral, true);
+    assert.equal(eph.resumeCommand, '');
+    const ephResume = await service.continueWorker({ sessionId: eph.sessionId, prompt: 'Again', cwd: wsDir });
+    assert.equal(ephResume.ok, false);
+    assert.equal(ephResume.code, 'ephemeral-session-not-resumable');
+  } finally {
+    tmp.clean();
   }
 });

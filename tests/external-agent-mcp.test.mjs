@@ -212,3 +212,84 @@ test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block r
   assert.equal(apiImgPayload.ok, false);
   assert.equal(apiImgPayload.code, 'unsupported-images');
 });
+
+test('MCP tools expose forceCodebuddyCatalog and handle async CodeBuddy workers with waitOnly and follow-up resume', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-cb-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
+
+  const listFlags = [];
+  let releaseWorker;
+  const workerGate = new Promise(r => { releaseWorker = r; });
+
+  const service = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn: async () => ({ available: false, path: '', version: '', source: '', fromPath: false, hasCodexHome: false, defaultModel: '', defaultEffort: '', defaultServiceTier: '', defaultContextWindow: null, models: [] }),
+    listCodebuddyModelsFn: async opts => {
+      listFlags.push(Boolean(opts?.force));
+      return {
+        available: true,
+        path: '/usr/local/bin/codebuddy',
+        version: '2.188.1',
+        source: 'codebuddy-cli',
+        fromPath: true,
+        hasCodebuddyHome: true,
+        catalogSource: 'cli-help',
+        defaultModel: 'step-5',
+        defaultEffort: '',
+        models: [{ model: 'step-5', displayName: 'step-5', description: '', isDefault: true, defaultReasoningEffort: '', supportedReasoningEfforts: [], contextWindow: null }]
+      };
+    },
+    runCodebuddyExecFn: async opts => {
+      opts.onStepUpdate?.({
+        codebuddySessionId: 'cb_mcp_01',
+        resolvedModel: 'step-5',
+        resumeCommand: 'codebuddy --resume cb_mcp_01',
+        phase: 'thinking',
+        steps: []
+      });
+      await workerGate;
+      return {
+        ok: true,
+        sessionId: 'cb_mcp_01',
+        codebuddySessionId: 'cb_mcp_01',
+        resolvedModel: 'step-5',
+        resumeCommand: 'codebuddy --resume cb_mcp_01',
+        text: 'Completed CodeBuddy MCP task',
+        steps: [],
+        touchedFiles: [],
+        usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 20, totalTokens: 120 },
+        durationMs: 10
+      };
+    }
+  });
+
+  const mcp = createExternalAgentMcpServer({ service, dataDir });
+  const listRes = await mcp.handleToolCall({ name: 'external_list_workers', arguments: { forceCodebuddyCatalog: true } });
+  const listPayload = JSON.parse(listRes.content[0].text);
+  assert.equal(listPayload.ok, true);
+  assert.equal(listPayload.codebuddy.available, true);
+  assert.equal(listFlags.at(-1), true);
+
+  const launchRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { target: 'codebuddy::step-5', prompt: 'Analyze code', cwd: dataDir, waitMs: 0, reasoningEffort: 'medium' }
+  });
+  const launchPayload = JSON.parse(launchRes.content[0].text);
+  assert.equal(launchPayload.ok, true);
+  assert.equal(launchPayload.stillRunning, true);
+  assert.equal(launchPayload.backend, 'codebuddy');
+  assert.ok(launchPayload.sessionId.startsWith('codebuddy_'));
+
+  releaseWorker();
+  const waitRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { sessionId: launchPayload.sessionId, waitOnly: true }
+  });
+  const waitPayload = JSON.parse(waitRes.content[0].text);
+  assert.equal(waitPayload.ok, true);
+  assert.equal(waitPayload.backend, 'codebuddy');
+  assert.equal(waitPayload.codebuddySessionId, 'cb_mcp_01');
+  assert.equal(waitPayload.resumeCommand, 'codebuddy --resume cb_mcp_01');
+  assert.equal(waitPayload.text, 'Completed CodeBuddy MCP task');
+});
