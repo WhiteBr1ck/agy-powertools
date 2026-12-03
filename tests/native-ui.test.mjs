@@ -1249,7 +1249,12 @@ test('userBubbleStrength updates CSS variables and readable foreground contrast,
   assert.equal(styleProps.get('--agy-bubble-bg'), '100%');
   assert.equal(styleProps.get('--agy-bubble-border'), '100%');
   assert.equal(styleProps.get('--agy-bubble-fg'), '#ffffff');
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-user-bubble'), true);
   assert.equal(p.document.documentElement.hasAttribute('data-agy-bubble-fg'), true);
+  assert.ok(
+    p.nodes.some(node => String(node?.textContent || '').includes('html[data-agy-user-bubble] body[data-agy-theme] [data-testid="user-input-step"] [data-testid="user-message-bubble"]{box-shadow:var(--glass-shadow,none)!important}')),
+    'densityStyle must override native data-agy-theme inset highlight and glass border box-shadow when userBubbleTint is active'
+  );
 
   // Verify Issue #29 in-place merge without duplicate row or middle dots
   assert.equal(mainSpan.textContent, '用时 8分28秒 4 条进度');
@@ -1278,6 +1283,7 @@ test('userBubbleStrength updates CSS variables and readable foreground contrast,
   assert.equal(mainSpan.textContent, 'Worked for 8m 28s');
   assert.equal(updSpan.textContent, '\u00b7 4 updates');
   assert.equal(attrs.has('data-tooltip-id'), false);
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-user-bubble'), false);
   assert.equal(styleProps.has('--agy-bubble-bg'), false);
   assert.equal(styleProps.has('--agy-bubble-fg'), false);
 });
