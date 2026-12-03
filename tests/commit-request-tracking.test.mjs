@@ -366,6 +366,19 @@ test('native-client captures ephemeral commit cascade before cancel, preserves p
   await svc.cancelCascadeInvocation({ cascadeId: 'ephemeral-commit-045fffea' });
   assert.equal(captured.length, 1);
 
+  adapter.setContextLimit(256000);
+  await svc.startCascade({ cascadeId: 'new-chat', source: 'commit-helper', metadata: { purpose: 'draft-commit' } });
+  await svc.sendUserCascadeMessage({ cascadeId: 'new-chat', items: [{ text: 'generate a git commit message' }], cascadeConfig: {} });
+  assert.equal(sentPayloads.at(-1).cascadeConfig.checkpointConfig.maxTokenLimit, 256000);
+  state.trajectorySummaries.summaries['new-chat'] = { summary: '普通新对话' };
+  await svc.cancelCascadeInvocation({ cascadeId: 'new-chat' });
+
+  await svc.startCascade({ cascadeId: 'visible-at-stop', trajectoryType: 23 });
+  state.trajectorySummaries.summaries['visible-at-stop'] = { summary: '清理前已同步' };
+  await svc.cancelCascadeInvocation({ cascadeId: 'visible-at-stop' });
+  assert.ok(!order.includes('get:new-chat') && !order.includes('get:visible-at-stop'));
+  assert.equal(captured.length, 1);
+
   unsub();
   const origStart = svc.startCascade;
   adapter.dispose();
@@ -376,6 +389,7 @@ test('native-client hooks secondary lsClient targets and captures commit usage o
   const captured = [];
   const lsSent = [];
   const lsClient = {
+    startCascade: async req => ({ cascadeId: req.cascadeId }),
     sendUserCascadeMessage: async payload => {
       lsSent.push(payload);
       return { ok: true };
@@ -420,10 +434,10 @@ test('native-client hooks secondary lsClient targets and captures commit usage o
   adapter.setStageUpdates(true);
   adapter.onCommitRequest(ev => captured.push(ev));
 
+  await lsClient.startCascade({ cascade_id: 'ls-ephemeral-1', trajectory_type: 23 });
   await lsClient.sendUserCascadeMessage({
     cascadeId: 'ls-ephemeral-1',
     blocking: false,
-    items: [{ text: 'Write commit message for diff' }],
     cascadeConfig: { plannerConfig: { planModel: 1532 } }
   });
   assert.ok(lsSent[0].cascadeConfig?.plannerConfig?.promptSectionCustomizationConfig?.appendPromptSections?.length > 0);
@@ -531,11 +545,14 @@ test('native-client filters inherited parent generations on forked commit cascad
   const adapter = context.__agyNativeAdapter;
   adapter.onCommitRequest(ev => captured.push(ev));
 
-  await svc.startCascade({ cascadeId: 'forked-commit-00bd5659', baseTrajectoryIdentifier: { identifier: { case: 'cascadeId', value: 'parent-conv' } } });
+  await svc.startCascade({
+    cascadeId: 'forked-commit-00bd5659',
+    trajectoryType: 23,
+    baseTrajectoryIdentifier: { identifier: { case: 'cascadeId', value: 'parent-conv' } }
+  });
   await svc.sendUserCascadeMessage({
     cascadeId: 'forked-commit-00bd5659',
-    blocking: false,
-    items: [{ text: 'Generate a git commit message for staged diff' }]
+    blocking: false
   });
   await svc.cancelCascadeInvocation({ cascadeId: 'forked-commit-00bd5659' });
 
@@ -646,12 +663,15 @@ test('native-host records usage.recordEphemeral and serves commit requests in da
   mkdirSync(join(appDataDir, 'conversations'), { recursive: true });
   const portFile = join(dataDir, 'DevToolsActivePort');
   writeFileSync(portFile, '54998');
+  writeFileSync(join(dataDir, 'account-timeline.json'), JSON.stringify([{ email: 'previous@example.com', sinceMs: 0 }]));
   const origin = 'https://127.0.0.1:54998';
   const target = { id: 'hub', type: 'page', url: origin, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54998/devtools/page/hub' };
   t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [target] }));
 
   let receive;
   let reqSeq = 0;
+  let multiAccount = false;
+  let confirmedEmail = '';
   const replies = new Map();
 
   const host = startNativeIntegration({
@@ -659,7 +679,11 @@ test('native-host records usage.recordEphemeral and serves commit requests in da
     portFile,
     wsl: false,
     env: { ANTIGRAVITY_APP_DATA_DIR: appDataDir },
-    settings: { get: () => ({ enabled: true, includeCliUsage: false, multiAccount: false, pricingMode: 'standard', syncEnabled: false }) },
+    settings: { get: () => ({ enabled: true, includeCliUsage: false, multiAccount, pricingMode: 'standard', syncEnabled: false }) },
+    accountsStore: {
+      list: () => ({ accounts: [] }),
+      canRecordQuota: (email, { multiAccountEnabled }) => !multiAccountEnabled || email === confirmedEmail
+    },
     parseSessionData: () => ({}),
     onStatus() {},
     discover: async () => [],
@@ -740,6 +764,23 @@ test('native-host records usage.recordEphemeral and serves commit requests in da
   assert.equal(commitReqs[0].userInformationEqual, true);
   assert.equal(commitReqs[0].systemPromptEqual, true);
   assert.equal(commitReqs[0].modelEqual, true);
+
+  multiAccount = true;
+  const recordForAccount = (id, accountEmail) => rpc('usage.recordEphemeral', {
+    accountKey: ' NEW@example.com ',
+    event: { id, conversationId: id, kind: 'commit', captureSource: 'trajectory', timestampMs: now - 10000, inputTokens: 123, accountEmail }
+  });
+  assert.equal((await recordForAccount('unconfirmed-renderer', 'previous@example.com')).recorded, true);
+  assert.equal((await recordForAccount('unconfirmed-timeline')).recorded, true);
+  confirmedEmail = 'new@example.com';
+  assert.equal((await recordForAccount('confirmed-window', 'previous@example.com')).recorded, true);
+
+  const persisted = new Map(readEphemeralRequests(dataDir).map(row => [row.id, row]));
+  assert.equal(persisted.get('unconfirmed-renderer').accountEmail, undefined);
+  assert.equal(persisted.get('unconfirmed-timeline').accountEmail, undefined);
+  assert.equal(persisted.get('confirmed-window').accountEmail, 'new@example.com');
+  const attributed = (await rpc('dashboard')).requests.find(row => row.id === 'unconfirmed-timeline');
+  assert.equal(attributed.accountEmail, 'previous@example.com');
 });
 
 test('commit 复用父 generation 的实际插件提示段并排除 checkpointConfig', async () => {
@@ -1145,14 +1186,11 @@ test('teardown 优先走增量 generatorMetadataOffset，SSH 跳过统计抓取�
   adapter.setStageUpdates(true);
   adapter.onCommitRequest(ev => captured.push(ev));
   try {
+    const toolConfig = { forceDisableToolCalling: true };
+    const plannerTypeConfig = { case: 'conversational', value: { overrideCascadeIdForPrompt: parentId } };
+    const commitPlanner = { planModel: 1527, toolConfig, plannerTypeConfig };
     // 1. resolve hook skips commit configs while still configuring regular chat configs
-    const commitResolved = context.sjc({
-      plannerConfig: {
-        noToolExplanation: true,
-        toolConfig: { forceDisableToolCalling: true },
-        plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: parentId } }
-      }
-    });
+    const commitResolved = context.sjc({ plannerConfig: { ...commitPlanner, noToolExplanation: true } });
     assert.equal(commitResolved.checkpointConfig, undefined);
     assert.equal(commitResolved.plannerConfig.noToolExplanation, true);
     assert.equal(commitResolved.plannerConfig.promptSectionCustomizationConfig, undefined);
@@ -1160,17 +1198,20 @@ test('teardown 优先走增量 generatorMetadataOffset，SSH 跳过统计抓取�
     const chatResolved = context.sjc({ plannerConfig: { noToolExplanation: true } });
     assert.equal(chatResolved.checkpointConfig.maxTokenLimit, 256000);
     assert.equal(chatResolved.plannerConfig.noToolExplanation, false);
+    for (const plannerConfig of [{ toolConfig }, { plannerTypeConfig }]) {
+      assert.equal(context.sjc({ plannerConfig }).checkpointConfig.maxTokenLimit, 256000);
+    }
 
     // 2. Explicit non-commit cascade is untouched and never captured
-    await rpc.startCascade({ cascadeId: 'other-t1', trajectoryType: 1 });
+    await rpc.startCascade({ cascadeId: 'side-question', trajectoryType: 22 });
     await rpc.sendUserCascadeMessage({
-      cascadeId: 'other-t1',
+      cascadeId: 'side-question',
       blocking: false,
-      items: [{ text: 'Summarize repository structure' }],
-      cascadeConfig: { plannerConfig: { planModel: 1527 } }
+      items: [{ text: 'Generate a git commit message' }],
+      cascadeConfig: { plannerConfig: commitPlanner }
     });
     assert.equal(sent[0].cascadeConfig.plannerConfig.promptSectionCustomizationConfig, undefined);
-    await rpc.cancelCascadeInvocation({ cascadeId: 'other-t1' });
+    await rpc.cancelCascadeInvocation({ cascadeId: 'side-question' });
     assert.equal(captured.length, 0);
 
     // 3. Normal commit teardown uses incremental metadata (0 full getCascadeTrajectory calls)
@@ -1183,13 +1224,8 @@ test('teardown 优先走增量 generatorMetadataOffset，SSH 跳过统计抓取�
     await svc.sendUserCascadeMessage({
       cascadeId: childId,
       blocking: false,
-      cascadeConfig: {
-        plannerConfig: {
-          planModel: 1527,
-          toolConfig: { forceDisableToolCalling: true },
-          plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: parentId } }
-        }
-      }
+      workspaceUri: 'file:///d:/Project/selected',
+      cascadeConfig: { plannerConfig: commitPlanner }
     });
     await rpc.deleteCascadeTrajectory({ cascadeId: childId });
     assert.equal(fullCalls.length, 0);
@@ -1203,25 +1239,41 @@ test('teardown 优先走增量 generatorMetadataOffset，SSH 跳过统计抓取�
     assert.equal(captured[0].userInformationEqual, true);
     assert.equal(captured[0].systemPromptEqual, true);
     assert.equal(captured[0].modelEqual, true);
-    assert.equal(captured[0].workspaceUri, 'file:///d:/Project/demo');
+    assert.equal(captured[0].workspaceUri, 'file:///d:/Project/selected');
 
-    // 4. Missed startCascade recovers parent prompt from overrideCascadeIdForPrompt
+    // 4. 缺少任一原生字段、已知其他类型或可见会话时，不触发兜底。
+    const metaCountBeforeFallback = metaCalls.length;
+    for (const [cascadeId, plannerConfig, extra] of [
+      ['tool-only', { toolConfig }],
+      ['parent-only', { plannerTypeConfig }],
+      ['empty-parent', { toolConfig, plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: '  ' } } }],
+      ['generic-metadata', {}, { source: 'commit-helper', purpose: 'auto-commit', metadata: { kind: 'commit' } }],
+      ['non-commit-send', commitPlanner, { trajectory_type: 22 }],
+      [parentId, commitPlanner]
+    ]) {
+      const cascadeConfig = { plannerConfig };
+      await rpc.sendUserCascadeMessage({ cascadeId, cascadeConfig, items: [{ text: 'Generate a git commit message' }], ...extra });
+      assert.equal(sent.at(-1).cascadeConfig, cascadeConfig, cascadeId);
+      await rpc.deleteCascadeTrajectory({ cascadeId });
+    }
+    assert.equal(metaCalls.length, metaCountBeforeFallback);
+    assert.equal(fullCalls.length, 0);
+    assert.equal(captured.length, 1);
+
+    // 5. 漏接 startCascade 时，仅用两个原生字段恢复父会话提示词并采集统计。
     await rpc.sendUserCascadeMessage({
       cascadeId: 'c-no-start',
       blocking: false,
-      items: [{ text: 'Generate a git commit message for staged changes' }],
-      cascadeConfig: {
-        plannerConfig: {
-          planModel: 1527,
-          toolConfig: { forceDisableToolCalling: true },
-          plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: parentId } }
-        }
-      }
+      cascadeConfig: { plannerConfig: commitPlanner }
     });
     assert.equal(sent.at(-1).cascadeConfig.plannerConfig.promptSectionCustomizationConfig.replacePromptSections[0].content, info);
     assert.equal(sent.at(-1).cascadeConfig.checkpointConfig, undefined);
+    await rpc.deleteCascadeTrajectory({ cascadeId: 'c-no-start' });
+    assert.equal(captured.length, 2);
+    assert.equal(captured.at(-1).conversationId, 'c-no-start');
+    assert.equal(captured.at(-1).captureSource, 'trajectory');
 
-    // 5. SSH window preserves cache alignment while skipping teardown telemetry RPC
+    // 6. SSH window preserves cache alignment while skipping teardown telemetry RPC
     context.sshRemote = { kind: 'ssh' };
     const metaCountBeforeSsh = metaCalls.length;
     await svc.startCascade({
@@ -1233,20 +1285,184 @@ test('teardown 优先走增量 generatorMetadataOffset，SSH 跳过统计抓取�
     await svc.sendUserCascadeMessage({
       cascadeId: 'c-ssh',
       blocking: false,
-      cascadeConfig: {
-        plannerConfig: {
-          planModel: 1527,
-          toolConfig: { forceDisableToolCalling: true },
-          plannerTypeConfig: { case: 'conversational', value: { overrideCascadeIdForPrompt: parentId } }
-        }
-      }
+      cascadeConfig: { plannerConfig: commitPlanner }
     });
     assert.equal(sent.at(-1).cascadeConfig.plannerConfig.promptSectionCustomizationConfig.replacePromptSections[0].content, info);
     await rpc.deleteCascadeTrajectory({ cascadeId: 'c-ssh' });
+    delete context.sshRemote;
+    context.document.title = 'Antigravity [SSH: devbox]';
+    await rpc.startCascade({ cascadeId: 'c-ssh-title', trajectoryType: 23 });
+    await rpc.deleteCascadeTrajectory({ cascade_id: 'c-ssh-title' });
     assert.equal(metaCalls.length, metaCountBeforeSsh);
     assert.equal(fullCalls.length, 0);
-    assert.equal(captured.length, 1);
+    assert.equal(captured.length, 2);
   } finally {
     adapter.dispose();
   }
+});
+
+/**
+ * 启动带父会话的模拟原生适配器，供清理边界测试控制语言服务的应答。
+ * @param {object} t Node.js 测试上下文
+ * @param {object} options 子轨迹读取实现、时钟及可选的嵌套 RPC 对象
+ * @returns {object} 已挂钩的服务、事件、调用记录和创建子轨迹的方法
+ */
+function createTeardownFixture(t, { delta = () => null, full = () => null, clock = performance, nested } = {}) {
+  const events = [], calls = [];
+  const parentId = 'parent';
+  const parentGen = { chatModel: { model: 1527, promptSections: [{ title: 'user_information', content: '父会话提示词' }] } };
+  const rpc = {
+    async startCascade(req) { return { cascadeId: req.cascadeId }; },
+    async sendUserCascadeMessage() { return {}; },
+    async getCascadeTrajectoryGeneratorMetadata(req, options) {
+      if (req.cascadeId === parentId) return { generatorMetadata: [parentGen] };
+      calls.push(['delta', options.timeoutMs]);
+      return delta(req);
+    },
+    async getCascadeTrajectory(req, options) {
+      calls.push(['full', options.timeoutMs]);
+      return full(req);
+    },
+    async cancelCascadeInvocation(req) { calls.push(['cancel', req.cascade_id]); },
+    async deleteCascadeTrajectory(req) { calls.push(['delete', req.cascade_id]); }
+  };
+  const svc = {
+    forkConversation() {},
+    core: { projectManagementService: { lsClient: rpc } },
+    lsClient: nested,
+    store: { getState: () => ({ trajectorySummaries: { summaries: { [parentId]: { workspaces: [{ uri: 'file:///parent' }] } } } }), dispatch() {} },
+    startCascade: req => rpc.startCascade(req),
+    sendUserCascadeMessage: req => rpc.sendUserCascadeMessage(req),
+    cancelCascadeInvocation: req => rpc.cancelCascadeInvocation(req),
+    deleteCascadeTrajectory: req => rpc.deleteCascadeTrajectory(req)
+  };
+  const root = { __reactFiber$f: { tag: 10, memoizedProps: { value: svc } } };
+  const context = vm.createContext({
+    document: { querySelector: () => root },
+    location: { pathname: '/' },
+    performance: clock,
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(nativeClientSource, context);
+  const adapter = context.__agyNativeAdapter;
+  t.after(() => adapter.dispose());
+  adapter.onCommitRequest(event => events.push(event));
+  const start = async cascadeId => {
+    await svc.startCascade({ cascadeId, trajectoryType: 23, baseTrajectoryIdentifier: { identifier: { case: 'cascadeId', value: parentId } } });
+    await svc.sendUserCascadeMessage({ cascadeId });
+  };
+  return { adapter, svc, calls, events, start };
+}
+
+const teardownGen = (requestId, outputTokens) => ({ chatModel: { model: 1527, requestId, usage: { inputTokens: 123, outputTokens } } });
+
+test('增量末次生成缺少结果时从全量 step 补充错误，保留各次用量', async t => {
+  const h = createTeardownFixture(t, {
+    delta: () => ({ generatorMetadata: [teardownGen('first', 20), teardownGen('last', 0)] }),
+    full: () => ({ trajectory: { steps: [{ step: { case: 'errorMessage', value: { error: { userErrorMessage: '最后一次生成失败' } } } }] } })
+  });
+  await h.start('commit');
+  await h.svc.cancelCascadeInvocation({ cascade_id: 'commit' });
+  assert.deepEqual(h.calls.map(([method]) => method), ['delta', 'full', 'cancel']);
+  assert.deepEqual(h.events.map(({ id, status, inputTokens, error }) => [id, status, inputTokens, error]), [
+    ['first', 'success', 123, ''], ['last', 'error', 123, '最后一次生成失败']
+  ]);
+});
+
+test('增量 RPC 无响应时用尽单一预算，嵌套取消直接放行', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clockMs = 0;
+  const started = Promise.withResolvers();
+  const h = createTeardownFixture(t, {
+    clock: { now: () => clockMs },
+    delta: () => { started.resolve(); return new Promise(() => {}); },
+    full: () => { assert.fail('增量超时后不应继续读取全量轨迹'); }
+  });
+  await h.start('commit');
+  const cancel = h.svc.cancelCascadeInvocation({ cascade_id: 'commit' });
+  await started.promise;
+  clockMs = 1200;
+  t.mock.timers.tick(1200);
+  await cancel;
+  assert.deepEqual(h.calls, [['delta', 1200], ['cancel', 'commit']]);
+  assert.equal(h.events[0].captureSource, 'rpc');
+});
+
+test('全量回退使用剩余预算，超时后保留已取得的增量 token', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clockMs = 0;
+  const fullStarted = Promise.withResolvers();
+  const h = createTeardownFixture(t, {
+    clock: { now: () => clockMs },
+    delta: () => { clockMs = 800; return { generatorMetadata: [teardownGen('partial', 0)] }; },
+    full: () => { fullStarted.resolve(); return new Promise(() => {}); }
+  });
+  await h.start('commit');
+  const remove = h.svc.deleteCascadeTrajectory({ cascade_id: 'commit' });
+  await fullStarted.promise;
+  clockMs = 1200;
+  t.mock.timers.tick(400);
+  await remove;
+  assert.deepEqual(h.calls, [['delta', 1200], ['full', 400], ['delete', 'commit']]);
+  assert.equal(h.events[0].id, 'partial');
+  assert.equal(h.events[0].captureSource, 'trajectory');
+  assert.equal(h.events[0].inputTokens, 123);
+  assert.equal(h.events[0].workspaceUri, 'file:///parent');
+});
+
+for (const concurrent of [false, true]) {
+  test(`${concurrent ? '并发' : '后续'}删除可用轨迹用量升级取消时的存根`, async t => {
+    let ready = false;
+    const fullStarted = Promise.withResolvers(), finishFull = Promise.withResolvers();
+    const h = createTeardownFixture(t, {
+      delta: () => ({ generatorMetadata: ready ? [teardownGen('precise', 20)] : [] }),
+      full: () => { fullStarted.resolve(); return finishFull.promise; }
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'agy-teardown-upgrade-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const store = createEphemeralRequestStore(dir);
+    h.adapter.onCommitRequest(event => store.record(event));
+    await h.start('commit');
+    const cancel = h.svc.cancelCascadeInvocation({ cascade_id: 'commit' });
+    await fullStarted.promise;
+    const pendingDelete = concurrent ? h.svc.deleteCascadeTrajectory({ cascade_id: 'commit' }) : null;
+    finishFull.resolve(null);
+    ready = true;
+    await cancel;
+    await (pendingDelete || h.svc.deleteCascadeTrajectory({ cascade_id: 'commit' }));
+    assert.deepEqual(h.events.map(event => event.captureSource), ['rpc', 'trajectory']);
+    assert.deepEqual(h.calls.map(([method]) => method).sort(), ['cancel', 'delete', 'delta', 'delta', 'full'].sort());
+    assert.deepEqual(store.list().map(({ id, inputTokens }) => [id, inputTokens]), [['precise', 123]]);
+  });
+}
+
+test('Proxy 拒绝个别钩子时仍安装其他 RPC，释放时恢复原型方法', async t => {
+  const start = async req => ({ cascadeId: req.cascadeId });
+  const cancel = async () => {};
+  const remove = async () => {};
+  const nested = new Proxy(Object.assign(Object.create({ startCascade: start }), {
+    cancelCascadeInvocation: cancel,
+    deleteCascadeTrajectory: remove
+  }), {
+    set(target, key, value) {
+      if (key === 'cancelCascadeInvocation') throw new TypeError('只读 RPC');
+      return Reflect.set(target, key, value);
+    }
+  });
+  const h = createTeardownFixture(t, { nested, delta: () => ({ generatorMetadata: [teardownGen('pms-commit', 20)] }) });
+  const wrappedStart = nested.startCascade;
+  assert.notEqual(wrappedStart, start);
+  assert.equal(nested.cancelCascadeInvocation, cancel);
+  assert.notEqual(nested.deleteCascadeTrajectory, remove);
+  h.adapter.ensureRequestHook();
+  assert.equal(nested.startCascade, wrappedStart);
+  await h.start('commit');
+  await h.svc.deleteCascadeTrajectory({ cascade_id: 'commit' });
+  assert.equal(h.events[0].id, 'pms-commit');
+
+  h.adapter.dispose();
+  assert.equal(nested.startCascade, start);
+  assert.equal(Object.hasOwn(nested, 'startCascade'), false);
+  assert.equal(nested.deleteCascadeTrajectory, remove);
 });
