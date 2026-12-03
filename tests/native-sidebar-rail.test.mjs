@@ -100,3 +100,35 @@ test('nativeSource compiles cleanly into browser IIFE bundle with sidebar hover 
   assert.ok(src.includes('createSidebarHoverRail'));
   assert.ok(readFileSync('lib/native-panels.js', 'utf8').includes('sidebarHoverRail'));
 });
+
+test('leaving window or blurring cancels pending hover rail open', async () => {
+  const dom = createMockSidebarDom({ collapsed: true });
+  const origAbort = globalThis.AbortController;
+  globalThis.AbortController = dom.window.AbortController;
+  try {
+    const doc = dom.window.document;
+    const nav = doc.querySelector('[role="navigation"]');
+    const ctrl = createSidebarHoverRail(doc, { enabled: true });
+    assert.equal(doc.documentElement.getAttribute('data-agy-sidebar-rail'), 'collapsed');
+
+    await new Promise(r => setTimeout(r, 370));
+
+    // Leave window before 100ms open delay expires
+    nav.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 20, clientY: 120 }));
+    doc.documentElement.dispatchEvent(new dom.window.MouseEvent('mouseleave', { relatedTarget: null }));
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(doc.documentElement.getAttribute('data-agy-sidebar-rail'), 'collapsed');
+    assert.equal(nav.getAttribute('data-browser-occluder'), null);
+
+    // Blur window before 100ms open delay expires
+    nav.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 20, clientY: 120 }));
+    dom.window.dispatchEvent(new dom.window.Event('blur'));
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(doc.documentElement.getAttribute('data-agy-sidebar-rail'), 'collapsed');
+    assert.equal(nav.getAttribute('data-browser-occluder'), null);
+
+    ctrl.dispose();
+  } finally {
+    globalThis.AbortController = origAbort;
+  }
+});
