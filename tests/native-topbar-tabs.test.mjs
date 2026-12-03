@@ -361,21 +361,28 @@ test('switching conversations in maximized mode lands on main-chat instead of br
       <div data-testid="conversation-row-sidebar"><a href="/c/conv_b"><span>Conv B</span></a></div>
       <a data-testid="agy-sidebar-running-item" href="/c/conv_c">Conv C</a>
     `;
+    sidebar.addEventListener('click', e => {
+      if (e.target.closest('a[href]')) e.preventDefault();
+    });
     doc.body.appendChild(sidebar);
 
     const ctrl = createTopBarUnifiedTabs(doc, { enabled: true });
     assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
 
-    // 1. Click sidebar conversation while maximized viewing browser -> enters main-chat
+    // 1. Click sidebar conversation while maximized viewing browser -> enters main-chat & arms pending shield
     doc.querySelector('[data-testid="conversation-row-sidebar"] a span').click();
     assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    assert.equal(doc.documentElement.getAttribute('data-agy-utab-pending-chat'), 'true');
 
     // Simulate transient route transition (empty breadcrumb title) + target mount hydrating a different active tab
+    // main-chat MUST remain active during transient empty title so there is no 1-frame flash
     dom.window.history.pushState({}, '', '/c/conv_b');
     convSeg.textContent = '';
     convSeg.setAttribute('aria-label', 'Conversation: ');
     ctrl.sync();
-    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    assert.equal(doc.documentElement.getAttribute('data-agy-utab-pending-chat'), 'true');
+    assert.equal(spBody.classList.contains('agy-utab-body-hidden'), true);
 
     convSeg.textContent = 'Conv B';
     convSeg.setAttribute('aria-label', 'Conversation: Conv B');
@@ -384,9 +391,10 @@ test('switching conversations in maximized mode lands on main-chat instead of br
     assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
     assert.equal(spBody.classList.contains('agy-utab-body-hidden'), true);
 
-    // Explicitly clicking a native browser/file tab during settle window still exits main-chat immediately
+    // Explicitly clicking a native browser/file tab during settle window still exits main-chat and clears shield
     strip.querySelector('button[data-tab-id="browser_1"]').click();
     assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
+    assert.equal(doc.documentElement.getAttribute('data-agy-utab-pending-chat'), null);
     assert.equal(spBody.classList.contains('agy-utab-body-hidden'), false);
 
     // 2. Clicking running-group item switches to main-chat even across target tab hydration
@@ -471,6 +479,65 @@ test('after conversation open settle window expires, a newly opened side-panel t
     ctrl.dispose();
   } finally {
     dom.window.requestAnimationFrame = origRaf;
+    globalThis.AbortController = origAbort;
+  }
+});
+
+test('zero-frame shield arms immediately on click and MutationObserver microtask syncs before rAF on maximize', async () => {
+  const dom = createMockTopbarDom({ maximized: false, docked: true, url: 'http://localhost/' });
+  const origAbort = globalThis.AbortController;
+  const origObserver = globalThis.MutationObserver;
+  const origRaf = dom.window.requestAnimationFrame;
+  const origCancelRaf = dom.window.cancelAnimationFrame;
+  globalThis.AbortController = dom.window.AbortController;
+  globalThis.MutationObserver = dom.window.MutationObserver;
+
+  let rafExecuted = false;
+  dom.window.requestAnimationFrame = fn => setTimeout(() => {
+    rafExecuted = true;
+    fn();
+  }, 50);
+  dom.window.cancelAnimationFrame = id => clearTimeout(id);
+
+  try {
+    const doc = dom.window.document;
+    const sheet = doc.querySelector('.agy-sheet');
+    const spBody = doc.querySelector('[data-side-panel-body]');
+    const link = doc.createElement('a');
+    link.href = '/c/conv_max';
+    link.textContent = 'Open Conv';
+    link.addEventListener('click', e => e.preventDefault());
+    doc.body.appendChild(link);
+
+    const ctrl = createTopBarUnifiedTabs(doc, { enabled: true, conversationOpenSettleMs: 30 });
+    assert.equal(doc.querySelector('style[data-agy-topbar-tabs-style]'), null);
+
+    // Clicking conversation link from non-maximized page immediately injects shield CSS and arms pending attr
+    link.click();
+    const styleEl = doc.querySelector('style[data-agy-topbar-tabs-style]');
+    assert.ok(styleEl);
+    assert.ok(styleEl.textContent.includes('data-agy-utab-pending-chat'));
+    assert.equal(doc.documentElement.getAttribute('data-agy-utab-pending-chat'), 'true');
+
+    // Target route mounts maximized -> MutationObserver microtask syncs before rAF fires
+    dom.window.history.pushState({}, '', '/c/conv_max');
+    sheet.removeAttribute('data-side-panel-docked');
+    sheet.setAttribute('data-side-panel-maximized', 'true');
+    await Promise.resolve();
+    await new Promise(r => setTimeout(r, 5));
+    assert.equal(rafExecuted, false);
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    assert.equal(spBody.classList.contains('agy-utab-body-hidden'), true);
+
+    // Shield attribute cleans up automatically after settle timeout
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(doc.documentElement.getAttribute('data-agy-utab-pending-chat'), null);
+
+    ctrl.dispose();
+  } finally {
+    dom.window.requestAnimationFrame = origRaf;
+    dom.window.cancelAnimationFrame = origCancelRaf;
+    globalThis.MutationObserver = origObserver;
     globalThis.AbortController = origAbort;
   }
 });
