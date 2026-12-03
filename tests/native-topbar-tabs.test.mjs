@@ -181,3 +181,163 @@ test('nativeSource compiles cleanly into browser IIFE bundle with unified topbar
   assert.ok(src.includes('createTopBarUnifiedTabs'));
   assert.ok(readFileSync('lib/native-panels.js', 'utf8').includes('topBarUnifiedTabs'));
 });
+
+test('syncBodyHiddenClass is idempotent and does not trigger a MutationObserver rAF loop', async () => {
+  const dom = createMockTopbarDom({ maximized: true });
+  const origAbort = globalThis.AbortController;
+  const origObserver = globalThis.MutationObserver;
+  const origRaf = dom.window.requestAnimationFrame;
+  const origCancelRaf = dom.window.cancelAnimationFrame;
+  globalThis.AbortController = dom.window.AbortController;
+  globalThis.MutationObserver = dom.window.MutationObserver;
+
+  let rafCount = 0;
+  dom.window.requestAnimationFrame = fn => {
+    rafCount += 1;
+    return setTimeout(fn, 0);
+  };
+  dom.window.cancelAnimationFrame = id => clearTimeout(id);
+
+  try {
+    const doc = dom.window.document;
+    const spBody = doc.querySelector('[data-side-panel-body]');
+    spBody.className = 'flex-1';
+
+    let enabled = false;
+    const ctrl = createTopBarUnifiedTabs(doc, { enabled: () => enabled });
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(rafCount <= 2, true, `expected cleanup path not to loop, got ${rafCount} rAFs`);
+
+    rafCount = 0;
+    enabled = true;
+    ctrl.sync();
+    doc.querySelector('[data-testid="agy-topbar-conversation-tab"]').click();
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    assert.equal(spBody.classList.contains('agy-utab-body-hidden'), true);
+    assert.equal(rafCount <= 3, true, `expected main-chat path not to loop, got ${rafCount} rAFs`);
+
+    ctrl.dispose();
+  } finally {
+    dom.window.requestAnimationFrame = origRaf;
+    dom.window.cancelAnimationFrame = origCancelRaf;
+    globalThis.MutationObserver = origObserver;
+    globalThis.AbortController = origAbort;
+  }
+});
+
+test('syncOverviewBreakpoint preserves pinned medium breakpoint in narrow main-chat windows', () => {
+  const dom = createMockTopbarDom({ maximized: true });
+  const origAbort = globalThis.AbortController;
+  const origRaf = dom.window.requestAnimationFrame;
+  globalThis.AbortController = dom.window.AbortController;
+  dom.window.requestAnimationFrame = fn => { fn(); return 1; };
+
+  try {
+    const doc = dom.window.document;
+    const bpUpdates = [];
+    const mockCtx = {
+      cascadeId: 'casc-narrow',
+      breakpoint: 'medium',
+      measuredFor: 'casc-narrow',
+      presentation: 'docked',
+      setBreakpoint: (bp, id) => {
+        bpUpdates.push({ bp, id });
+        mockCtx.breakpoint = bp;
+      }
+    };
+    const ovHost = doc.querySelector('[data-testid="overview-panel-host"]');
+    ovHost.getBoundingClientRect = () => ({ width: 960, height: 800 });
+    ovHost.__reactFiber$test = {
+      return: { dependencies: { firstContext: { memoizedValue: mockCtx, next: null } } }
+    };
+    Object.defineProperty(dom.window, 'innerWidth', { value: 1000, configurable: true });
+
+    let pinned = true;
+    const ctrl = createTopBarUnifiedTabs(doc, { enabled: true, pinOverview: () => pinned });
+    const convBtn = doc.querySelector('[data-testid="agy-topbar-conversation-tab"]');
+
+    convBtn.click();
+    assert.equal(mockCtx.breakpoint, 'medium');
+    assert.deepEqual(bpUpdates, []);
+
+    // Without pin, narrow window reverts to 'small'
+    pinned = false;
+    ctrl.sync();
+    assert.equal(mockCtx.breakpoint, 'small');
+    ctrl.dispose();
+
+    // Without opts.pinOverview, data-agy-pin-overview attribute fallback promotes 'small' -> 'medium'
+    doc.documentElement.setAttribute('data-agy-pin-overview', '');
+    const ctrlFallback = createTopBarUnifiedTabs(doc, { enabled: true });
+    doc.querySelector('[data-testid="agy-topbar-conversation-tab"]').click();
+    assert.equal(mockCtx.breakpoint, 'medium');
+    doc.documentElement.removeAttribute('data-agy-pin-overview');
+    ctrlFallback.dispose();
+  } finally {
+    dom.window.requestAnimationFrame = origRaf;
+    globalThis.AbortController = origAbort;
+  }
+});
+
+test('selecting Powertools agy-ext-aux-tab exits main-chat while close button keeps main-chat', () => {
+  const dom = createMockTopbarDom({ maximized: true });
+  const origAbort = globalThis.AbortController;
+  const origRaf = dom.window.requestAnimationFrame;
+  globalThis.AbortController = dom.window.AbortController;
+  dom.window.requestAnimationFrame = fn => { fn(); return 1; };
+
+  try {
+    const doc = dom.window.document;
+    const strip = doc.querySelector('[data-side-panel-strip]');
+    const spBody = doc.querySelector('[data-side-panel-body]');
+    const tabWrap = doc.createElement('div');
+    tabWrap.setAttribute('data-agy-powertools-root', 'ext-aux-tab');
+    tabWrap.innerHTML = `<div class="pt-aux-tab" role="tab" tabindex="0" data-active="false" data-testid="agy-ext-aux-tab"><span class="pt-aux-tab-title">Subagent</span><button type="button" data-testid="agy-ext-aux-tab-close">x</button></div>`;
+    strip.firstElementChild.appendChild(tabWrap);
+
+    const extTab = doc.querySelector('[data-testid="agy-ext-aux-tab"]');
+    const extLabel = extTab.querySelector('.pt-aux-tab-title');
+    const extClose = doc.querySelector('[data-testid="agy-ext-aux-tab-close"]');
+
+    const ctrl = createTopBarUnifiedTabs(doc, { enabled: true });
+    const convBtn = doc.querySelector('[data-testid="agy-topbar-conversation-tab"]');
+
+    // Close button inside ext tab does not exit main-chat
+    convBtn.click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    extClose.click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+
+    // Clicking ext tab body (even without changing native data-active-tab-id) exits main-chat
+    extLabel.click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
+    assert.equal(spBody.classList.contains('agy-utab-body-hidden'), false);
+
+    // Re-entering main-chat while ext tab already has data-active="true", then clicking it still exits main-chat
+    extTab.setAttribute('data-active', 'true');
+    convBtn.click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    extLabel.click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
+
+    // Pressing Enter on ext tab exits main-chat
+    convBtn.click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    extTab.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
+
+    // Programmatic activation (data-active flips false -> true) + sync() exits main-chat
+    extTab.setAttribute('data-active', 'false');
+    convBtn.click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    extTab.setAttribute('data-active', 'true');
+    ctrl.sync();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
+
+    ctrl.dispose();
+  } finally {
+    dom.window.requestAnimationFrame = origRaf;
+    globalThis.AbortController = origAbort;
+  }
+});
