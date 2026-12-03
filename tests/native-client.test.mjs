@@ -1553,3 +1553,96 @@ test('Issue #289: executionState tags /btw side questions separately from real s
 
   adapter.dispose();
 });
+
+
+test('auto-commit sends bypass Powertools overrides and stay out of conversation activity', async () => {
+  const calls = [];
+  const nativeResult = Promise.resolve('sent');
+  const base = Object.freeze({ checkpointConfig: { maxTokenLimit: 42 } });
+  const summaries = {
+    'auto-commit': { status: 2, trajectoryMetadata: { trajectoryType: 23 } },
+    normal: { status: 2, trajectoryType: 1 }
+  };
+  const service = {
+    store: { getState: () => ({ trajectorySummaries: { summaries } }), dispatch() {} },
+    forkConversation() {},
+    sendUserCascadeMessage(payload, options) {
+      assert.equal(this, service);
+      calls.push([payload, options]);
+      return nativeResult;
+    }
+  };
+  const element = { '__reactFiber$fixture': { tag: 10, memoizedProps: { value: service } } };
+  const context = vm.createContext({
+    document: { querySelector: () => element }, sjc: () => base,
+    tc: (_, value) => ({ ...value }), Wb: (_, value) => ({ ...value }), I: {}
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  adapter.setContextLimit(256000);
+  const options = {};
+  const explicit = Object.freeze({ trajectoryType: 23, cascadeConfig: base });
+  const byId = Object.freeze({ cascadeId: 'auto-commit', cascadeConfig: base });
+  assert.equal(service.sendUserCascadeMessage(explicit, options), nativeResult);
+  assert.equal(service.sendUserCascadeMessage(byId, options), nativeResult);
+  assert.equal(calls[0][0], explicit);
+  assert.equal(calls[1][0], byId);
+  assert.equal(calls[1][1], options);
+  assert.equal(context.sjc(explicit), base);
+  assert.equal(context.sjc(byId), base);
+  await service.sendUserCascadeMessage({ cascadeId: 'normal', cascadeConfig: base });
+  assert.equal(calls[2][0].cascadeConfig.checkpointConfig.maxTokenLimit, 256000);
+  assert.equal(base.checkpointConfig.maxTokenLimit, 42);
+  assert.deepEqual([...adapter.runningConversationIds()], ['normal']);
+  assert.deepEqual([...adapter.runningConversations()].map(item => item.id), ['normal']);
+  assert.deepEqual(Object.keys(adapter.conversationDirectory().byId), ['normal']);
+});
+
+
+test('running conversations expose named real side questions with individual statuses and can focus a matching native row', () => {
+  const summaries = {
+    parent: { status: 1, annotations: { sideQuestionTitles: { 'sq-wait': 'Check   the working tree' } } },
+    'sq-wait': { parentCascadeId: 'parent', status: 1, waitingSteps: [1] },
+    'sq-run': { parentCascadeId: 'parent', status: 2, summary: 'Summary fallback' },
+    'sq-done': { parentCascadeId: 'parent', status: 1, terminationReason: 2 },
+    worker: { parentConversationId: 'parent', nestingDepth: 1, status: 2 }
+  };
+  const state = {
+    trajectorySummaries: { summaries },
+    ephemeralFork: { forks: { 'sq-run': { question: 'Review the build\nlogs' } } }
+  };
+  const root = { '__reactFiber$root': { tag: 10, memoizedProps: { value: { store: { getState: () => state, dispatch() {} } } } } };
+  const clicks = [];
+  const sideRow = id => ({ getAttribute: () => id, click: () => clicks.push(id) });
+  const rows = [sideRow('sq-run'), sideRow('sq-wait')];
+  let mountedPane = null;
+  const context = vm.createContext({
+    location: { pathname: '/c/parent' },
+    document: {
+      querySelector: () => root,
+      querySelectorAll: selector => selector.includes('side-question-row') ? rows : selector.includes('side-question-tab-conversation') && mountedPane ? [mountedPane] : []
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  const [parent] = JSON.parse(JSON.stringify(adapter.runningConversations()));
+  assert.equal(parent.id, 'parent');
+  assert.equal(parent.activeSubagents, 3);
+  assert.equal(parent.status, 'waiting');
+  assert.deepEqual(parent.sideQuestions, [
+    { id: 'sq-wait', status: 'waiting', title: 'Check the working tree' },
+    { id: 'sq-run', status: 'running', title: 'Review the build logs' }
+  ]);
+  assert.equal(adapter.focusSideQuestion('wrong-parent', 'sq-run'), false);
+  assert.equal(adapter.focusSideQuestion('parent', 'sq-missing'), false);
+  assert.equal(adapter.focusSideQuestion('parent', 'sq-run'), true);
+  assert.deepEqual(clicks, ['sq-run']);
+  rows[1].click = () => { throw new Error('stale row'); };
+  assert.equal(adapter.focusSideQuestion('parent', 'sq-wait'), false);
+  mountedPane = { getAttribute: () => 'sq-done', querySelector: () => ({ focus: () => clicks.push('sq-done') }) };
+  assert.equal(adapter.focusSideQuestion('parent', 'sq-done'), true);
+  assert.deepEqual(clicks, ['sq-run', 'sq-done']);
+  summaries['sq-run'].status = 1;
+  summaries['sq-run'].terminationReason = 2;
+  assert.deepEqual(Array.from(adapter.runningConversations()[0].sideQuestions, item => item.id), ['sq-wait']);
+});

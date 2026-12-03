@@ -135,3 +135,80 @@ test('external_worker_run exposes and forwards Codex idleTimeoutMs for launches 
   assert.deepEqual(calls.map(options => options.idleTimeoutMs), [60_000, 30_000, 90_000, 1000, undefined]);
   assert.deepEqual(calls.map(options => options.sessionId), ['', 'thread_idle_mcp', 'thread_idle_mcp', '', '']);
 });
+
+test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block resuming ephemeral sessions, and reject images on Direct-API targets', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-307-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const imgPath = join(dataDir, 'ui.png');
+  writeFileSync(imgPath, 'pngdata');
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
+  writeFileSync(join(dataDir, 'ai-providers.json'), JSON.stringify({
+    providers: [{ id: 'p1', name: 'Direct', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', models: ['gpt-test'] }]
+  }));
+
+  const calls = [];
+  const service = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn: async () => ({ available: true, path: 'fake-codex', defaultModel: 'gpt-test', models: [] }),
+    runCodexExecFn: async options => {
+      calls.push(options);
+      return {
+        ok: true,
+        text: 'Analyzed image',
+        threadId: 'thread_ephem_mcp',
+        resumeCommand: options.ephemeral ? '' : 'codex resume thread_ephem_mcp',
+        ...(options.ephemeral ? { ephemeral: true, resumable: false } : {}),
+        durationMs: 1
+      };
+    }
+  });
+  const mcp = createExternalAgentMcpServer({ service, dataDir });
+  for (const name of ['external_ask', 'external_worker_run']) {
+    const tool = mcp.tools.find(item => item.name === name);
+    assert.equal(tool.inputSchema.properties.images.type, 'array');
+    assert.equal(tool.inputSchema.properties.ephemeral.type, 'boolean');
+  }
+
+  // 1. external_ask forwards images & ephemeral to Codex
+  const askRes = await mcp.handleToolCall({
+    name: 'external_ask',
+    arguments: { target: 'codex::default', prompt: 'check image', images: [imgPath], ephemeral: true }
+  });
+  const askPayload = JSON.parse(askRes.content[0].text);
+  assert.equal(askPayload.ok, true);
+  assert.equal(askPayload.ephemeral, true);
+  assert.equal(askPayload.resumable, false);
+  assert.equal(askPayload.resumeCommand, '');
+  assert.deepEqual(calls[0].images, [imgPath]);
+  assert.equal(calls[0].ephemeral, true);
+
+  // 2. external_worker_run forwards images & ephemeral, and refuses resuming that ephemeral session
+  const runRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { target: 'codex::default', prompt: 'check layout', cwd: dataDir, images: ['ui.png'], ephemeral: true }
+  });
+  const runPayload = JSON.parse(runRes.content[0].text);
+  assert.equal(runPayload.ok, true);
+  assert.equal(runPayload.ephemeral, true);
+  assert.equal(runPayload.resumable, false);
+  assert.equal(runPayload.resumeCommand, '');
+  assert.deepEqual(calls[1].images, [imgPath]);
+  assert.equal(calls[1].ephemeral, true);
+
+  const resumeRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { sessionId: runPayload.sessionId, prompt: 'continue', cwd: dataDir }
+  });
+  const resumePayload = JSON.parse(resumeRes.content[0].text);
+  assert.equal(resumePayload.ok, false);
+  assert.equal(resumePayload.code, 'ephemeral-session-not-resumable');
+
+  // 3. Direct-API target rejects images with a clear coded error
+  const apiImgRes = await mcp.handleToolCall({
+    name: 'external_ask',
+    arguments: { target: 'p1::gpt-test', prompt: 'check', images: [imgPath] }
+  });
+  const apiImgPayload = JSON.parse(apiImgRes.content[0].text);
+  assert.equal(apiImgPayload.ok, false);
+  assert.equal(apiImgPayload.code, 'unsupported-images');
+});

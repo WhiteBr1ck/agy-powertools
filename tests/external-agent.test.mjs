@@ -2827,6 +2827,11 @@ test('cleanup invariants: deleted files gone, zero-hook hooks.json, clean mcp_co
   assert.equal(parseExternalTarget('cli::codex').kind, 'invalid');
   assert.equal(resolveEffectivePermission('workspace-exec', 'read-only'), 'read-only');
   assert.equal(resolveEffectivePermission('read-only', 'workspace-exec'), 'read-only');
+  assert.equal(resolveEffectivePermission(undefined, 'read-only'), 'read-only');
+  assert.equal(resolveEffectivePermission(undefined, 'workspace-write'), 'workspace-write');
+  assert.equal(resolveEffectivePermission(undefined, 'full-access'), 'workspace-write');
+  assert.equal(resolveEffectivePermission('full-access', 'full-access'), 'full-access');
+  assert.equal(resolveEffectivePermission('full-access', 'workspace-write'), 'workspace-write');
 
   const hooksCfg = JSON.parse(readFileSync(resolve('hooks.json'), 'utf8'));
   assert.equal(Object.hasOwn(hooksCfg, 'agy-powertools-external-collab'), false);
@@ -3224,6 +3229,31 @@ test('MCP worker uses explicit or unambiguous workspace cwd and rejects unsafe o
   const otherWindow = { conversationId: otherId, cwd: otherCwd };
   writeActiveConversationContext(dataDir, {
     activeConversationId: otherId,
+    runningConversationIds: [ownerId, otherId],
+    windows: [ownerWindow, { ...otherWindow, cwd, focused: true }]
+  });
+  const ambiguous = (await call({ cwd })).payload;
+  assert.equal(ambiguous.ok, true, ambiguous.error);
+  assert.equal(ambiguous.parentConversationId, undefined);
+  assert.equal(readSession(ambiguous.sessionId).parentConversationId, undefined);
+  const attributed = (await call({ cwd, parentConversationId: ownerId })).payload;
+  assert.equal(attributed.ok, true, attributed.error);
+  assert.equal(attributed.parentConversationId, ownerId);
+  assert.equal(readSession(attributed.sessionId).parentConversationId, ownerId);
+  const strictStatus = service.getWorkerStatus({ conversationId: ownerId });
+  assert.deepEqual(strictStatus.recent.map(w => w.sessionId), [attributed.sessionId]);
+  const groupedStatus = service.getWorkerStatus({ conversationId: ownerId, includeUnscoped: true });
+  assert.deepEqual(new Set(groupedStatus.recent.map(w => w.sessionId)), new Set([attributed.sessionId, ambiguous.sessionId]));
+
+  const settingsPath = join(dataDir, 'settings.json');
+  const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+  writeFileSync(settingsPath, JSON.stringify({ ...settings, externalPermission: 'full-access' }));
+  assert.equal((await call({ cwd })).payload.effectivePermission, 'workspace-write');
+  assert.equal((await call({ cwd, sessionId: attributed.sessionId, permission: 'full-access' })).payload.code, 'unsupported-permission');
+  writeFileSync(settingsPath, JSON.stringify(settings));
+
+  writeActiveConversationContext(dataDir, {
+    activeConversationId: otherId,
     runningConversationIds: [childId],
     subagentParents: { [childId]: ownerId },
     windows: [ownerWindow, { ...otherWindow, focused: true }]
@@ -3546,7 +3576,7 @@ test('Direct worker actually retries a terminated response with UND_ERR_SOCKET',
   assert.equal(result.text, 'Recovered after socket interruption');
 });
 
-test('Codex serviceTier inherits externalCodexServiceTier, supports per-call overrides across ask/runWorker/continueWorker, persists in session, and rejects invalid values', async t => {
+test('Codex grants full access only with opt-in, rechecks the resume ceiling, and inherits externalCodexServiceTier, supports per-call overrides across ask/runWorker/continueWorker, persists in session, and rejects invalid values', async t => {
   const tmp = makeTempDir('agy-ext-service-tier-');
   t.after(tmp.clean);
   const dataDir = join(tmp.dir, 'data');
@@ -3593,6 +3623,7 @@ test('Codex serviceTier inherits externalCodexServiceTier, supports per-call ove
     runCodexExecFn: async opts => {
       recordedExecCalls.push({
         model: opts.model,
+        permission: opts.permission,
         reasoningEffort: opts.reasoningEffort,
         serviceTier: opts.serviceTier,
         sessionId: opts.sessionId || ''
@@ -3613,10 +3644,46 @@ test('Codex serviceTier inherits externalCodexServiceTier, supports per-call ove
   const listed = await service.listWorkers();
   assert.equal(listed.configured.serviceTier, 'priority');
 
+  const mcp = createExternalAgentMcpServer({ service, dataDir });
+  const runThroughMcp = async args => {
+    const response = await mcp.handleToolCall({
+      name: 'external_worker_run',
+      arguments: { prompt: 'Check worker permission', cwd: wsDir, ...args }
+    });
+    return JSON.parse(response.content[0].text);
+  };
+  assert.equal((await runThroughMcp({ permission: 'full-access' })).permissionClamped, true);
+  settings.externalPermission = 'full-access';
+  writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
+  assert.equal((await runThroughMcp({})).effectivePermission, 'workspace-write');
+  assert.equal(recordedExecCalls.at(-1).permission, 'workspace-write');
+  const full = await runThroughMcp({ permission: 'full-access' });
+  assert.equal(full.effectivePermission, 'full-access');
+  assert.equal(full.permissionClamped, false);
+  assert.equal(recordedExecCalls.at(-1).permission, 'full-access');
+  const fullResume = await service.continueWorker({ sessionId: full.sessionId, prompt: 'Continue' });
+  assert.equal(fullResume.effectivePermission, 'full-access');
+  assert.equal(recordedExecCalls.at(-1).sessionId, 'thread_service_tier_1');
+  assert.equal((await runThroughMcp({ target: 'provider1::gpt-test', permission: 'full-access' })).code, 'unsupported-permission');
+  assert.ok(!getWorkspaceToolDefinitions('full-access').some(tool => tool.name === 'run_command'));
+
+  for (const ceiling of ['workspace-write', 'read-only']) {
+    const session = await runThroughMcp({ permission: 'full-access' });
+    settings.externalPermission = ceiling;
+    writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
+    const resumed = await service.continueWorker({ sessionId: session.sessionId, prompt: 'Continue under lower ceiling' });
+    assert.equal(resumed.effectivePermission, ceiling);
+    assert.equal(resumed.permissionClamped, true);
+    assert.equal(recordedExecCalls.at(-1).permission, ceiling);
+    settings.externalPermission = 'full-access';
+    writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
+  }
+
   // 1. ask inherits settings.externalCodexServiceTier
   const askDefault = await service.ask({ prompt: 'Quick check' });
   assert.equal(askDefault.ok, true);
   assert.equal(askDefault.serviceTier, 'priority');
+  assert.equal(recordedExecCalls.at(-1).permission, 'read-only');
   assert.equal(recordedExecCalls.at(-1).serviceTier, 'priority');
 
   // 2. ask supports per-call override
@@ -3644,7 +3711,6 @@ test('Codex serviceTier inherits externalCodexServiceTier, supports per-call ove
   assert.equal(run3.serviceTier, 'default');
   assert.equal(recordedExecCalls.at(-1).serviceTier, 'default');
 
-  const mcp = createExternalAgentMcpServer({ service, dataDir });
   for (const [name, args] of [
     ['external_ask', { prompt: 'MCP override', serviceTier: 'flex' }],
     ['external_worker_run', { prompt: 'MCP resume override', serviceTier: 'flex', cwd: wsDir, sessionId: run1.sessionId }]

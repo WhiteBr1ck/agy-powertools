@@ -14,7 +14,7 @@ Use this skill to delegate local-codebase subtasks or second-opinion reviews dir
   - Parallel independent slices across separate files or modules.
 - **Keep on the parent agent**:
   - Browser automation, `search_web`, and third-party MCP servers or external SaaS integrations.
-  - Direct-API external subagents use local workspace tools (`list_dir`, `glob_files`, `search_files`, `read_file`, `edit_file`, `write_file`, `run_command`), while Native Codex workers run inside Codex's own sandbox (`read-only` or `workspace-write`).
+  - Direct-API external subagents use local workspace tools (`list_dir`, `glob_files`, `search_files`, `read_file`, `edit_file`, `write_file`, `run_command`), while Native Codex workers run inside Codex's own sandbox (`read-only`, `workspace-write`, or explicitly requested `danger-full-access`).
 
 ## 2. Available MCP Tools (`agy-powertools_external`)
 
@@ -25,11 +25,11 @@ Call these 3 tools directly with `call_mcp_tool`:
    - Optional argument: `forceCodexCatalog` (boolean, bypasses the 60s Codex catalog cache).
 2. `external_ask`
    - Fast single-turn question, architecture check, or second-opinion request across Direct-API or Native Codex targets.
-   - Arguments: `prompt` (required), plus optional `target`, `systemPrompt`, `reasoningEffort` (for Codex targets), `serviceTier` (for Codex targets), `timeoutMs`.
+   - Arguments: `prompt` (required), plus optional `target`, `systemPrompt`, `reasoningEffort` (for Codex targets), `serviceTier` (for Codex targets), `images` (local image paths for Codex `--image`), `ephemeral` (boolean for Codex `--ephemeral`), `timeoutMs`.
 3. `external_worker_run`
    - Full autonomous workspace subagent with background execution, live session persistence, diff tracking, and context window / tok/s telemetry.
    - Always pass `prompt` and the absolute project `cwd` when starting a worker or following up on a finished session. For `waitOnly: true`, pass the `sessionId` and omit `prompt` and `cwd`.
-   - Optional arguments include `target`, `sessionId`, `role`, `permission`, `reasoningEffort` (for Codex targets), `serviceTier` (for Codex targets), `maxSteps`, `timeoutMs` (total background execution time), `waitMs` (per-call wait), and `async` (boolean, uses `waitMs: 0` unless a positive `waitMs` is supplied).
+   - Optional arguments include `target`, `sessionId`, `role`, `permission`, `reasoningEffort` (for Codex targets), `serviceTier` (for Codex targets), `images` (local image paths for Codex `--image`), `ephemeral` (boolean for Codex `--ephemeral`, disables resume), `maxSteps`, `timeoutMs` (total background execution time), `waitMs` (per-call wait), and `async` (boolean, uses `waitMs: 0` unless a positive `waitMs` is supplied).
 
 ## 3. Target Formats and Exact Model Slugs
 
@@ -59,4 +59,5 @@ Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. To pre
 ## 6. Permission Ceiling and Disabled State
 
 - External subagents run only when enabled in Powertools Settings (`externalSubagents: true`). When turned off, `external_ask` and `external_worker_run` return `{ ok: false, code: "disabled", error: "Powertools external subagents are disabled in Settings." }`.
-- Permission tiers are strictly clamped downward to the user's configured `externalPermission` ceiling (`read-only`, `workspace-write`, `workspace-exec`). Native Codex maps `read-only` to `-s read-only` and `workspace-write`/`workspace-exec` to `-s workspace-write`, never bypassing approvals or sandboxing. Request only the minimum tier needed for the task.
+- Request the minimum permission needed. A local Codex worker starts with `full-access` only if Settings allows it and the call explicitly requests `permission: "full-access"`. With that ceiling, omitted permission defaults to `workspace-write`. Codex uses `danger-full-access` for explicitly granted full access and applies the current ceiling on resume. Direct API workers reject `full-access`.
+- Pass `parentConversationId` when you know the owning Antigravity conversation ID, especially if several conversations are running in the same workspace. Leave it unset when unknown. If ownership is ambiguous, the worker appears under Unattributed.

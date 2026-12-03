@@ -274,6 +274,31 @@ The extensions listed below are maintained and distributed independently by comm
 
 ## Changelog
 
+### v2.19.14
+
+**Bug Fixes & Improvements**
+- `updates` Launch the Windows hot-update worker through Explorer to escape the host Job Object, confirm worker readiness, and automatically roll back interrupted installs atomically (#319).
+- `accounts` Run Windows credential vault batch probes and inspections asynchronously without blocking (PR #318).
+- `database` Use the same SQLite cache stamp for empty and missing WAL files (PR #310).
+- `ssh-remote` Skip cache processing when an incremental poll returns `unchanged` and enable compression on persistent SSH connections (#324).
+- `external-agent` Enforce the local Codex external subagent permission ceiling and require explicit opt-in for `full-access` (PR #311).
+- `external-agent` Group external subagents whose conversation cannot be identified under “Unattributed” when multiple conversations run in parallel (#312).
+- `ui` Optionally show local Codex 5-hour and weekly remaining quota pills in Overview, off by default (#316).
+- `ui` Use native font sizing in the sidebar monitoring group (#321), optionally keep read entries until manually dismissed (#317), and show `/btw` side questions as indented sub-rows (#315).
+- `accounts` Mount multi-account Risk, Add, and Switch modals in `document.body` to prevent popover clipping (#320).
+- `ui` Localize “Open In” and “Built-in Browser (Default)” in the safe link context menu (#309).
+
+### v2.19.13
+
+**Bug Fixes & Improvements**
+- `accounts` Verify the active account and quota owner in each window, offer Reapply when credentials drift, and defer macOS account switching until exit (PR #300, @yulong-ge).
+- `sidebar` Use native conversation actions in the sidebar monitoring group's right-click menu (PR #302, @openai0229).
+- `translation` Prefer `annotations.title` for title translation, skip pinned conversations, and raise the token budget for reasoning models (#304).
+- `auto-commit` Pass ephemeral auto-commit conversations (`trajectoryType === 23`) through to the native flow (#305).
+- `prediction` Keep the beginning and end of long inputs and tighten the intent prediction prompt (#306).
+- `subagents` Support image attachments (`--image`) and non-resumable sessions (`--ephemeral`) for external Codex subagents (#307).
+- `install` Sync bundled MCP and skills with External Subagents and Response Branch, add a separate bundled rules toggle, and preserve settings across updates with a SHA-256 cache (#308).
+
 ### v2.19.12
 
 **Bug Fixes & Read-Only Observability**

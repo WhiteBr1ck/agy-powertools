@@ -63,6 +63,11 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().userBubbleStrength, 100);
     store.set({ userBubbleTint: false, userBubblePreset: 'accent', userBubbleColor: '#2F75C3', userBubbleStrength: 20 });
     assert.equal(store.get().overviewQuota, false);
+    assert.equal(store.get().overviewCodexQuota, false);
+    store.set({ overviewCodexQuota: true });
+    assert.equal(store.get().overviewQuota, false);
+    assert.equal(sanitizeImportedSettings(exportSettingsPayload(store.get())).patch.overviewCodexQuota, true);
+    assert.throws(() => store.set({ overviewCodexQuota: 'true' }), /设置选项无效/);
     assert.equal(DEFAULT_SETTINGS.pinOverview, false);
     assert.equal(store.get().pinOverview, false);
     store.set({ pinOverview: true });
@@ -994,7 +999,7 @@ test('PR #155 native-host proxy.detect RPC returns detected proxies locally and 
 });
 
 test('External subagent settings default safely, validate externalCodexEffort and externalCodexServiceTier, strip legacy collab/effort/review keys, and stay non-portable', () => {
-  assert.deepEqual([...EXTERNAL_PERMISSIONS], ['read-only', 'workspace-write', 'workspace-exec']);
+  assert.deepEqual([...EXTERNAL_PERMISSIONS], ['read-only', 'workspace-write', 'workspace-exec', 'full-access']);
   assert.equal(DEFAULT_SETTINGS.externalSubagents, false);
   assert.equal(DEFAULT_SETTINGS.externalWorkerTarget, '');
   assert.equal(DEFAULT_SETTINGS.externalPermission, 'read-only');
@@ -1444,6 +1449,30 @@ test('Issue #250: autoSwitchQuotaGroup defaults to any, validates any|active|gem
 
     assert.equal(store.reset().autoSwitchQuotaGroup, 'any');
     assert.equal(store.get().autoSwitchQuotaGroup, 'any');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('sidebarRunningGroupKeepRead defaults off for existing settings and exports independently of keep unread', () => {
+  const key = 'sidebarRunningGroupKeepRead';
+  assert.equal(DEFAULT_SETTINGS[key], false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has(key), false);
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-keep-read-'));
+  try {
+    createSettingsStore(dir).set({ sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: false });
+    const store = createSettingsStore(dir);
+    assert.equal(store.get()[key], false);
+    for (const value of ['on', 1, null]) assert.throws(() => store.set({ [key]: value }), /设置/);
+    assert.equal(store.set({ [key]: true })[key], true);
+    assert.equal(createSettingsStore(dir).get()[key], true);
+    const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.20.0-beta.11' });
+    assert.equal(exported.settings[key], true);
+    assert.equal(exported.settings.sidebarRunningGroupKeepUnread, false);
+    assert.equal(sanitizeImportedSettings(exported).patch[key], true);
+    exported.settings[key] = 'yes';
+    assert.ok(sanitizeImportedSettings(exported).skippedKeys.includes(key));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

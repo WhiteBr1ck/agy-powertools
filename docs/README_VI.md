@@ -229,6 +229,31 @@ Mọi thiết lập áp dụng trực tiếp trong **Powertools -> Cài đặt**
 <a id="lich-su-phien-ban"></a>
 ## Lịch sử phiên bản
 
+### v2.19.14
+
+**Sửa lỗi và cải tiến**
+- `updates` Khởi chạy tiến trình cập nhật nóng Windows qua Explorer để tách khỏi Job Object của ứng dụng chủ, xác nhận tiến trình đã sẵn sàng và tự động hoàn tác nguyên tử các lượt cài đặt bị gián đoạn (#319).
+- `accounts` Thực hiện truy vấn và kiểm tra theo lô kho thông tin xác thực Windows theo cách bất đồng bộ, không chặn (PR #318).
+- `database` Dùng cùng dấu nhận diện bộ nhớ đệm SQLite khi tệp WAL rỗng hoặc không tồn tại (PR #310).
+- `ssh-remote` Bỏ qua xử lý bộ nhớ đệm khi lượt thăm dò gia tăng trả về `unchanged` và bật nén cho kết nối SSH duy trì lâu dài (#324).
+- `external-agent` Siết giới hạn quyền cho tác nhân con bên ngoài của Codex cục bộ và chỉ cho phép `full-access` khi được bật rõ ràng (PR #311).
+- `external-agent` Gom các tác nhân con bên ngoài không xác định được cuộc trò chuyện vào nhóm “Chưa gán” khi nhiều cuộc trò chuyện chạy song song (#312).
+- `ui` Thêm tùy chọn hiển thị nhãn hạn mức còn lại trong 5 giờ và theo tuần của Codex cục bộ ở Tổng quan. Mặc định tắt (#316).
+- `ui` Dùng cỡ chữ gốc cho nhóm theo dõi ở thanh bên (#321), cho phép giữ mục đã đọc đến khi xóa thủ công khỏi nhóm (#317) và hiển thị câu hỏi phụ của `/btw` ở các dòng con thụt lề (#315).
+- `accounts` Đưa các hộp thoại cảnh báo rủi ro, thêm và chuyển tài khoản vào `document.body` để tránh bị bảng nổi cắt mất (#320).
+- `ui` Bản địa hóa “Mở bằng” và “Trình duyệt tích hợp (mặc định)” trong menu chuột phải của liên kết an toàn (#309).
+
+### v2.19.13
+
+**Sửa lỗi và cải tiến**
+- `accounts` Xác minh tài khoản đang hoạt động và hạn mức trong từng cửa sổ, cho phép áp dụng lại thông tin xác thực và hoãn đổi tài khoản trên macOS đến khi thoát ứng dụng (PR #300, @yulong-ge).
+- `sidebar` Dùng các thao tác hội thoại gốc trong menu chuột phải của nhóm theo dõi ở thanh bên (PR #302, @openai0229).
+- `translation` Ưu tiên `annotations.title` khi dịch tiêu đề, bỏ qua hội thoại đã ghim và tăng giới hạn token cho mô hình suy luận (#304).
+- `auto-commit` Chuyển hội thoại tự động commit tạm thời (`trajectoryType === 23`) cho luồng xử lý gốc (#305).
+- `prediction` Giữ phần đầu và phần cuối của đầu vào dài và làm rõ lời nhắc dự đoán ý định (#306).
+- `subagents` Tác nhân phụ Codex bên ngoài hỗ trợ hình ảnh (`--image`) và phiên tạm thời không thể tiếp tục (`--ephemeral`) (#307).
+- `install` Đồng bộ MCP và kỹ năng đi kèm với cài đặt tác nhân phụ bên ngoài và phân nhánh phản hồi, cho phép bật tắt riêng các quy tắc và giữ cài đặt qua các bản cập nhật bằng bộ nhớ đệm SHA-256 (#308).
+
 ### v2.19.12
 
 **Sua loi va quan sat chi doc**

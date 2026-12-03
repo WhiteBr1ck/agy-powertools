@@ -215,6 +215,31 @@ Her ayar **Powertools -> Ayarlar** altında canlı olarak uygulanır ve otomatik
 <a id="surum-notlari"></a>
 ## Sürüm Notları
 
+### v2.19.14
+
+**Hata düzeltmeleri ve iyileştirmeler**
+- `updates` Windows canlı güncelleme işlemini Explorer üzerinden başlatarak ana uygulamanın Job Object kapsamından çıkarmak, işlemin hazır olduğunu doğrulamak ve yarıda kesilen kurulumları otomatik ve atomik olarak geri almak (#319).
+- `accounts` Windows kimlik bilgisi kasasındaki toplu sorgu ve incelemeleri engelleme olmadan eşzamansız çalıştırmak (PR #318).
+- `database` Boş ve eksik WAL dosyaları için aynı SQLite önbellek damgasını kullanmak (PR #310).
+- `ssh-remote` Artımlı sorgu `unchanged` döndürdüğünde önbellek işlemesini atlamak ve kalıcı SSH bağlantılarında sıkıştırmayı etkinleştirmek (#324).
+- `external-agent` Yerel Codex harici alt aracıları için izin üst sınırını sıkılaştırmak ve `full-access` iznini açıkça etkinleştirme şartı koymak (PR #311).
+- `external-agent` Birden çok konuşma paralel çalıştığında konuşması belirlenemeyen harici alt aracıları “Atanmamış” grubunda göstermek (#312).
+- `ui` Genel Bakış’ta yerel Codex’in 5 saatlik ve haftalık kalan kota rozetlerini isteğe bağlı göstermek. Varsayılan olarak kapalı (#316).
+- `ui` Kenar çubuğundaki izleme grubunda yerel yazı tipi boyutunu kullanmak (#321), okunan öğeleri elle kaldırılana kadar tutma seçeneği eklemek (#317) ve `/btw` yan sorularını girintili alt satırlarda göstermek (#315).
+- `accounts` Risk, hesap ekleme ve hesap değiştirme pencerelerini `document.body` içinde açarak açılır panelin bu pencereleri kırpmasını önlemek (#320).
+- `ui` Güvenli bağlantıların bağlam menüsündeki “Şurada aç” ve “Yerleşik Tarayıcı (Varsayılan)” seçeneklerini yerelleştirmek (#309).
+
+### v2.19.13
+
+**Hata düzeltmeleri ve iyileştirmeler**
+- `accounts` Her pencerede etkin hesap ve kota sahibi doğrulanır, kimlik bilgileri yeniden uygulanabilir ve macOS hesap değişimi uygulama kapanana kadar ertelenir (PR #300, @yulong-ge).
+- `sidebar` Kenar çubuğu izleme grubunun sağ tık menüsünde yerleşik konuşma eylemleri kullanılabilir (PR #302, @openai0229).
+- `translation` Başlık çevirisi `annotations.title` alanına öncelik verir, sabitlenmiş konuşmaları atlar ve akıl yürütme modellerine daha fazla belirteç ayırır (#304).
+- `auto-commit` Otomatik commit için açılan geçici konuşmalar (`trajectoryType === 23`) yerleşik iş akışına bırakılır (#305).
+- `prediction` Niyet tahmini uzun girdilerin başını ve sonunu korur ve daha kesin talimatlar kullanır (#306).
+- `subagents` Harici Codex alt ajanları görselleri (`--image`) ve sürdürülemeyen geçici oturumları (`--ephemeral`) destekler (#307).
+- `install` Paketle gelen MCP ve beceriler, harici alt ajan ve yanıt dalı ayarlarıyla eşitlenir. Kurallar ayrı yönetilir ve SHA-256 önbelleği ayarları güncellemeler boyunca korur (#308).
+
 ### v2.19.12
 
 **Hata Duzeltmeleri ve Salt Okunur Gozlemlenebilirlik**

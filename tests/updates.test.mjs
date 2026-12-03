@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicJson, installPlugin, maintenancePaths } from '../lib/lifecycle.mjs';
 import { collectPackage, encodePackage, releaseName, sha256 } from '../lib/package.mjs';
 import { waitForRuntime } from '../lib/runtime-control.mjs';
-import { runUpdateJob, updateStatus } from '../lib/update-manager.mjs';
+import { awaitUpdateWorkerGrant, launchWindowsUpdateWorker, runUpdateJob, startUpdate, updateStatus } from '../lib/update-manager.mjs';
 import { checkForUpdates, compareVersions, createUpdateCheckStore, extractChangelogSection, extractReleaseNotesForLanguage, fetchLocalizedReleaseNotes, githubRepository, isSameMajorVersion } from '../lib/updates.mjs';
 
 test('release comparison uses version numbers and stable/prerelease ordering',()=>{
@@ -745,4 +747,196 @@ test('createUpdateCheckStore clears localized release-notes miss cache when reco
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+function workerFixture(t) {
+  const home = mkdtempSync(join(tmpdir(), 'agy-update-worker-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const paths = maintenancePaths(home);
+  const job = join(paths.data, 'jobs', 'test');
+  const planPath = join(job, 'plan.json');
+  const plan = { home, expectedRoot: paths.root, job, lockNonce: 'nonce' };
+  atomicJson(planPath, plan);
+  atomicJson(join(paths.data, 'update.lock'), { pid: process.pid, nonce: plan.lockNonce });
+  return { home, paths, planPath, plan, job };
+}
+
+test('Windows update delegates to desktop Explorer, checks broker ancestry and waits for the matching ready file', async t => {
+  const { home, planPath, job, plan } = workerFixture(t);
+  const spawnProcess = (command, args, options) => {
+    assert.match(command, /powershell\.exe$/i);
+    assert.equal(options.windowsHide, true);
+    const delegate = Buffer.from(args.at(-1), 'base64').toString('utf16le');
+    assert.match(delegate, /FindWindowSW[\s\S]*Document\.Application\.ShellExecute/);
+    const encoded = delegate.match(/-EncodedCommand ([A-Za-z0-9+/=]+)/)[1];
+    const broker = Buffer.from(encoded, 'base64').toString('utf16le');
+    assert.match(broker, /ParentProcessId[\s\S]*throw 'Windows update broker was not created by desktop Explorer'[\s\S]*Start-Process/);
+    assert.match(broker, /WaitForExit\(\)[\s\S]*--recover/);
+    const child = new EventEmitter();
+    child.unref = () => {};
+    queueMicrotask(() => child.emit('exit', 0));
+    return child;
+  };
+  const launch = () => launchWindowsUpdateWorker(join(job, 'worker.mjs'), planPath, home, { spawnProcess, timeoutMs: 200 });
+  atomicJson(join(job, 'worker-ready.json'), { pid: 1234, nonce: 'stale-job' });
+  await assert.rejects(launch(), /启动确认超时/);
+  const active = launch();
+  atomicJson(join(job, 'worker-ready.json'), { pid: 1234, nonce: plan.lockNonce });
+  assert.equal(await active, 1234);
+});
+
+test('Windows Explorer worker runs outside the launching process Job Object', { skip: process.platform !== 'win32' }, async t => {
+  const { home, planPath, job, paths, plan } = workerFixture(t);
+  const managerUrl = new URL('../lib/update-manager.mjs', import.meta.url).href;
+  const worker = join(job, 'job-smoke-worker.mjs');
+  const launcher = join(job, 'job-smoke-launcher.mjs');
+  const harness = join(job, 'job-smoke.ps1');
+  writeFileSync(worker, `
+    import { readFileSync, rmSync } from 'node:fs';
+    import { awaitUpdateWorkerGrant } from ${JSON.stringify(managerUrl)};
+    const [planPath, mode] = process.argv.slice(2);
+    if (mode !== '--recover') {
+      await awaitUpdateWorkerGrant(JSON.parse(readFileSync(planPath, 'utf8')), planPath, { timeoutMs: 6000 });
+      rmSync(planPath);
+    }
+  `);
+  writeFileSync(launcher, `
+    import { launchWindowsUpdateWorker } from ${JSON.stringify(managerUrl)};
+    const pid = await launchWindowsUpdateWorker(${JSON.stringify(worker)}, ${JSON.stringify(planPath)}, ${JSON.stringify(home)});
+    console.log(pid);
+  `);
+  writeFileSync(harness, String.raw`
+param([string]$NodeExe, [string]$Launcher)
+$ErrorActionPreference = 'Stop'
+try {
+  $shell = New-Object -ComObject Shell.Application
+  if ($null -eq $shell.Windows().FindWindowSW(0, 0, 8, [ref]0, 1)) { exit 77 }
+} catch { exit 77 }
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class UpdateSmokeJob {
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool member);
+  [DllImport("kernel32.dll")]
+  public static extern bool CloseHandle(IntPtr handle);
+}
+'@
+$jobHandle = [UpdateSmokeJob]::CreateJobObject([IntPtr]::Zero, $null)
+if ($jobHandle -eq [IntPtr]::Zero) { throw 'Could not create the test Job Object' }
+try {
+  $current = Get-Process -Id $PID
+  if (-not [UpdateSmokeJob]::AssignProcessToJobObject($jobHandle, $current.Handle)) { exit 78 }
+  $workerPid = & $NodeExe $Launcher
+  if ($LASTEXITCODE -ne 0) { throw 'Update worker launch failed' }
+  $worker = Get-Process -Id ([int]$workerPid)
+  $member = $false
+  if (-not [UpdateSmokeJob]::IsProcessInJob($worker.Handle, $jobHandle, [ref]$member)) {
+    throw 'Could not query the worker Job Object membership'
+  }
+  if ($member) { throw 'Explorer worker inherited the launching Job Object' }
+  Write-Output $workerPid
+} finally {
+  [void][UpdateSmokeJob]::CloseHandle($jobHandle)
+}
+`);
+  const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness, process.execPath, launcher], {
+    encoding: 'utf8', windowsHide: true, timeout: 25000
+  });
+  if (result.status === 77) return t.skip('No interactive Explorer desktop in this session');
+  if (result.status === 78) return t.skip('The runner disallows a nested Job Object');
+  const logPath = join(paths.data, 'update-worker.log');
+  const log = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
+  assert.equal(result.status, 0, [result.error?.message, result.stderr, log].filter(Boolean).join('\n'));
+  const workerPid = Number(result.stdout.trim());
+  assert.ok(Number.isInteger(workerPid) && workerPid > 0);
+  atomicJson(join(paths.data, 'update.lock'), { pid: workerPid, nonce: plan.lockNonce });
+  atomicJson(join(job, 'worker-grant.json'), { pid: workerPid, nonce: plan.lockNonce });
+  for (let attempt = 0; attempt < 80; attempt++) {
+    try { process.kill(workerPid, 0); } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+      assert.equal(existsSync(planPath), false, 'The smoke worker must consume the grant before exiting');
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail('The smoke worker did not exit after the grant');
+});
+
+test('worker waits for a matching grant and checks that it owns the lock before running', async t => {
+  const { job, planPath, plan, paths } = workerFixture(t);
+  const grant = join(job, 'worker-grant.json');
+  atomicJson(grant, { pid: process.pid, nonce: 'stale-grant' });
+  await assert.rejects(awaitUpdateWorkerGrant(plan, planPath, { timeoutMs: 60 }), /启动确认超时/);
+  assert.deepEqual(JSON.parse(readFileSync(join(job, 'worker-ready.json'), 'utf8')), { nonce: plan.lockNonce, pid: process.pid });
+  atomicJson(grant, { pid: process.pid, nonce: plan.lockNonce });
+  atomicJson(join(paths.data, 'update.lock'), { pid: process.pid + 1, nonce: plan.lockNonce });
+  await assert.rejects(awaitUpdateWorkerGrant(plan, planPath), /任务已失效/);
+  atomicJson(join(paths.data, 'update.lock'), { pid: process.pid, nonce: plan.lockNonce });
+  await awaitUpdateWorkerGrant(plan, planPath);
+});
+
+test('failed Windows handoff leaves the registration enabled and releases the update lock', { skip: process.platform !== 'win32' }, async t => {
+  const { home, paths } = workerFixture(t);
+  rmSync(join(paths.data, 'update.lock'));
+  const registration = { plugins: { 'agy-powertools': { enabled: true } } };
+  atomicJson(paths.config, registration);
+  const version = '2.17.1';
+  const releaseBase = `https://github.com/owner/repo/releases/download/v${version}/`;
+  const name = releaseName(version);
+  let launched = false;
+  await assert.rejects(startUpdate({
+    currentVersion: '2.16.3', expectedVersion: version, home,
+    project: { githubUrl: 'https://github.com/owner/repo' },
+    fetcher: async url => {
+      if (url.startsWith('https://api.github.com/')) return new Response('', { status: 403 });
+      if (url.endsWith('/latest')) return new Response(null, { status: 302, headers: { location: `https://github.com/owner/repo/releases/tag/v${version}` } });
+      if (url === releaseBase + name + '.sha256') return new Response(`${'b'.repeat(64)}  ${name}\n`);
+      if (url === releaseBase + name) return new Response(null, { status: 200 });
+      throw Error(`Unexpected URL: ${url}`);
+    },
+    launch: async script => {
+      launched = true;
+      // The staged worker and its complete module graph must load before it can acknowledge.
+      const result = spawnSync(process.execPath, [script], { encoding: 'utf8', windowsHide: true });
+      assert.equal(result.status, 1);
+      assert.doesNotMatch(result.stderr, /ERR_MODULE_NOT_FOUND/);
+      return process.pid;
+    }
+  }), /worker-ready\.json/);
+  assert.equal(launched, true);
+  assert.deepEqual(JSON.parse(readFileSync(paths.config, 'utf8')), registration);
+  assert.equal(existsSync(join(paths.data, 'update.lock')), false);
+  assert.equal(updateStatus(home).status, 'failed');
+});
+
+test('status restores the prior registration and installation after the installer dies while disabled', t => {
+  const { home, paths } = workerFixture(t);
+  const registration = { plugins: { 'agy-powertools': { enabled: true, extra: 'kept' }, other: { enabled: false } } };
+  atomicJson(paths.config, registration);
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.16.3' });
+  atomicJson(join(paths.data, 'update-state.json'), { status: 'installing', version: '2.17.1', at: Date.now() });
+  const lifecycleUrl = new URL('../lib/lifecycle.mjs', import.meta.url).href;
+  const source = fileURLToPath(new URL('../', import.meta.url));
+  const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { installPlugin } from ${JSON.stringify(lifecycleUrl)};
+    await installPlugin({ home: ${JSON.stringify(home)}, source: ${JSON.stringify(source)},
+      recoverOnInterrupt: true, stop: () => process.exit(71) });
+  `], { encoding: 'utf8', windowsHide: true });
+  assert.equal(interrupted.status, 71, interrupted.stderr);
+  assert.equal(JSON.parse(readFileSync(paths.config, 'utf8')).plugins['agy-powertools'].enabled, false);
+  const markerPath = join(paths.data, 'install-recovery.json');
+  const { id } = JSON.parse(readFileSync(markerPath, 'utf8'));
+  assert.match(id, /^[0-9a-f-]{36}$/);
+  assert.equal(updateStatus(home).status, 'rolled-back');
+  assert.deepEqual(JSON.parse(readFileSync(paths.config, 'utf8')), registration);
+  assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, '2.16.3');
+  assert.equal(existsSync(markerPath), false);
+  assert.equal(existsSync(join(paths.data, 'maintenance.lock')), false);
 });

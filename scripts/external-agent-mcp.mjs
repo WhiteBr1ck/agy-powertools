@@ -3,7 +3,11 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normalizeOptionalServiceTier } from '../lib/codex-bridge.mjs';
+import {
+  normalizeOptionalCodexImages,
+  normalizeOptionalEphemeral,
+  normalizeOptionalServiceTier
+} from '../lib/codex-bridge.mjs';
 import {
   createExternalAgentService,
   DEFAULT_WORKER_TIMEOUT_MS,
@@ -107,6 +111,15 @@ export const TOOLS = [
           type: 'string',
           description: 'Optional service tier override for Native Codex targets (e.g. default, priority, fast, flex, ultrafast). Omit to inherit externalCodexServiceTier or ~/.codex/config.toml.'
         },
+        images: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional local image file paths to attach via Codex --image (Native Codex targets only).'
+        },
+        ephemeral: {
+          type: 'boolean',
+          description: 'Optional boolean for Native Codex targets. When true, passes --ephemeral so Codex does not persist a rollout session file on disk.'
+        },
         timeoutMs: {
           type: 'integer',
           description: 'Optional request timeout in milliseconds.'
@@ -144,8 +157,8 @@ export const TOOLS = [
         },
         permission: {
           type: 'string',
-          enum: ['read-only', 'workspace-write', 'workspace-exec'],
-          description: 'Requested permission tier (cannot exceed user settings ceiling).'
+          enum: ['read-only', 'workspace-write', 'workspace-exec', 'full-access'],
+          description: 'Requested permission tier, capped by user settings. Full access requires an explicit request and a full-access ceiling, and is available only for local Codex.'
         },
         reasoningEffort: {
           type: 'string',
@@ -154,6 +167,15 @@ export const TOOLS = [
         serviceTier: {
           type: 'string',
           description: 'Optional service tier override for Native Codex targets (e.g. default, priority, fast, flex, ultrafast). Omit to inherit externalCodexServiceTier or ~/.codex/config.toml.'
+        },
+        images: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional local image file paths to attach via Codex --image (Native Codex targets only).'
+        },
+        ephemeral: {
+          type: 'boolean',
+          description: 'Optional boolean for Native Codex targets. When true, passes --ephemeral (no rollout file persisted on disk; session cannot be resumed).'
         },
         maxSteps: {
           type: 'integer',
@@ -182,7 +204,7 @@ export const TOOLS = [
         },
         parentConversationId: {
           type: 'string',
-          description: 'Optional owning Antigravity conversation ID for session-scoped display; auto-detected when omitted.'
+          description: 'ID of the owning Antigravity conversation. Pass it when known, especially for parallel dispatch. Without a unique owner, the session appears under Unattributed.'
         }
       },
       additionalProperties: false
@@ -660,6 +682,8 @@ export function createExternalAgentMcpServer({
       permission: args.permission,
       reasoningEffort: args.reasoningEffort,
       serviceTier: args.serviceTier,
+      images: args.images,
+      ephemeral: args.ephemeral,
       maxSteps: args.maxSteps,
       timeoutMs: workerTimeoutMs,
       ...(args.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: args.idleTimeoutMs }),
@@ -764,6 +788,14 @@ export function createExternalAgentMcpServer({
       if ((name === 'external_ask' || name === 'external_worker_run')
           && normalizeOptionalServiceTier(args.serviceTier) === null) {
         payload = { ok: false, code: 'invalid-service-tier', error: 'Invalid Codex service tier' };
+      } else if ((name === 'external_ask' || name === 'external_worker_run')
+          && normalizeOptionalEphemeral(args.ephemeral) === null) {
+        payload = { ok: false, code: 'invalid-ephemeral', error: 'ephemeral must be a boolean' };
+      } else if ((name === 'external_ask' || name === 'external_worker_run')
+          && args.images !== undefined && args.images !== null
+          && !normalizeOptionalCodexImages(args.images, { checkExists: false }).ok) {
+        const imgCheck = normalizeOptionalCodexImages(args.images, { checkExists: false });
+        payload = { ok: false, code: imgCheck.code || 'invalid-image', error: imgCheck.error || 'Invalid image path' };
       } else if (name === 'external_list_workers') {
         payload = await handleExternalListWorkers(args);
       } else if (name === 'external_ask') {
@@ -773,6 +805,8 @@ export function createExternalAgentMcpServer({
           systemPrompt: args.systemPrompt,
           reasoningEffort: args.reasoningEffort,
           serviceTier: args.serviceTier,
+          images: args.images,
+          ephemeral: args.ephemeral,
           timeoutMs: args.timeoutMs,
           signal
         });

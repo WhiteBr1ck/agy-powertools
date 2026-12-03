@@ -13,7 +13,7 @@ import { createQuotaTracker } from '../lib/quota.mjs';
 import { requestEvents, resolveUsageDataDirs, usageDashboard } from '../lib/analytics.mjs';
 import { classifyCheckpoint, readDatabase } from '../lib/database.mjs';
 import { annotateCacheAnomalies, robustPeakTps, summarizeRequests } from '../lib/dashboard.mjs';
-import { startNativeIntegration } from '../lib/native-host.mjs';
+import { conversationStateFilesStamp, startNativeIntegration } from '../lib/native-host.mjs';
 import { buildPeerSnapshot, writePeerSnapshot } from '../lib/usage-sync.mjs';
 test('buffered provider responses use whole-request timing while genuine streamed responses exclude TTFT',()=>{
  const events=requestEvents({generations:[
@@ -1239,5 +1239,95 @@ test('workspace metadata extraction handles file/vscode-remote URIs, Windows pat
   } finally {
     rmSync(profile, { recursive: true, force: true });
     rmSync(otherProfile, { recursive: true, force: true });
+  }
+});
+
+
+test('empty WAL touch and removal preserve SQLite caches and legacy disk stamps', t => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-empty-wal-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const id = 'cold-wal';
+  const sec = Math.floor(Date.now() / 1000) - 3 * 86400;
+  const path = writeSyntheticConversationDb(profile, id, { requestId: 'sqlite', inTok: 120, sec });
+  const walPath = `${path}-wal`;
+  utimesSync(path, sec, sec);
+  const stat = statSync(path);
+  const cacheDir = join(profile, 'plugin_data', 'agy-powertools');
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(join(cacheDir, 'db-events-cache.json'), JSON.stringify({ version: 4, files: {
+    [`${id}.db`]: { stamp: `${stat.mtimeMs}:${stat.size}|${sec * 1000}:0`, events: [{
+      id: 'legacy', conversationId: id, timestampMs: sec * 1000, source: 'app', retryErrors: []
+    }] }
+  } }));
+  const initial = readDatabase(profile, id);
+  const stamp = conversationStateFilesStamp(id, profile);
+  const dash = () => usageDashboard(profile, { includeCli: false, refreshActive: true });
+  assert.equal(dash().requests[0]?.id, 'legacy');
+  writeFileSync(walPath, '');
+  utimesSync(walPath, sec + 20, sec + 20);
+  assert.equal(readDatabase(profile, id), initial);
+  assert.equal(conversationStateFilesStamp(id, profile), stamp);
+  assert.equal(dash().requests[0]?.id, 'legacy');
+  rmSync(walPath);
+  assert.equal(dash().requests[0]?.id, 'legacy');
+
+  const writer = new DatabaseSync(path);
+  try {
+    writer.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;');
+    const newerPath = writeSyntheticConversationDb(join(profile, 'second'), id, { requestId: 'from-wal', inTok: 222, sec });
+    const newer = new DatabaseSync(newerPath, { readOnly: true });
+    try {
+      const { data } = newer.prepare('SELECT data FROM gen_metadata WHERE idx=0').get();
+      writer.prepare('UPDATE gen_metadata SET data=? WHERE idx=0').run(data);
+    } finally { newer.close(); }
+    assert.ok(statSync(walPath).size > 0);
+    assert.notEqual(conversationStateFilesStamp(id, profile), stamp);
+    assert.equal(dash().requests[0]?.id, 'from-wal');
+    writer.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    assert.equal(statSync(walPath).size, 0);
+    assert.equal(conversationStateFilesStamp(id, profile).split('|')[2], '0:0');
+    assert.equal(dash().requests[0]?.id, 'from-wal');
+  } finally { writer.close(); }
+});
+
+test('unknown WAL stats bypass cached events and omit that database from disk writes', t => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-unknown-wal-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const id = 'busy-wal';
+  const sec = Math.floor(Date.now() / 1000) - 60;
+  const path = writeSyntheticConversationDb(profile, id, { requestId: 'fresh', inTok: 120, sec });
+  writeSyntheticConversationDb(profile, 'other', { requestId: 'other', inTok: 120, sec });
+  const cacheDir = join(profile, 'plugin_data', 'agy-powertools');
+  const cachePath = join(cacheDir, 'db-events-cache.json');
+  mkdirSync(cacheDir, { recursive: true });
+  const stat = statSync(path);
+  writeFileSync(cachePath, JSON.stringify({ version: 4, files: {
+    [`${id}.db`]: { stamp: `${stat.mtimeMs}:${stat.size}|`, events: [{
+      id: 'sentinel', conversationId: id, timestampMs: sec * 1000, source: 'app', retryErrors: []
+    }] }
+  } }));
+  assert.equal(usageDashboard(profile, { includeCli: false }).requests.find(r => r.conversationId === id)?.id, 'sentinel');
+  const initial = readDatabase(profile, id);
+  const statSyncOriginal = fs.statSync;
+  let code = 'EACCES';
+  const mock = t.mock.method(fs, 'statSync', (file, ...args) => {
+    if (file === `${path}-wal`) throw Object.assign(new Error(code), { code });
+    return statSyncOriginal(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const previousStamp = conversationStateFilesStamp(id, profile);
+    assert.notEqual(readDatabase(profile, id), initial);
+    const dashboard = usageDashboard(profile, { includeCli: false, maxAgeMs: 0 });
+    assert.equal(dashboard.requests.find(r => r.conversationId === id)?.id, 'fresh');
+    code = 'EIO';
+    assert.notEqual(conversationStateFilesStamp(id, profile), previousStamp);
+    assert.equal(usageDashboard(profile, { includeCli: false, force: true }).requests.find(r => r.conversationId === id)?.id, 'fresh');
+    const { files } = JSON.parse(readFileSync(cachePath, 'utf8'));
+    assert.ok(files['other.db']);
+    assert.equal(files[`${id}.db`], undefined);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
   }
 });

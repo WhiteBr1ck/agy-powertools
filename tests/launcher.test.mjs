@@ -18,6 +18,7 @@ import {
   resolveMacSourceApp,
   manualLaunchCommand,
   shouldPromptPostUpdate,
+  shouldAutoRelaunchProxy,
   shouldAutoRelaunchMac,
   maybeAutoRelaunchMac,
   recordDebugPortReady,
@@ -334,6 +335,89 @@ test('executable discovery, post-update prompt guards, and relaunch scheduling p
     assert.equal(shouldPromptPostUpdate({ dataDir, installDir, env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:6000' }, now: now + 1000 }).reason, 'cooldown');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('macOS account switches restore after shutdown, acknowledge only a successful launch, and block competing relaunches', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-switch-mac-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const appBundle = join(root, 'Antigravity.app');
+  const profile = join(root, 'profile');
+  const dataDir = join(root, 'data');
+  const pluginDir = join(root, 'plugin');
+  const agentBin = join(appBundle, 'Contents', 'Resources', 'bin');
+  for (const dir of [profile, dataDir, agentBin, join(pluginDir, 'lib')]) mkdirSync(dir, { recursive: true });
+  const lsExe = join(agentBin, 'language_server');
+  writeFileSync(lsExe, '');
+  const options = {
+    platform: 'darwin', home: root, dataDir, pluginDir,
+    env: { ANTIGRAVITY_AGENTAPI_EXE: lsExe, AGY_SWITCH_FAILURE_REASON: 'unexpected' },
+    onboardingSync: { email: 'beta@example.test', isGcpTos: true }, profileDir: profile,
+    credentialSwitch: {
+      accountId: 'acct-00000002', expectedEmail: 'beta@example.test', expectedHash: '0123456789ab',
+      switchId: 'c23a61d2-ae25-4ea9-b900-f3941f4ba516'
+    }
+  };
+  let captured;
+  const spawnProcess = (command, args, opts) => { captured = { command, args, env: opts.env }; return { unref() {} }; };
+  // Missing worker fails closed with invalid-switch-worker rather than raw ENOENT
+  assert.throws(() => scheduleRelaunchWithDebugPort({ ...options, spawnProcess }), /invalid-switch-worker/);
+
+  const worker = join(pluginDir, 'lib', 'mac-switch-worker.mjs');
+  writeFileSync(worker, `import { appendFileSync } from 'node:fs';
+const phase = process.argv[2];
+appendFileSync(process.env.TRACE_FILE, phase + (process.env.AGY_SWITCH_FAILURE_REASON || '') + '\\n');
+if (phase === 'restore') process.exitCode = Number(process.env.RESTORE_STATUS || 0);
+`);
+  assert.throws(() => scheduleRelaunchWithDebugPort({ ...options, credentialSwitch: {}, spawnProcess }), /invalid-credential-switch/);
+  assert.throws(() => scheduleRelaunchWithDebugPort({ ...options, onboardingSync: { email: 'other@example.test' }, spawnProcess }), /invalid-onboarding/);
+  assert.equal(scheduleRelaunchWithDebugPort({ ...options, spawnProcess }).scheduled, true);
+  assert.equal(captured.env.AGY_SWITCH_ID, options.credentialSwitch.switchId);
+  assert.equal(captured.env.AGY_SWITCH_EMAIL, options.credentialSwitch.expectedEmail);
+  assert.equal(captured.env.AGY_ONBOARDING_EMAIL, options.credentialSwitch.expectedEmail);
+  assert.equal(captured.env.AGY_SWITCH_FAILURE_REASON, undefined);
+  const script = captured.args[1];
+  assert.ok(script.indexOf('kill -TERM $main_pids') < script.indexOf('switch_worker restore'));
+  assert.ok(!script.includes('agy.onboarding.lastLoginUsername'));
+  assert.ok(!script.includes(options.credentialSwitch.expectedEmail));
+
+  // Pending macOS deferred switch must block competing cold-start / proxy / mac auto-relaunches
+  const now = Date.now();
+  writeFileSync(join(dataDir, 'accounts.json'), JSON.stringify({
+    pendingSwitch: { switchId: options.credentialSwitch.switchId, targetId: 'acct-00000002', targetEmail: 'beta@example.test', atMs: now }
+  }));
+  const blocked = scheduleRelaunchWithDebugPort({
+    platform: 'darwin', home: root, dataDir, env: { ANTIGRAVITY_AGENTAPI_EXE: lsExe }, spawnProcess
+  });
+  assert.equal(blocked.scheduled, false);
+  assert.equal(blocked.reason, 'account-switch-pending');
+  assert.equal(shouldAutoRelaunchProxy({
+    dataDir, platform: 'darwin', env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41001' },
+    enabled: true, proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7890', runtimeProxyReason: 'not-applied', now
+  }).reason, 'account-switch-pending');
+  assert.equal(shouldAutoRelaunchMac({
+    dataDir, platform: 'darwin', env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41001' },
+    enabled: true, macAutoRelaunch: true, now
+  }).reason, 'account-switch-pending');
+
+  if (process.platform !== 'win32') {
+    const openStub = join(root, 'open');
+    writeFileSync(openStub, '#!/bin/sh\nif [ -n "$AGY_SWITCH_EMAIL$AGY_SWITCH_HASH$AGY_ONBOARDING_EMAIL$AGY_RELAUNCH_TARGET" ]; then exit 3; fi\necho open >> "$TRACE_FILE"\ntest -z "$FAIL_OPEN"\n', { mode: 0o700 });
+    const harness = script.replaceAll('/bin/ps ', '/usr/bin/true ').replaceAll('/usr/bin/open ', '"$OPEN_STUB" ').replace('sleep 1.0', ':');
+    const cases = [
+      [{}, 0, ['restore', 'open', 'launched']],
+      [{ RESTORE_STATUS: '1' }, 1, ['restore', 'open']],
+      [{ RESTORE_STATUS: '2' }, 2, ['restore']],
+      [{ FAIL_OPEN: '1' }, 1, ['restore', 'open', 'failedlaunch-failed']]
+    ];
+    for (const [flags, status, phases] of cases) {
+      const traceFile = join(root, phases.at(-1) + '.log');
+      const run = spawnSync('/bin/sh', ['-c', harness], {
+        env: { ...captured.env, ...flags, TRACE_FILE: traceFile, OPEN_STUB: openStub }, encoding: 'utf8'
+      });
+      assert.equal(run.status, status, run.stderr);
+      assert.deepEqual(readFileSync(traceFile, 'utf8').trim().split('\n'), phases);
+    }
   }
 });
 

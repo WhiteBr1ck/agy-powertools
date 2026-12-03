@@ -2166,3 +2166,220 @@ test('Codex service tier selector strings localize cleanly across all 13 languag
     }
   }
 });
+
+
+test('bundled conversation rules label and restart note are localized in every custom language', () => {
+  const keys = [
+    'Bundled conversation rules',
+    'Control the bundled Powertools rules. Restart Antigravity and open a new conversation to apply changes.'
+  ];
+  for (const language of packLanguages) {
+    const pack = getLocalePack(language);
+    for (const key of keys) {
+      const value = pack.uiEntries[key];
+      assert.ok(value?.trim(), language);
+      assert.notEqual(value, key, language);
+      assert.doesNotMatch(value, /[\u00b7\u2022\u2027\u30fb]/);
+    }
+  }
+});
+
+test('Full-access and unattributed-worker labels translate in all locale packs', () => {
+  assert.equal(packLanguages.length, 10);
+  for (const language of packLanguages) {
+    const { uiEntries } = getLocalePack(language);
+    for (const key of [
+      'Full access',
+      'An explicit request can let local Codex run without a sandbox, access host files and the network, and execute host commands.',
+      'Unattributed'
+    ]) {
+      const translated = uiEntries[key];
+      assert.ok(translated?.trim(), `${language}: ${key}`);
+      assert.notEqual(translated, key);
+      assert.doesNotMatch(translated, /[\u00b7\u2022\u2027\u30fb]/u);
+    }
+  }
+});
+
+test('all ten non-Chinese and non-English locale packs translate both Codex quota setting strings', () => {
+  const keys = ['Show local Codex quota', 'Show remaining 5-hour and weekly quota for local Codex in Overview.'];
+  const translated = SUPPORTED_LANGUAGES.map(getLocalePack).filter(Boolean);
+  assert.equal(translated.length, 10);
+  for (const pack of translated) {
+    for (const key of keys) {
+      assert.match(pack.uiEntries[key], /Codex/);
+      assert.notEqual(pack.uiEntries[key], key);
+    }
+  }
+});
+
+
+test('project and link menus localize across all packs without changing response prose, links, or code', () => {
+  const matchesAtom = (el, atom) => {
+    if (!atom) return true;
+    const attrEq = atom.match(/^\[([^\]=*~|^$]+)="([^"]*)"\]$/);
+    if (attrEq) return el.getAttribute(attrEq[1]) === attrEq[2];
+    const attrSub = atom.match(/^\[([^\]=*~|^$]+)\*="([^"]*)"\]$/);
+    if (attrSub) return (el.getAttribute(attrSub[1]) || '').includes(attrSub[2]);
+    const attrHas = atom.match(/^\[([^\]=*~|^$]+)\]$/);
+    if (attrHas) return el.hasAttribute(attrHas[1]);
+    if (atom.startsWith('.')) return (el.getAttribute('class') || '').split(/\s+/).includes(atom.slice(1));
+    if (atom.startsWith('#')) return el.getAttribute('id') === atom.slice(1);
+    if (/^[a-zA-Z0-9-]+$/.test(atom)) return el.tagName === atom.toUpperCase();
+    return false;
+  };
+  const matchesPart = (el, rawPart) => {
+    const part = rawPart.trim();
+    if (!part || /[\s>+~]/.test(part.replace(/:not\([^)]*\)/g, ''))) return false;
+    const negations = [];
+    const stripped = part.replace(/:not\(([^)]*)\)/g, (_, inner) => { negations.push(inner); return ''; });
+    const atoms = stripped.match(/\[[^\]]+\]|\.[a-zA-Z0-9_-]+|#[a-zA-Z0-9_-]+|[a-zA-Z][a-zA-Z0-9-]*/g) || [];
+    if (!atoms.length || !atoms.every(atom => matchesAtom(el, atom))) return false;
+    return negations.every(inner => !matchesPart(el, inner));
+  };
+  const makeElement = (tag) => {
+    const attrs = new Map();
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      parentElement: null,
+      childNodes: [],
+      isConnected: true,
+      getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+      setAttribute(name, value) { attrs.set(name, String(value)); },
+      hasAttribute(name) { return attrs.has(name); },
+      removeAttribute(name) { attrs.delete(name); },
+      get title() { return attrs.get('title') || ''; },
+      set title(value) { attrs.set('title', String(value)); },
+      get firstChild() { return el.childNodes[0] || null; },
+      get textContent() {
+        return el.childNodes.map(child => child.nodeType === 3 ? child.nodeValue : child.textContent).join('');
+      },
+      set textContent(value) {
+        el.childNodes = [{ nodeType: 3, nodeValue: String(value), parentElement: el, isConnected: true }];
+      },
+      append(child) {
+        child.parentElement = el;
+        el.childNodes.push(child);
+        return child;
+      },
+      matches(selector) {
+        return String(selector || '').split(',').some(part => matchesPart(el, part));
+      },
+      closest(selector) {
+        for (let cur = el; cur; cur = cur.parentElement) if (cur.matches(selector)) return cur;
+        return null;
+      },
+      contains(target) {
+        for (let cur = target; cur; cur = cur.parentElement) if (cur === el) return true;
+        return false;
+      },
+      querySelectorAll(selector) {
+        const out = [];
+        const walk = (node) => {
+          for (const child of node.childNodes || []) {
+            if (child.nodeType === 1) {
+              if (child.matches(selector)) out.push(child);
+              walk(child);
+            }
+          }
+        };
+        walk(el);
+        return out;
+      }
+    };
+    return el;
+  };
+  const body = makeElement('body');
+  const project = makeElement('div');
+  project.setAttribute('id', 'project-menu');
+  project.setAttribute('role', 'menu');
+  body.append(project);
+  const article = makeElement('article');
+  article.setAttribute('data-testid', 'planner-response-text');
+  body.append(article);
+  const response = makeElement('div');
+  response.setAttribute('data-markdown-root', '');
+  article.append(response);
+  const projectLabels = ['Copy Project Name', 'Project Settings', 'Reveal in Finder', 'Show in File Explorer', 'Show in File Manager', 'Delete Project'];
+  const linkLabels = ['Open In', 'Copy Link', 'Built-in Browser (Default)', 'External Browser', 'External Browser (Default)', 'Side Panel (Default)', 'New Tab (Default)', 'Link Settings', 'Open in Side Panel'];
+  const addItem = (parent, label, role, tag = 'span') => {
+    const node = makeElement(tag);
+    if (role) node.setAttribute('role', role);
+    node.textContent = label;
+    node.title = label;
+    parent.append(node);
+    return node;
+  };
+  const projectItems = projectLabels.map(label => addItem(project, label, 'menuitem'));
+  const prose = [...projectLabels, ...linkLabels].map(label => addItem(response, label, null, 'p'));
+  const link = addItem(response, 'Copy Link', null, 'a');
+  link.setAttribute('href', 'https://example.com');
+  const authoredRole = addItem(response, 'Open In', 'menuitem');
+  let observerCallback;
+  const document = {
+    nodeType: 9,
+    body,
+    documentElement: body,
+    createTreeWalker(root) {
+      const list = [];
+      const walk = (node) => {
+        for (const child of node.childNodes || []) {
+          if (child.nodeType === 3) list.push(child);
+          else if (child.nodeType === 1) walk(child);
+        }
+      };
+      walk(root === document ? body : root);
+      let index = 0;
+      return { nextNode: () => list[index++] || null };
+    },
+    querySelectorAll(selector) { return body.querySelectorAll(selector); }
+  };
+  const context = vm.createContext({
+    document,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    __agyInitialSettings: { language: 'zh-CN' },
+    MutationObserver: class { constructor(callback) { observerCallback = callback; } observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+
+  const popup = makeElement('div');
+  popup.setAttribute('data-testid', 'context-menu-popup');
+  popup.setAttribute('role', 'menu');
+  response.append(popup);
+  const linkItems = linkLabels.map((label, index) => addItem(popup, label, ['menuitem', 'menuitemradio', 'menuitemcheckbox'][index % 3]));
+  const code = addItem(popup, 'Delete Project', 'menuitem', 'code');
+  const unrelated = addItem(popup, 'Delete Task', 'menuitem');
+  observerCallback([{ type: 'childList', target: response, addedNodes: [popup] }]);
+  assert.equal(linkItems[0].textContent, '打开方式');
+  assert.equal(linkItems[2].textContent, '内置浏览器（默认）');
+  assert.equal(linkItems.at(-1).textContent, '在侧栏中打开');
+  assert.equal(getLocalePack('de').entries['Open in Side Panel'], 'Im Seitenpanel öffnen');
+
+  for (const language of SUPPORTED_LANGUAGES) {
+    context.__agyLocalePack = getLocalePack(language);
+    context.__agyLocalization.apply(language, false, true);
+    for (const [index, node] of [...projectItems, ...linkItems].entries()) {
+      const label = [...projectLabels, ...linkLabels][index];
+      const expected = context.__agyI18n.t(label, language);
+      if (language !== 'en') assert.notEqual(expected, label, label + ' in ' + language);
+      assert.equal(node.textContent, expected);
+      assert.equal(node.title, expected);
+      assert.equal(context.__agyLocalization.originalText(node), label);
+    }
+    assert.deepEqual(prose.map(node => node.textContent), [...projectLabels, ...linkLabels]);
+    assert.equal(link.textContent, 'Copy Link');
+    assert.equal(link.title, 'Copy Link');
+    assert.equal(authoredRole.textContent, 'Open In');
+    assert.equal(code.textContent, 'Delete Project');
+    assert.equal(unrelated.textContent, 'Delete Task');
+  }
+  context.__agyLocalePack = getLocalePack('fr');
+  context.__agyLocalization.apply('fr', false);
+  linkItems[0].firstChild.nodeValue = 'Copy Link';
+  observerCallback([{ type: 'characterData', target: linkItems[0].firstChild }]);
+  assert.equal(linkItems[0].textContent, 'Copier le lien');
+  context.__agyLocalization.dispose();
+  assert.equal(linkItems[0].textContent, 'Copy Link');
+});

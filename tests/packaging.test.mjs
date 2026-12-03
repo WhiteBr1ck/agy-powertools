@@ -4,8 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { collectPackage, sha256 } from '../lib/package.mjs';
-import { atomicJson, installationPaths, installPlugin, resolveWindowsSidecarNodeCommand } from '../lib/lifecycle.mjs';
+import { collectPackage, optionalComponentSetting, sha256, validatePackage, writePackage } from '../lib/package.mjs';
+import { atomicJson, installationPaths, installPlugin, resolveWindowsSidecarNodeCommand, updateInstalledComponentSettings } from '../lib/lifecycle.mjs';
+
+import { createSettingsStore } from '../lib/settings.mjs';
 
 const FORBIDDEN_DOT_RE = /[\u00b7\u2022\u2027\u30fb]/;
 const repoRoot = resolve('.');
@@ -343,4 +345,66 @@ test('Issue #138: scripts/install.mjs end-to-end CLI installs cleanly into a san
   } finally {
     s.clean();
   }
+});
+
+
+
+const optionalPaths = [
+  ['mcp_config.json', 'externalSubagents'],
+  ['skills/external-subagent/SKILL.md', 'externalSubagents'],
+  ['skills/branch-session/SKILL.md', 'responseBranch'],
+  ['rules/AGENTS.md', 'bundledRules']
+];
+
+test('optional component matching is limited to managed files and skill trees', () => {
+  for (const [path, key] of optionalPaths) assert.equal(optionalComponentSetting(path), key);
+  assert.equal(optionalComponentSetting('skills/external-subagent-extra/SKILL.md'), undefined);
+  assert.equal(optionalComponentSetting('rules/other.md'), undefined);
+  assert.equal(optionalComponentSetting('scripts/external-agent-mcp.mjs'), undefined);
+});
+
+test('install and settings changes keep pristine optional files and a receipt for the installed tree', async t => {
+  const s = createSandbox();
+  t.after(s.clean);
+  const settings = createSettingsStore(s.paths.data);
+  const receiptPath = join(s.paths.installed, '.agy-install.json');
+  const sync = update => updateInstalledComponentSettings({ home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data }, settings, update);
+  function check() {
+    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    for (const file of receipt.files) assert.equal(sha256(readFileSync(join(s.paths.installed, file.path))), file.sha256);
+    for (const [path, key] of optionalPaths) {
+      const bundled = bundle.files.find(file => file.path === path);
+      const enabled = settings.get()[key];
+      assert.equal(existsSync(join(s.paths.installed, path)), enabled, path);
+      assert.equal(receipt.files.some(file => file.path === path), enabled, path);
+      assert.deepEqual(receipt.optionalFiles.find(file => file.path === path), { path, sha256: bundled.sha256 });
+      assert.equal(sha256(readFileSync(join(s.paths.data, 'optional-components', bundled.sha256))), bundled.sha256);
+    }
+  }
+  await installPlugin({ bundle, home: s.home, stop: noopStop });
+  check();
+  assert.equal(existsSync(join(s.paths.installed, 'skills', 'external-subagent')), false);
+  await sync(() => settings.set({ externalSubagents: true, responseBranch: false, bundledRules: false }));
+  check();
+  assert.equal(existsSync(join(s.paths.installed, 'skills', 'branch-session')), false);
+  await sync(() => settings.reset());
+  check();
+});
+
+test('checkout and worktree destinations keep source files during install and live synchronization', async t => {
+  const s = createSandbox();
+  t.after(s.clean);
+  writePackage(bundle, s.paths.installed);
+  writeFileSync(join(s.paths.installed, '.git'), 'gitdir: example');
+  const receiptPath = join(s.paths.installed, '.agy-install.json');
+  atomicJson(receiptPath, { files: bundle.files.map(({ path, sha256 }) => ({ path, sha256 })) });
+  const settings = createSettingsStore(s.paths.data);
+  await updateInstalledComponentSettings({ home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data }, settings,
+    () => settings.set({ externalSubagents: false, responseBranch: false, bundledRules: false }));
+  await assert.rejects(installPlugin({ bundle, home: s.home, stop: noopStop }), /源码仓库/);
+  for (const [path] of optionalPaths) {
+    assert.equal(sha256(readFileSync(join(s.paths.installed, path))), bundle.files.find(file => file.path === path).sha256);
+  }
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(receiptPath, 'utf8')), 'optionalFiles'), false);
+  assert.equal(existsSync(join(s.paths.data, 'optional-components')), false);
 });

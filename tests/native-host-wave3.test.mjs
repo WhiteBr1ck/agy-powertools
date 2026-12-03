@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { atomicJson, installationPaths } from '../lib/lifecycle.mjs';
+import { collectPackage, writePackage } from '../lib/package.mjs';
 import {
   appendAutoAllowLog,
   nativeBundleHash,
@@ -13,7 +15,7 @@ import {
   startNativeIntegration
 } from '../lib/native-host.mjs';
 import { sshHostScope } from '../lib/credential-vault.mjs';
-import { SETTINGS_EXPORT_FORMAT, SETTINGS_EXPORT_SCHEMA_VERSION } from '../lib/settings.mjs';
+import { createSettingsStore, SETTINGS_EXPORT_FORMAT, SETTINGS_EXPORT_SCHEMA_VERSION } from '../lib/settings.mjs';
 
 function createMockCdpClient({ origin, sshKind = '', sshHost = '', title = 'Antigravity', isBusy = () => false } = {}) {
   const listeners = new Set();
@@ -539,6 +541,8 @@ test('PR #171 native host isolates SSH accounts & quota samples, routes all acco
   const serverScopes = ['a'.repeat(64)];
   let aliasScopes = serverScopes;
   let aliasBusy = true;
+  let remoteRev = 'initial-ssh-revision';
+  const stateRevisions = [];
   let stop;
   try {
     stop = startNativeIntegration({
@@ -558,8 +562,11 @@ test('PR #171 native host isolates SSH accounts & quota samples, routes all acco
         canRecordQuota() { return true; }
       },
       remoteTelemetry: {
-        async state() {
+        async state(_host, { knownRev }) {
+          stateRevisions.push(knownRev);
+          if (knownRev === remoteRev) return { unchanged: true, rev: remoteRev };
           return {
+            rev: remoteRev,
             conversationId: 'c-remote',
             contextWindow: { usedTokens: 100, maxTokens: 1000, models: [] },
             telemetry: {},
@@ -704,6 +711,17 @@ test('PR #171 native host isolates SSH accounts & quota samples, routes all acco
     const sshState = await sshMock.rpc(90, { method: 'state', conversationId: 'c-remote', accountKey: 'remote@example.com' });
     assert.equal(sshState.remoteAccountEmail, 'remote@example.com');
     assert.equal(Object.hasOwn(sshState, 'remoteAccountTimeline'), false);
+    const poll = (id, knownRev) => sshMock.rpc(id, { method: 'state', conversationId: 'c-remote', accountKey: 'remote@example.com', knownRev });
+    assert.deepEqual(await poll(901, sshState.stateRev), { unchanged: true, conversationId: 'c-remote', stateRev: sshState.stateRev });
+    await sshMock.rpc(902, { method: 'settings.set', settings: { compact: false } });
+    const settingsChanged = await poll(903, sshState.stateRev);
+    assert.equal(settingsChanged.settings.compact, false);
+    assert.notEqual(settingsChanged.stateRev, sshState.stateRev);
+    remoteRev = 'new-ssh-revision';
+    const remoteChanged = await poll(904, settingsChanged.stateRev);
+    assert.notEqual(remoteChanged.stateRev, settingsChanged.stateRev);
+    assert.deepEqual(stateRevisions, [undefined, 'initial-ssh-revision', 'initial-ssh-revision', 'initial-ssh-revision']);
+
 
     // Per-host SSH quota isolation & attribution
     await localMock.rpc(11, { method: 'accounts.syncActive', snapshot: { email: 'local@example.com' } });
@@ -881,6 +899,157 @@ test('nativeSource and startNativeIntegration fingerprint bundles with bundleHas
   } finally {
     await stop?.();
     globalThis.fetch = originalFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+
+test('settings RPCs synchronize installed MCP, skills and rules', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-optional-settings-'));
+  const paths = installationPaths(home);
+  let stop;
+  t.after(async () => { await stop?.(); rmSync(home, { recursive: true, force: true }); });
+  const receipt = writePackage(collectPackage(resolve('.')), paths.installed);
+  atomicJson(join(paths.installed, '.agy-install.json'), receipt);
+  createSettingsStore(paths.data).set({ bundledRules: false });
+  const origin = 'https://127.0.0.1:5031';
+  const mock = createMockCdpClient({ origin });
+  const portFile = join(paths.data, 'debug-port');
+  writeFileSync(portFile, '7654\n');
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [
+    { id: 'optional-settings', type: 'page', title: 'Antigravity', url: origin, webSocketDebuggerUrl: 'ws://127.0.0.1:7654/devtools/page/local' }
+  ] }));
+  stop = startNativeIntegration({
+    home, pluginDir: paths.installed, dataDir: paths.data, portFile,
+    parseSessionData: async () => null, onStatus() {}, wsl: false,
+    discover: async () => ['sampleNativeName'], connect: async () => mock.client
+  });
+  await stop.ready;
+  await mock.attachContext();
+  const installed = path => existsSync(join(paths.installed, path));
+  assert.equal(installed('mcp_config.json'), false);
+  assert.equal(installed('rules/AGENTS.md'), false);
+  const set = await mock.rpc(1, { method: 'settings.set', settings: { externalSubagents: true, bundledRules: false } });
+  assert.equal(set.bundledRules, false);
+  assert.equal(installed('mcp_config.json'), true);
+  assert.equal(installed('skills/external-subagent/SKILL.md'), true);
+  assert.equal(installed('rules/AGENTS.md'), false);
+  const imported = await mock.rpc(2, { method: 'settings.import', payload: {
+    format: SETTINGS_EXPORT_FORMAT, schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { responseBranch: false, bundledRules: true }
+  } });
+  assert.equal(imported.settings.bundledRules, true);
+  assert.equal(installed('skills/branch-session/SKILL.md'), false);
+  assert.equal(installed('rules/AGENTS.md'), true);
+  const reset = await mock.rpc(3, { method: 'settings.reset' });
+  assert.equal(reset.bundledRules, true);
+  assert.equal(installed('mcp_config.json'), false);
+  assert.equal(installed('skills/external-subagent/SKILL.md'), false);
+  assert.equal(installed('skills/branch-session/SKILL.md'), true);
+});
+
+test('local account RPCs serialize async prefetch and backup with switch and prepareAdd', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-host-account-queue-'));
+  const portFile = join(dir, 'port');
+  writeFileSync(portFile, '12391\n');
+  const origin = 'https://127.0.0.1:5031';
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [
+    { id: 'local-queue', type: 'page', title: 'Antigravity', url: origin, webSocketDebuggerUrl: 'ws://127.0.0.1:12391/devtools/page/local' }
+  ] }));
+  const mock = createMockCdpClient({ origin });
+  const events = [];
+  const prefetch = Promise.withResolvers(), backup = Promise.withResolvers();
+  const started = Promise.withResolvers(), backupStarted = Promise.withResolvers();
+  const stop = startNativeIntegration({
+    portFile, dataDir: dir, onStatus() {}, parseSessionData: () => null,
+    discover: async () => ['sampleNativeName'], connect: async () => mock.client,
+    accountsStore: {
+      async refreshCredentialsAsync() {
+        events.push('prefetch');
+        started.resolve();
+        await prefetch.promise;
+        events.push('backup');
+        backupStarted.resolve();
+        await backup.promise;
+        return { ok: true };
+      },
+      prepareAdd() { events.push('prepare'); return { ok: true }; },
+      switchAccount() { events.push('switch'); return { ok: true }; }
+    }
+  });
+  try {
+    await stop.ready;
+    await mock.attachContext();
+    await mock.rpc(1, { method: 'settings.set', settings: { multiAccount: true } });
+    const refresh = mock.rpc(2, { method: 'accounts.refreshCredentials' });
+    await Promise.race([started.promise, refresh.then(result => assert.fail(JSON.stringify(result)))]);
+    const switched = mock.rpc(3, { method: 'accounts.switch', accountId: 'beta' });
+    const prepare = mock.rpc(4, { method: 'accounts.prepareAdd' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, ['prefetch']);
+    prefetch.resolve();
+    await backupStarted.promise;
+    assert.deepEqual(events, ['prefetch', 'backup']);
+    backup.resolve();
+    assert.deepEqual(await Promise.all([refresh, switched, prepare]), [{ ok: true }, { ok: true }, { ok: true }]);
+    assert.deepEqual(events, ['prefetch', 'backup', 'switch', 'prepare']);
+  } finally {
+    prefetch.resolve();
+    backup.resolve();
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Codex quota RPC is opt-in and observed worker completion publishes a dedicated quota update', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-host-codex-quota-'));
+  const portFile = join(dir, 'port');
+  writeFileSync(portFile, '12391\n');
+  const origin = 'https://127.0.0.1:5031';
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [
+    { id: 'local-quota', type: 'page', title: 'Antigravity', url: origin, webSocketDebuggerUrl: 'ws://127.0.0.1:12391/devtools/page/local' }
+  ] }));
+  const mock = createMockCdpClient({ origin });
+  const now = new Date();
+  const day = join(dir, 'sessions', String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0'));
+  mkdirSync(day, { recursive: true });
+  const rollout = join(day, 'rollout-test.jsonl');
+  const appendQuota = (timestamp, used) => appendFileSync(rollout, JSON.stringify({ timestamp: new Date(timestamp).toISOString(), payload: { rate_limits: {
+    limit_id: 'codex', primary: { window_minutes: 300, used_percent: used }
+  } } }) + '\n');
+  appendQuota(now.getTime() - 1000, 25);
+  const settings = createSettingsStore(dir);
+  const stop = startNativeIntegration({
+    portFile, dataDir: dir, onStatus() {}, parseSessionData: () => null, settings,
+    env: { ...process.env, CODEX_HOME: dir }, discover: async () => ['sampleNativeName'], connect: async () => mock.client
+  });
+  try {
+    await stop.ready;
+    await mock.attachContext();
+    settings.set({ overviewCodexQuota: true });
+    assert.deepEqual(await mock.rpc(1, { method: 'codexQuota.read', force: true }), { codexQuota: null });
+    await mock.rpc(2, { method: 'external.workers.status' });
+    assert.equal(mock.client.evals.filter(expr => expr.startsWith('globalThis.__agyPowertoolsSetCodexQuota?.')).length, 0);
+    settings.set({ overviewQuota: true });
+    assert.deepEqual(await mock.rpc(3, { method: 'codexQuota.read' }), { codexQuota: { fiveHour: { remainingFraction: 0.75, resetsAt: null } } });
+    appendQuota(now.getTime(), 50);
+    const status = await mock.rpc(4, { method: 'external.workers.status' });
+    assert.equal(Object.hasOwn(status, 'codexQuota'), false);
+    const statusDir = join(dir, 'external-workers', 'live-status');
+    mkdirSync(statusDir, { recursive: true });
+    writeFileSync(join(statusDir, 'codex-quota-worker.json'), JSON.stringify({ updatedAt: Date.now(), record: {
+      sessionId: 'codex-quota-worker', backend: 'codex', finishedAt: Date.now(), status: 'completed'
+    } }));
+    const deadline = Date.now() + 7000;
+    while (!mock.client.evals.some(expr => expr.startsWith('globalThis.__agyPowertoolsSetCodexQuota?.')) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.deepEqual(mock.client.evals.filter(expr => expr.startsWith('globalThis.__agyPowertoolsSetCodexQuota?.')), [
+      'globalThis.__agyPowertoolsSetCodexQuota?.({"fiveHour":{"remainingFraction":0.5,"resetsAt":null}})'
+    ]);
+  } finally {
+    await stop();
     rmSync(dir, { recursive: true, force: true });
   }
 });

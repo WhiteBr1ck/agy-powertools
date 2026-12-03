@@ -224,6 +224,31 @@ Cada ajuste se aplica al instante en **Powertools -> Configuración** y se guard
 
 ## Registro de cambios
 
+### v2.19.14
+
+**Correcciones y mejoras**
+- `updates` Iniciar el proceso de actualización en caliente de Windows desde el Explorador para salir del Job Object del proceso anfitrión, confirmar que está listo y revertir de forma automática y atómica las instalaciones interrumpidas (#319).
+- `accounts` Ejecutar de forma asíncrona y sin bloqueos las comprobaciones y las inspecciones por lotes del almacén de credenciales de Windows (PR #318).
+- `database` Usar la misma marca de caché de SQLite para archivos WAL vacíos y ausentes (PR #310).
+- `ssh-remote` Omitir el procesamiento de caché si un sondeo incremental devuelve `unchanged` y habilitar la compresión en conexiones SSH persistentes (#324).
+- `external-agent` Aplicar el límite de permisos a los subagentes externos locales de Codex y exigir la activación explícita de `full-access` (PR #311).
+- `external-agent` Mostrar los subagentes externos sin atribución en el grupo «Sin atribuir» cuando se ejecutan varias conversaciones en paralelo (#312).
+- `ui` Mostrar opcionalmente en la vista general la cuota restante de Codex local para 5 horas y para la semana, desactivada de forma predeterminada (#316).
+- `ui` Usar el tamaño de fuente nativo en el grupo de seguimiento de la barra lateral (#321), permitir conservar elementos leídos hasta retirarlos manualmente (#317) y mostrar las preguntas aparte de `/btw` en filas secundarias con sangría (#315).
+- `accounts` Montar los diálogos de riesgo, adición y cambio de cuenta en `document.body` para evitar que el panel emergente los recorte (#320).
+- `ui` Traducir «Abrir en» y «Navegador integrado (predeterminado)» en el menú contextual de enlaces seguros (#309).
+
+### v2.19.13
+
+**Correcciones y mejoras**
+- `accounts` Verificar la cuenta activa y la cuota por ventana, permitir volver a aplicar credenciales y aplazar el cambio de cuenta en macOS hasta cerrar la aplicación (PR #300, @yulong-ge).
+- `sidebar` Acciones nativas de conversación en el menú contextual del grupo de seguimiento de la barra lateral (PR #302, @openai0229).
+- `translation` Priorizar `annotations.title` al traducir títulos, omitir conversaciones fijadas y ampliar el presupuesto de tokens de los modelos de razonamiento (#304).
+- `auto-commit` Dejar que el flujo nativo gestione las conversaciones efímeras de confirmación automática (`trajectoryType === 23`) (#305).
+- `prediction` Conservar el inicio y el final de las entradas largas y precisar las instrucciones de predicción de intenciones (#306).
+- `subagents` Los subagentes externos de Codex admiten imágenes (`--image`) y sesiones que no se pueden reanudar (`--ephemeral`) (#307).
+- `install` Sincronizar MCP y las habilidades incluidas con los subagentes externos y las ramas de respuesta, con un control separado para las reglas y una caché SHA-256 que conserva los ajustes entre actualizaciones (#308).
+
 ### v2.19.12
 
 **Correcciones y observabilidad de solo lectura**

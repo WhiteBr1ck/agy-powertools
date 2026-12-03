@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import {
   callConversationService,
   createConversationTitleAutoRenamer,
+  extractConversationTitle,
   isConversationTitlePlaceholder,
   resolveConversationServiceConfig,
   sanitizeTranslatedTitle,
@@ -761,4 +762,103 @@ test('sidecars/inspector/main.mjs wires betaSidebarTitleTranslateSince, syncTitl
   assert.match(mainSrc, /onUpdateStatus:\s*\(\)\s*=>\s*updateStatus\(paths\.home,\s*version\)/);
   assert.match(mainSrc, /betaSidebarTitleTranslateSince\s*=\s*Date\.now\(\)/);
   assert.match(mainSrc, /stop\.syncTitleRenamer\?\.\(\)/);
+});
+
+
+test('Issue #304: falls back to state.summary when annotations.title is empty, skips pinned conversations, and expands/retries title maxTokens for reasoning models', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-304-'));
+  try {
+    const t0 = Date.parse('2026-12-02T10:00:00Z');
+    const createdIso = '2026-12-02T10:05:00Z';
+    const convs = new Map([
+      ['conv-summary-only', { id: 'conv-summary-only', metadata: { createTime: createdIso }, annotations: { title: '' }, state: { summary: 'Refactor quota pace bar' } }],
+      ['conv-pinned', { id: 'conv-pinned', metadata: { createTime: createdIso }, annotations: { title: 'Pinned English Title', pinned: true } }]
+    ]);
+    const updates = [];
+    const fetcher = async (url, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      if (String(url).endsWith('/ListConversations')) {
+        return { ok: true, status: 200, async json() { return { conversations: [...convs.values()] }; } };
+      }
+      if (String(url).endsWith('/GetConversation')) {
+        return { ok: true, status: 200, async json() { return { conversation: convs.get(body.conversationId) }; } };
+      }
+      if (String(url).endsWith('/UpdateConversation')) {
+        updates.push(body);
+        const existing = convs.get(body.conversationId);
+        if (existing) existing.annotations = { ...existing.annotations, ...body.annotations };
+        return { ok: true, status: 200, async json() { return { ok: true }; } };
+      }
+      return { ok: false, status: 404, async json() { return {}; } };
+    };
+
+    const renamer = createConversationTitleAutoRenamer({
+      dataDir: dir,
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-304' },
+      getSettings: () => ({ enabled: true, betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: t0, language: 'zh-CN' }),
+      translator: { async translate({ text }) { return { ok: true, text: `已译 ${text}` }; } },
+      fetcher,
+      pollIntervalMs: 0,
+      now: () => t0 + 10_000
+    });
+
+    const res = await renamer.pollOnce();
+    assert.equal(res.ok, true);
+    assert.equal(res.renamed, 1);
+    assert.equal(convs.get('conv-summary-only').annotations.title, '已译 Refactor quota pace bar');
+    assert.equal(convs.get('conv-pinned').annotations.title, 'Pinned English Title');
+    assert.equal(updates.length, 1);
+
+    // Reasoning model gets 2048 budget directly; non-reasoning model returning empty content retries at 2048
+    const aiPayloads = [];
+    const aiTranslator = createThinkingTranslator({
+      fetcher: async (_url, init) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        aiPayloads.push(body);
+        const content = body.max_tokens < 2048 ? '' : '重构限额节奏条';
+        return {
+          ok: true,
+          status: 200,
+          async text() {
+            return JSON.stringify({ choices: [{ message: { content }, finish_reason: content ? 'stop' : 'length' }] });
+          }
+        };
+      }
+    });
+
+    const retryRes = await aiTranslator.translate({
+      text: 'Refactor quota pace bar',
+      targetLang: 'zh-CN',
+      engine: 'ai',
+      kind: 'title',
+      stream: false,
+      useCache: false,
+      aiConfig: { provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'custom-model', apiKey: 'sk-test' }
+    });
+    assert.equal(retryRes.text, '重构限额节奏条');
+    assert.deepEqual(aiPayloads.map(p => p.max_tokens), [256, 2048]);
+
+    aiPayloads.length = 0;
+    const reasoningRes = await aiTranslator.translate({
+      text: 'Refactor quota pace bar',
+      targetLang: 'zh-CN',
+      engine: 'ai',
+      kind: 'title',
+      stream: false,
+      useCache: false,
+      aiConfig: { provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'deepseek-r1', apiKey: 'sk-test' }
+    });
+    assert.equal(reasoningRes.text, '重构限额节奏条');
+    assert.deepEqual(aiPayloads.map(p => p.max_tokens), [2048]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('auto-commit trajectories have no title eligible for translation', () => {
+  const annotations = { title: 'Write a commit message' };
+  assert.equal(extractConversationTitle({ trajectoryType: 23, annotations }), '');
+  assert.equal(extractConversationTitle({ conversation: { metadata: { trajectoryType: 23 }, annotations } }), '');
+  assert.equal(extractConversationTitle({ trajectoryType: 22, annotations }), annotations.title);
 });

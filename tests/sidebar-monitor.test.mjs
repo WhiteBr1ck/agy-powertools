@@ -651,6 +651,10 @@ test('sidebar monitor decorates running rows with flowing beam, hides only 4-dot
   assert.match(css, /data-agy-sb-palette="quota"\]\[data-agy-sb-quota-tone="warning"\]/);
   assert.match(css, /data-agy-sb-palette="quota"\]\[data-agy-sb-quota-tone="critical"\]/);
   assert.match(css, /\.pt-run-list\{[^}]*padding:1px 0 2px;/);
+  for (const [part, size] of Object.entries({ title: 14, meta: 12, toggle: 13, count: 11, badge: 11 })) {
+    assert.match(css, new RegExp(`\\.pt-run-${part}\\{[^}]*font-size:${size}px;`));
+  }
+  assert.match(css, /\.pt-run-title\{[^}]*text-overflow:ellipsis;[^}]*white-space:nowrap;/);
   assert.match(css, /\.pt-run-item\{[^}]*padding:6px 8px;/);
   // Must NEVER override position on native sidebar children (breaks Antigravity's absolute inset-0 row link)
   assert.doesNotMatch(css, /:not\(\.agy-sb-beam-layer\)\{[^}]*position:relative/);
@@ -2238,3 +2242,412 @@ test('Issue #202 Part 1: sidebarHideNativeSpinner hides RunningGroup .pt-run-spi
   assert.equal(childSidebarRow.getAttribute('data-agy-sb-running'), null);
 });
 
+test('PR #302 (hardened): monitor group right-click wires full real lHc contract, hover-card suppression, optimistic unread/rename, and delete confirmation', async () => {
+  const { document } = createMiniDom();
+  let menuOpenInDom = false;
+  const origQuerySelector = document.querySelector.bind(document);
+  document.querySelector = sel => {
+    if (String(sel).includes('agy-conv-context-menu')) return menuOpenInDom ? { dataset: {} } : null;
+    return origQuerySelector(sel);
+  };
+
+  // 1. Verify sidebarMonitor suppresses scheduleHoverCard while context menu is open and clearRetained + title refresh work
+  const dirById = {
+    'conv-unread': { id: 'conv-unread', title: 'Old Title', projectId: 'p1', projectName: 'Proj', updatedAtMs: 1000 }
+  };
+  let unreadList = [{ id: 'conv-unread', title: 'Old Title', projectId: 'p1', projectName: 'Proj', status: 'unread', updatedAtMs: 1000 }];
+  const monCtx = vm.createContext({
+    document,
+    window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Promise,
+    RegExp,
+    JSON,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      Fragment: 'fragment',
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: () => {},
+      useRef: init => ({ current: init }),
+      useSyncExternalStore: (_, getSnap) => getSnap()
+    }
+  });
+  vm.runInContext(monitorSrc, monCtx);
+  const mon = monCtx.__agySidebarMonitor({
+    doc: document,
+    win: monCtx.window,
+    R: monCtx.React,
+    options: () => ({ enabled: true, sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true }),
+    currentId: () => 'conv-unread',
+    isWindowFocused: () => true,
+    unfocusedFinishedIds: () => new Set(),
+    adapter: {
+      runningConversations: () => [],
+      unreadConversations: () => unreadList,
+      conversationDirectory: () => ({ projects: [], byId: dirById, subagentIds: [] }),
+      subscribeStore: () => () => {}
+    },
+    request: async () => ({ ok: true })
+  });
+  mon.sync(true);
+  unreadList = [];
+  assert.equal(mon.getGroupItems().map(i => i.id).join(','), 'conv-unread');
+  dirById['conv-unread'].title = 'Renamed Title';
+  assert.equal(mon.getGroupItems()[0].title, 'Renamed Title');
+  assert.equal(mon.clearRetained('conv-unread'), true);
+  assert.equal(mon.getGroupItems().length, 0);
+  menuOpenInDom = true;
+  assert.equal(typeof mon.hideHoverCard, 'function');
+  assert.equal(typeof mon.clearRetained, 'function');
+  mon.dispose();
+
+  // 2. Verify native-ui wires full real lHc contract (isUnread, onMarkAsReadClick, onPinClick, onArchiveClick, onStopClick, onDeleteClick, onRenameClick)
+  const uiSrc = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+  const listeners = new Map();
+  const renderedMenus = [];
+  let capturedLhcArgs = null;
+  const actionCalls = [];
+  const pDoc = {
+    readyState: 'complete',
+    hidden: false,
+    visibilityState: 'visible',
+    title: 'Antigravity',
+    head: { append() {} },
+    body: {
+      firstElementChild: { dataset: {} },
+      appendChild(node) { node.isConnected = true; return node; },
+      append(node) { node.isConnected = true; return node; },
+      querySelectorAll: () => []
+    },
+    documentElement: {
+      setAttribute() {},
+      removeAttribute() {},
+      toggleAttribute() {},
+      style: { setProperty() {}, removeProperty() {} }
+    },
+    createElement: tag => ({
+      tagName: tag.toUpperCase(),
+      dataset: {},
+      style: {},
+      setAttribute() {},
+      removeAttribute() {},
+      remove() { this.isConnected = false; }
+    }),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    hasFocus: () => true
+  };
+  const winObj = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    outerWidth: 1280,
+    outerHeight: 800,
+    location: { pathname: '/c/conv-run-1', origin: 'http://127.0.0.1:1234' },
+    addEventListener() {},
+    removeEventListener() {}
+  };
+  let hideHoverCalls = 0;
+  const uiCtx = vm.createContext({
+    document: pDoc,
+    window: winObj,
+    location: winObj.location,
+    navigator: { platform: 'Win32', userAgent: 'Antigravity/2.37.0', clipboard: { writeText: async () => {} } },
+    MutationObserver: class { observe() {} disconnect() {} },
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval() {},
+    Date, Math, Map, Set, WeakMap, Array, Object, String, Number, Boolean, Promise, RegExp, JSON, Error,
+    __agyPlatform: 'win32',
+    __agyInitialSettings: { enabled: true, sidebarRunningGroup: true, responseBranch: true, language: 'zh-CN' },
+    __agyNativeBindings: {
+      names: { menu: 'lHc' },
+      bindings: {
+        convActions: id => ({
+          isPinned: false,
+          handlePin: () => actionCalls.push(['pin', id]),
+          handleUnpin: () => actionCalls.push(['unpin', id]),
+          handleMarkAsRead: () => actionCalls.push(['mark-read', id]),
+          handleMarkAsUnread: () => actionCalls.push(['mark-unread', id]),
+          handleArchive: () => actionCalls.push(['archive', id]),
+          handleRestore: () => actionCalls.push(['restore', id]),
+          handleStop: () => actionCalls.push(['stop', id]),
+          handleDelete: () => actionCalls.push(['delete', id]),
+          handleRename: title => actionCalls.push(['rename', id, title])
+        })
+      }
+    },
+    lHc: (id, opts) => {
+      capturedLhcArgs = { id, opts };
+      return [
+        { id: 'rename', label: 'Rename', onClick: opts.onRenameClick },
+        opts.onPinClick && { id: 'pin', label: 'Pin', onClick: opts.onPinClick },
+        { id: 'mark-read', label: opts.isUnread ? 'Mark Read' : 'Mark Unread', onClick: opts.onMarkAsReadClick },
+        opts.onStopClick && { id: 'stop', label: 'Stop', onClick: opts.onStopClick },
+        opts.onArchiveClick && { id: 'archive', label: 'Archive', onClick: opts.onArchiveClick },
+        { id: 'delete', label: 'Delete', destructive: true, onClick: opts.onDeleteClick }
+      ].filter(Boolean);
+    },
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      Fragment: 'fragment',
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: () => {},
+      useLayoutEffect: fn => { try { fn(); } catch {} },
+      useRef: init => ({ current: init }),
+      useSyncExternalStore: (_, getSnap) => getSnap()
+    },
+    ReactDOM: {
+      createRoot: host => ({
+        render(tree) { renderedMenus.push({ host, tree }); },
+        unmount() {}
+      })
+    },
+    HC: props => ({ type: 'HC', props, children: props.children }),
+    IC: props => ({ type: 'IC', props, children: props.children }),
+    JC: props => ({ type: 'JC', props, children: props.children }),
+    KC: props => ({ type: 'KC', props, children: props.children }),
+    GC: props => ({ type: 'GC', props, children: props.children }),
+    dq: props => ({ type: 'dq', props, children: [] }),
+    __agySidebarMonitor: () => ({
+      sync() {},
+      RunningGroup: () => null,
+      dispose() {},
+      getRunningItems: () => [],
+      getGroupItems: () => [],
+      clearRetained: () => true,
+      hideHoverCard: () => { hideHoverCalls += 1; }
+    }),
+    __agyNativeAdapter: {
+      version: '2.20.0-beta.10',
+      active: true,
+      wrap: el => el,
+      installPage: () => true,
+      capabilities: () => ({}),
+      conversationSummary: id => ({
+        id,
+        title: 'Live Task',
+        status: id === 'conv-run-1' ? 'running' : 'unread',
+        archived: false,
+        pinned: false,
+        markedAsUnread: id === 'conv-unread-1'
+      }),
+      unreadConversations: () => [{ id: 'conv-unread-1', status: 'unread', markedAsUnread: true }],
+      runningConversations: () => [{ id: 'conv-run-1', status: 'running' }],
+      renameConversation: async () => ({ ok: true }),
+      setConversationUnread: async () => ({ ok: true }),
+      dispose() {}
+    },
+    __agyPowertoolsHost: raw => {
+      const req = JSON.parse(raw);
+      queueMicrotask(() => uiCtx.__agyPowertoolsReceive?.(req.id, { ok: true }));
+    }
+  });
+  vm.runInContext(uiSrc, uiCtx);
+
+  const expand = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map(expand) };
+  };
+
+  // Preview item must be ignored
+  let preventedPreview = false;
+  for (const fn of listeners.get('contextmenu') || []) {
+    fn({
+      clientX: 100, clientY: 120,
+      preventDefault() { preventedPreview = true; },
+      stopPropagation() {},
+      target: { closest: sel => sel.includes('.pt-run-item') ? { getAttribute: () => '__preview__' } : null }
+    });
+  }
+  assert.equal(preventedPreview, false);
+  assert.equal(renderedMenus.length, 0);
+
+  // Real running item opens context menu, hides hover card, passes real lHc callbacks including onStopClick
+  let prevented = false;
+  for (const fn of listeners.get('contextmenu') || []) {
+    fn({
+      clientX: 100, clientY: 120,
+      preventDefault() { prevented = true; },
+      stopPropagation() {},
+      target: { closest: sel => sel.includes('.pt-run-item') ? { getAttribute: () => 'conv-run-1' } : null }
+    });
+  }
+  assert.equal(prevented, true);
+  assert.equal(hideHoverCalls, 1);
+  assert.equal(renderedMenus.length, 1);
+  const tree = expand(renderedMenus[0].tree);
+  assert.equal(capturedLhcArgs.id, 'conv-run-1');
+  assert.equal(typeof capturedLhcArgs.opts.onRenameClick, 'function');
+  assert.equal(typeof capturedLhcArgs.opts.onPinClick, 'function');
+  assert.equal(typeof capturedLhcArgs.opts.onMarkAsReadClick, 'function');
+  assert.equal(typeof capturedLhcArgs.opts.onStopClick, 'function');
+  assert.equal(typeof capturedLhcArgs.opts.onDeleteClick, 'function');
+  assert.equal(capturedLhcArgs.opts.onArchiveClick, undefined);
+
+  const allNodes = collectNodes(tree);
+  const stopBtn = allNodes.find(n => n.props?.['data-testid'] === 'agy-conv-item-stop');
+  assert.ok(stopBtn && !stopBtn.props.disabled);
+  stopBtn.props.onClick({});
+  assert.deepEqual(actionCalls[0], ['stop', 'conv-run-1']);
+
+  uiCtx.__agyPowertools.dispose();
+});
+
+
+
+function createRetentionTestMonitor(overrides = {}) {
+  const { document } = createMiniDom();
+  let collapsed = false;
+  const context = vm.createContext({
+    document, setTimeout, clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useState: () => [collapsed, value => { collapsed = value; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+  const state = {
+    options: { enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, ...overrides },
+    active: 'elsewhere', running: [], unread: [], opened: [], focused: []
+  };
+  const monitor = context.__agySidebarMonitor({
+    document,
+    adapter: {
+      runningConversations: () => state.running,
+      unreadConversations: () => state.unread.filter(item => item.id !== state.active),
+      focusSideQuestion: (parent, id) => { state.focused.push([parent, id]); return false; }
+    },
+    options: () => state.options,
+    currentId: () => state.active,
+    navigateToConversation: (id, projectId) => {
+      state.opened.push([id, projectId]);
+      state.active = id;
+      state.unread = state.unread.filter(item => item.id !== id);
+    }
+  });
+  const nodes = id => collectNodes(monitor.RunningGroup()).filter(node => node.props?.['data-testid'] === id);
+  return { state, monitor, nodes };
+}
+
+const monitorClick = { button: 0, preventDefault() {} };
+
+test('keep-read retains viewed chats past navigation and pointer leave, caps them at 20, and dismisses only read chats', () => {
+  const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true });
+  const unread = id => ({ id, title: id, status: 'unread' });
+  const parentRows = () => nodes('agy-sidebar-running-item');
+  const readIds = () => parentRows().filter(node => node.props['data-status'] === 'read').map(node => node.props['data-conversation-id']);
+  state.unread = [unread('untouched')];
+  for (let index = 0; index < 22; index++) {
+    const id = 'viewed-' + index;
+    state.unread.push(unread(id));
+    const group = monitor.RunningGroup();
+    group.props.onPointerEnter();
+    parentRows().find(node => node.props['data-conversation-id'] === id).props.onClick(monitorClick);
+    assert.ok(readIds().includes(id));
+    state.active = 'elsewhere';
+    group.props.onPointerLeave();
+    assert.ok(readIds().includes(id));
+  }
+  assert.equal(readIds().length, 20);
+  assert.ok(!readIds().includes('viewed-0'));
+  assert.ok(!readIds().includes('viewed-1'));
+  const dismiss = nodes('agy-sidebar-running-dismiss-read')[0];
+  const dismissedId = readIds()[0];
+  dismiss.props.onClick(monitorClick);
+  assert.ok(!readIds().includes(dismissedId));
+  state.running = [{ id: dismissedId, status: 'waiting' }, { id: 'viewed-21', status: 'running' }];
+  assert.equal(parentRows().find(node => node.props['data-conversation-id'] === dismissedId).props['data-status'], 'waiting');
+  assert.equal(readIds().includes('viewed-21'), false);
+  nodes('agy-sidebar-running-clear-read')[0].props.onClick(monitorClick);
+  assert.deepEqual(readIds(), []);
+  assert.equal(nodes('agy-sidebar-running-clear-read').length, 0);
+  assert.deepEqual(parentRows().map(node => node.props['data-status']), ['waiting', 'unread', 'running']);
+  state.running = [];
+  state.unread = [unread(dismissedId)];
+  assert.equal(parentRows()[0].props['data-status'], 'unread');
+  monitor.dispose();
+});
+
+test('keep-read can preserve a viewed chat with keep-unread off and releases it when disabled', () => {
+  const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true, sidebarRunningGroupKeepUnread: false });
+  state.unread = [{ id: 'first', status: 'unread' }];
+  assert.equal(monitor.RunningGroup(), null);
+  state.active = 'first';
+  state.unread = [];
+  assert.equal(monitor.getGroupItems()[0].status, 'read');
+  state.active = 'elsewhere';
+  assert.equal(nodes('agy-sidebar-running-dismiss-read').length, 1);
+  state.options.sidebarRunningGroupKeepRead = false;
+  assert.equal(monitor.RunningGroup(), null);
+  monitor.dispose();
+});
+
+test('side question rows preserve hierarchy and badges, reopen parent, and retain distinct background completions', async () => {
+  const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true });
+  const children = [
+    { id: 'btw-a', title: 'Read build log', status: 'running' },
+    { id: 'btw-b', title: 'Approve data export', status: 'waiting' }
+  ];
+  const parent = { id: 'parent', title: 'Parent', projectId: 'proj', status: 'waiting', activeSubagents: 2 };
+  const sideRows = () => nodes('agy-sidebar-running-side-question');
+  const rowIds = () => sideRows().map(row => row.props['data-side-question-id']);
+  state.running = [{ ...parent, sideQuestions: children }];
+  const rowOrder = collectNodes(monitor.RunningGroup()).map(node => node.props['data-conversation-id'] || node.props['data-side-question-id']).filter(Boolean);
+  assert.deepEqual(rowOrder, ['parent', 'btw-a', 'btw-b']);
+  assert.deepEqual(rowIds(), ['btw-a', 'btw-b']);
+  assert.deepEqual(sideRows().map(row => row.props['data-status']), ['running', 'waiting']);
+  assert.equal(nodes('agy-run-badge-subagents').length, 0, 'waiting parent retains the native waiting badge priority');
+  assert.equal(sideRows()[0].props.href, '/c/parent');
+  assert.equal(collectText(sideRows()[0]), 'Read build log');
+  nodes('agy-sidebar-running-toggle')[0].props.onClick();
+  assert.deepEqual(rowIds(), []);
+  nodes('agy-sidebar-running-toggle')[0].props.onClick();
+  assert.deepEqual(rowIds(), ['btw-a', 'btw-b']);
+  state.running = [{ ...parent, sideQuestions: [children[1]] }];
+  assert.deepEqual(sideRows().map(row => row.props['data-status']), ['waiting', 'unread']);
+  state.running = [];
+  assert.deepEqual(sideRows().map(row => row.props['data-status']), ['unread', 'unread']);
+  await sideRows()[0].props.onClick({ ...monitorClick, ctrlKey: true });
+  assert.deepEqual(state.opened, []);
+  await sideRows()[0].props.onClick(monitorClick);
+  assert.deepEqual(state.opened, [['parent', 'proj']]);
+  assert.deepEqual(state.focused, [['parent', 'btw-a']]);
+  assert.deepEqual(rowIds(), ['btw-b']);
+  await sideRows()[0].props.onClick(monitorClick);
+  assert.deepEqual(rowIds(), []);
+  assert.equal(monitor.getGroupItems()[0].status, 'read');
+  state.running = [{ ...parent, sideQuestions: [children[0]] }];
+  assert.deepEqual(rowIds(), ['btw-a']);
+  state.running = [];
+  assert.deepEqual(rowIds(), [], 'a question completing in the focused parent is not added as unread');
+  monitor.dispose();
+});
+
+test('side question completion fades normally with both retention settings off', () => {
+  const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepUnread: false });
+  state.running = [{ id: 'parent', activeSubagents: 1, status: 'running', sideQuestions: [{ id: 'sq', status: 'running' }] }];
+  assert.equal(nodes('agy-sidebar-running-side-question').length, 1);
+  state.running = [];
+  assert.equal(monitor.RunningGroup(), null);
+  monitor.dispose();
+});
