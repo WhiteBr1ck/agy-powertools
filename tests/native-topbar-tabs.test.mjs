@@ -1,0 +1,183 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { JSDOM } from 'jsdom';
+import {
+  createTopBarUnifiedTabs,
+  readNativeSidePanelTabs
+} from '../lib/native-topbar-tabs.mjs';
+import { nativeSource } from '../lib/native-host.mjs';
+
+function createMockTopbarDom({ maximized = true, docked = false } = {}) {
+  const sheetAttrs = [];
+  if (maximized) sheetAttrs.push('data-side-panel-maximized="true"');
+  if (docked) sheetAttrs.push('data-side-panel-docked="true"');
+  return new JSDOM(`<!doctype html><html><head></head><body>
+    <div class="agy-sheet" ${sheetAttrs.join(' ')}>
+      <div data-testid="aux-pane-split">
+        <div id="main-pane">
+          <div data-main-content-header="true">
+            <div>
+              <div>
+                <nav aria-label="Breadcrumb">
+                  <ol>
+                    <li><a data-testid="breadcrumb-segment" aria-label="Project: DemoRepo">DemoRepo</a></li>
+                    <li><span data-testid="breadcrumb-segment" aria-label="Conversation: Main Chat">Main Chat</span></li>
+                  </ol>
+                </nav>
+              </div>
+              <div>
+                <button data-testid="titlebar-more-actions"></button>
+                <button data-testid="toggle-overview-panel"></button>
+              </div>
+            </div>
+          </div>
+          <div data-main-content-body="true">
+            <div data-testid="overview-panel-host">
+              <button data-testid="overview-panel-row-files">Files</button>
+            </div>
+            <button data-testid="changed-files-card-review">Review</button>
+          </div>
+        </div>
+        <div data-split-sash="true"></div>
+        <div id="aux-pane">
+          <div data-side-panel-strip="true" data-active-tab-id="browser_1">
+            <div class="flex items-center">
+              <div class="agy-aux-tab bg-secondary text-foreground">
+                <button type="button" data-tab-id="browser_1" title="Google"><img src="https://example.com/icon.png" /><span>Google</span></button>
+                <button type="button" aria-label="Close Google">x</button>
+              </div>
+              <div class="agy-aux-tab">
+                <button type="button" data-tab-id="file_2" title="README.md"><span>README.md</span></button>
+                <button type="button" aria-label="Close README.md">x</button>
+              </div>
+            </div>
+            <button type="button" data-testid="side-panel-new-tab-button">+</button>
+            <div data-testid="side-panel-drag-spacer"></div>
+          </div>
+          <div data-side-panel-body="true"></div>
+        </div>
+      </div>
+      <button type="button" data-testid="toggle-aux-sidebar"></button>
+      <button type="button" data-testid="toggle-maximize-pane"></button>
+    </div>
+  </body></html>`);
+}
+
+test('maximized mode renders native .agy-aux-tab conversation slot, switches in-place without flashing, and syncs overview breakpoint', () => {
+  const dom = createMockTopbarDom({ maximized: true });
+  const origAbort = globalThis.AbortController;
+  const origRaf = dom.window.requestAnimationFrame;
+  globalThis.AbortController = dom.window.AbortController;
+  dom.window.requestAnimationFrame = fn => { fn(); return 1; };
+  try {
+    const doc = dom.window.document;
+    const sheet = doc.querySelector('.agy-sheet');
+    const strip = doc.querySelector('[data-side-panel-strip]');
+    const spBody = doc.querySelector('[data-side-panel-body]');
+    const toggleAux = doc.querySelector('[data-testid="toggle-aux-sidebar"]');
+    let auxClicks = 0;
+    toggleAux.addEventListener('click', () => { auxClicks += 1; });
+
+    let bpUpdates = [];
+    const mockCtx = {
+      cascadeId: 'casc-main',
+      breakpoint: 'small',
+      measuredFor: 'casc-main',
+      setBreakpoint: (bp, id) => {
+        bpUpdates.push({ bp, id });
+        mockCtx.breakpoint = bp;
+      }
+    };
+    const ovHost = doc.querySelector('[data-testid="overview-panel-host"]');
+    ovHost.getBoundingClientRect = () => ({ width: 1552, height: 820 });
+    ovHost.__reactFiber$test = {
+      return: { dependencies: { firstContext: { memoizedValue: mockCtx, next: null } } }
+    };
+    Object.defineProperty(dom.window, 'innerWidth', { value: 1600, configurable: true });
+
+    const ctrl = createTopBarUnifiedTabs(doc, { enabled: true });
+    assert.equal(doc.documentElement.getAttribute('data-agy-unified-topbar'), 'maximized');
+
+    const convSlot = strip.querySelector('[data-agy-topbar-conv-slot]');
+    assert.ok(convSlot);
+    assert.equal(convSlot.classList.contains('agy-aux-tab'), true);
+    assert.equal(doc.querySelectorAll('.agy-utab-chevron, .agy-utab-sep, .agy-utab-kbd').length, 0);
+    assert.deepEqual(readNativeSidePanelTabs(strip).map(t => t.id), ['browser_1', 'file_2']);
+
+    // Click main conversation tab -> enters main-chat in-place without toggling aux sidebar
+    const convBtn = convSlot.querySelector('[data-testid="agy-topbar-conversation-tab"]');
+    convBtn.click();
+    assert.equal(auxClicks, 0);
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    assert.equal(spBody.classList.contains('agy-utab-body-hidden'), true);
+    assert.equal(convSlot.classList.contains('bg-secondary'), true);
+    assert.deepEqual(bpUpdates, [{ bp: 'large', id: 'casc-main' }]);
+
+    // Background tab close keeps main-chat
+    strip.querySelectorAll('.agy-aux-tab:not([data-agy-topbar-conv-slot])')[1].remove();
+    ctrl.sync();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+
+    // Programmatic new tab open exits main-chat
+    const newTab = doc.createElement('div');
+    newTab.className = 'agy-aux-tab';
+    newTab.innerHTML = '<button type="button" data-tab-id="artifact_3" title="Plan"><span>Plan</span></button>';
+    strip.firstElementChild.nextElementSibling.appendChild(newTab);
+    strip.setAttribute('data-active-tab-id', 'artifact_3');
+    ctrl.sync();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
+    assert.equal(spBody.classList.contains('agy-utab-body-hidden'), false);
+
+    // Clicking already-active overview/review launcher while in main-chat exits main-chat
+    convBtn.click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    doc.querySelector('[data-testid="overview-panel-row-files"]').click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
+
+    convBtn.click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    doc.querySelector('[data-testid="changed-files-card-review"]').click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
+
+    // Unmaximizing cleans up main-chat
+    convBtn.click();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), 'main-chat');
+    sheet.removeAttribute('data-side-panel-maximized');
+    ctrl.sync();
+    assert.equal(doc.documentElement.getAttribute('data-agy-topbar-view'), null);
+
+    ctrl.dispose();
+    assert.equal(doc.documentElement.getAttribute('data-agy-unified-topbar'), null);
+  } finally {
+    dom.window.requestAnimationFrame = origRaf;
+    globalThis.AbortController = origAbort;
+  }
+});
+
+test('non-maximized conversation mode mirrors native .agy-aux-tab side-panel tabs without shortcuts or chevrons', () => {
+  const dom = createMockTopbarDom({ maximized: false, docked: false });
+  const origAbort = globalThis.AbortController;
+  globalThis.AbortController = dom.window.AbortController;
+  try {
+    const doc = dom.window.document;
+    const ctrl = createTopBarUnifiedTabs(doc, { enabled: true });
+    assert.equal(doc.documentElement.getAttribute('data-agy-unified-topbar'), 'conversation');
+    const slot = doc.querySelector('[data-testid="agy-topbar-side-tabs"]');
+    assert.ok(slot);
+    assert.equal(slot.querySelectorAll('.agy-aux-tab').length, 2);
+    assert.ok(slot.querySelector('[data-testid="agy-topbar-new-tab"]'));
+    assert.equal(doc.querySelectorAll('.agy-utab-chevron, .agy-utab-sep').length, 0);
+    ctrl.dispose();
+  } finally {
+    globalThis.AbortController = origAbort;
+  }
+});
+
+test('nativeSource compiles cleanly into browser IIFE bundle with unified topbar tabs included', () => {
+  const src = nativeSource('https://127.0.0.1:62837', [], { settingsObj: { enabled: true, topBarUnifiedTabs: false } });
+  assert.doesNotThrow(() => new vm.Script(src, { filename: 'native-bundle-pr2.js' }));
+  assert.ok(src.includes('createTopBarUnifiedTabs'));
+  assert.ok(readFileSync('lib/native-panels.js', 'utf8').includes('topBarUnifiedTabs'));
+});
