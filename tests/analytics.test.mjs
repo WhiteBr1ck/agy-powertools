@@ -13,7 +13,7 @@ import { createQuotaTracker } from '../lib/quota.mjs';
 import { requestEvents, resolveUsageDataDirs, usageDashboard } from '../lib/analytics.mjs';
 import { classifyCheckpoint, readDatabase } from '../lib/database.mjs';
 import { annotateCacheAnomalies, robustPeakTps, summarizeRequests } from '../lib/dashboard.mjs';
-import { startNativeIntegration } from '../lib/native-host.mjs';
+import { conversationStateFilesStamp, startNativeIntegration } from '../lib/native-host.mjs';
 import { buildPeerSnapshot, writePeerSnapshot } from '../lib/usage-sync.mjs';
 test('buffered provider responses use whole-request timing while genuine streamed responses exclude TTFT',()=>{
  const events=requestEvents({generations:[
@@ -1237,6 +1237,250 @@ test('workspace metadata extraction handles file/vscode-remote URIs, Windows pat
     assert.equal(persisted.files['conv-proj.db'].events[0].projectPath, '/work/projects/demo-repo');
     assert.equal(readDatabase(profile, 'conv-legacy', { force: true }).workspace, null);
   } finally {
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(otherProfile, { recursive: true, force: true });
+  }
+});
+
+test('zero-byte WAL files do not invalidate usageDashboard cache, legacy :0 cache stamps hydrate, and non-empty WAL transitions still refresh', () => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-zero-wal-'));
+  const otherProfile = mkdtempSync(join(tmpdir(), 'agy-zero-wal-other-'));
+  try {
+    const oldSec = Math.floor(Date.now() / 1000) - 3 * 86400;
+    const coldDbPath = writeSyntheticConversationDb(profile, 'conv-cold-wal', { requestId: 'from-sqlite-cold', inTok: 120, sec: oldSec });
+    const coldWalPath = `${coldDbPath}-wal`;
+    writeFileSync(coldWalPath, '');
+    utimesSync(coldDbPath, oldSec, oldSec);
+    utimesSync(coldWalPath, oldSec, oldSec);
+
+    const s = statSync(coldDbPath);
+    const ws = statSync(coldWalPath);
+    const pluginDataDir = join(profile, 'plugin_data', 'agy-powertools');
+    mkdirSync(pluginDataDir, { recursive: true });
+    const dbCachePath = join(pluginDataDir, 'db-events-cache.json');
+    const cachedEvent = {
+      id: 'from-legacy-cache',
+      conversationId: 'conv-cold-wal',
+      timestampMs: oldSec * 1000,
+      model: 'Gemini 4 Carbon (High)',
+      inputTokens: 120,
+      cacheReadTokens: 0,
+      outputTokens: 10,
+      retryErrors: [],
+      status: 'success',
+      error: ''
+    };
+    // Seed legacy cache entry whose 0-byte WAL mtime has drifted from disk
+    writeFileSync(dbCachePath, JSON.stringify({
+      version: 4,
+      files: {
+        'conv-cold-wal.db': {
+          stamp: `${s.mtimeMs}:${s.size}|${ws.mtimeMs - 5000}:0`,
+          events: [cachedEvent]
+        }
+      }
+    }));
+
+    usageDashboard(otherProfile, { includeCli: false });
+    const hydrated = usageDashboard(profile, { includeCli: false, maxAgeMs: 0 });
+    assert.equal(hydrated.requests.find(r => r.conversationId === 'conv-cold-wal')?.id, 'from-legacy-cache');
+
+    // Touching or deleting a 0-byte WAL must not invalidate cache even under refreshActive: true
+    const nowSec = Math.floor(Date.now() / 1000);
+    utimesSync(coldWalPath, nowSec, nowSec);
+    assert.equal(usageDashboard(profile, { includeCli: false, maxAgeMs: 0 }).requests.find(r => r.conversationId === 'conv-cold-wal')?.id, 'from-legacy-cache');
+    assert.equal(usageDashboard(profile, { includeCli: false, refreshActive: true }).requests.find(r => r.conversationId === 'conv-cold-wal')?.id, 'from-legacy-cache');
+
+    rmSync(coldWalPath, { force: true });
+    assert.equal(usageDashboard(profile, { includeCli: false, maxAgeMs: 0 }).requests.find(r => r.conversationId === 'conv-cold-wal')?.id, 'from-legacy-cache');
+    writeFileSync(coldWalPath, '');
+    utimesSync(coldWalPath, nowSec + 10, nowSec + 10);
+    assert.equal(usageDashboard(profile, { includeCli: false, refreshActive: true }).requests.find(r => r.conversationId === 'conv-cold-wal')?.id, 'from-legacy-cache');
+
+    // A non-empty WAL must still invalidate cache and trigger refreshActive,
+    // and truncating back to 0-byte WAL after checkpoint must also invalidate cache.
+    writeFileSync(coldWalPath, 'non-empty-wal-frame');
+    assert.equal(usageDashboard(profile, { includeCli: false, maxAgeMs: 0 }).requests.find(r => r.conversationId === 'conv-cold-wal')?.id, 'from-sqlite-cold');
+
+    // Re-seed cache with the non-empty WAL stamp, then truncate WAL to 0 bytes
+    const nonEmptyWalStat = statSync(coldWalPath);
+    writeFileSync(dbCachePath, JSON.stringify({
+      version: 4,
+      files: {
+        'conv-cold-wal.db': {
+          stamp: `${s.mtimeMs}:${s.size}|${nonEmptyWalStat.mtimeMs}:${nonEmptyWalStat.size}`,
+          events: [cachedEvent]
+        }
+      }
+    }));
+    usageDashboard(otherProfile, { includeCli: false });
+    writeFileSync(coldWalPath, '');
+    assert.equal(usageDashboard(profile, { includeCli: false, maxAgeMs: 0 }).requests.find(r => r.conversationId === 'conv-cold-wal')?.id, 'from-sqlite-cold');
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(otherProfile, { recursive: true, force: true });
+  }
+});
+
+test('readDatabase and conversationStateFilesStamp ignore 0-byte WAL mtime churn but react to non-empty WAL', () => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-db-zero-wal-'));
+  try {
+    const sec = Math.floor(Date.now() / 1000) - 3600;
+    const dbPath = writeSyntheticConversationDb(profile, 'conv-zero-wal', { requestId: 'req-zw-1', inTok: 150, sec });
+    const walPath = `${dbPath}-wal`;
+    writeFileSync(walPath, '');
+    utimesSync(walPath, sec, sec);
+
+    const firstRead = readDatabase(profile, 'conv-zero-wal');
+    assert.ok(firstRead);
+    const stampMissingOrZero = conversationStateFilesStamp('conv-zero-wal', profile);
+    assert.equal(stampMissingOrZero.split('|')[2], '0:0');
+
+    // Touching 0-byte WAL must keep both caches stable
+    const nowSec = Math.floor(Date.now() / 1000);
+    utimesSync(walPath, nowSec, nowSec);
+    assert.equal(readDatabase(profile, 'conv-zero-wal'), firstRead);
+    assert.equal(conversationStateFilesStamp('conv-zero-wal', profile), stampMissingOrZero);
+
+    // Removing 0-byte WAL keeps conversationStateFilesStamp identical
+    rmSync(walPath, { force: true });
+    assert.equal(conversationStateFilesStamp('conv-zero-wal', profile), stampMissingOrZero);
+
+    // Writing non-empty WAL must update conversationStateFilesStamp and invalidate readDatabase cache
+    writeFileSync(walPath, 'active-wal-bytes');
+    const nonEmptyStamp = conversationStateFilesStamp('conv-zero-wal', profile);
+    assert.notEqual(nonEmptyStamp.split('|')[2], '0:0');
+    assert.notEqual(readDatabase(profile, 'conv-zero-wal'), firstRead);
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('non-ENOENT WAL stat errors bypass caches without poisoning disk cache, malformed :0 stamps are rejected, and real SQLite wal_checkpoint(TRUNCATE) preserves events', (t) => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-wal-hardening-'));
+  const otherProfile = mkdtempSync(join(tmpdir(), 'agy-wal-hardening-other-'));
+  let mockStat;
+  let writer;
+  try {
+    const oldSec = Math.floor(Date.now() / 1000) - 3 * 86400;
+    const dbPath = writeSyntheticConversationDb(profile, 'conv-real-wal', { requestId: 'real-ev-1', inTok: 100, sec: oldSec });
+    const walPath = `${dbPath}-wal`;
+
+    // 1. Real SQLite writer in WAL mode commits a second generation, then truncates WAL via checkpoint
+    writer = new DatabaseSync(dbPath);
+    writer.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;');
+    const varint = value => {
+      const bytes = [];
+      let n = BigInt(value);
+      do { let b = Number(n & 127n); n >>= 7n; if (n) b |= 128; bytes.push(b); } while (n);
+      return Buffer.from(bytes);
+    };
+    const integer = (n, value) => Buffer.concat([varint(n * 8), varint(value)]);
+    const bytesField = (n, value) => {
+      const buf = Buffer.from(value);
+      return Buffer.concat([varint(n * 8 + 2), varint(buf.length), buf]);
+    };
+    const chat2 = Buffer.concat([
+      bytesField(4, Buffer.concat([integer(2, 222), integer(3, 33), integer(5, 0)])),
+      bytesField(20, Buffer.concat([bytesField(1, 'request_id'), bytesField(2, 'real-ev-2')])),
+      bytesField(21, 'Gemini 4 Carbon (High)')
+    ]);
+    const gen2 = Buffer.concat([bytesField(1, chat2), integer(2, 1), bytesField(4, 'conv-real-wal')]);
+    writer.prepare('INSERT INTO gen_metadata(idx, data) VALUES (1, ?)').run(gen2);
+    assert.ok(statSync(walPath).size > 0);
+
+    const dashDuringWal = usageDashboard(profile, { includeCli: false, maxAgeMs: 0 });
+    assert.equal(dashDuringWal.requests.some(r => r.id === 'real-ev-2'), true);
+
+    writer.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    writer.close();
+    writer = null;
+
+    // After truncation to 0-byte WAL, events from main DB remain intact across maxAgeMs: 0 and refreshActive: true
+    const dashAfterTruncate = usageDashboard(profile, { includeCli: false, maxAgeMs: 0 });
+    assert.equal(dashAfterTruncate.requests.some(r => r.id === 'real-ev-1'), true);
+    assert.equal(dashAfterTruncate.requests.some(r => r.id === 'real-ev-2'), true);
+    const dashAfterRefresh = usageDashboard(profile, { includeCli: false, refreshActive: true });
+    assert.equal(dashAfterRefresh.requests.some(r => r.id === 'real-ev-2'), true);
+
+    // 2. Malformed legacy stamp with extra '|' must NOT be normalized to a cache hit
+    const s = statSync(dbPath);
+    const pluginDataDir = join(profile, 'plugin_data', 'agy-powertools');
+    mkdirSync(pluginDataDir, { recursive: true });
+    const dbCachePath = join(pluginDataDir, 'db-events-cache.json');
+    writeFileSync(dbCachePath, JSON.stringify({
+      version: 4,
+      files: {
+        'conv-real-wal.db': {
+          stamp: `${s.mtimeMs}:${s.size}|junk|12345:0`,
+          events: [{
+            id: 'malformed-cached-ev',
+            conversationId: 'conv-real-wal',
+            timestampMs: oldSec * 1000,
+            model: 'Gemini 4 Carbon (High)',
+            inputTokens: 1,
+            cacheReadTokens: 0,
+            outputTokens: 1,
+            retryErrors: [],
+            status: 'success',
+            error: ''
+          }]
+        }
+      }
+    }));
+    usageDashboard(otherProfile, { includeCli: false });
+    const dashMalformed = usageDashboard(profile, { includeCli: false, maxAgeMs: 0 });
+    assert.equal(dashMalformed.requests.some(r => r.id === 'malformed-cached-ev'), false);
+    assert.equal(dashMalformed.requests.some(r => r.id === 'real-ev-2'), true);
+
+    // 3. Non-ENOENT statSync error on -wal (e.g., EACCES) must bypass cache and not persist a valid empty WAL stamp
+    const cachedBeforeError = readDatabase(profile, 'conv-real-wal');
+    const originalStat = fs.statSync;
+    mockStat = t.mock.method(fs, 'statSync', (path, ...args) => {
+      if (path === walPath) {
+        const err = new Error('EACCES: permission denied');
+        err.code = 'EACCES';
+        throw err;
+      }
+      return originalStat(path, ...args);
+    });
+    syncBuiltinESMExports();
+
+    const errStamp1 = conversationStateFilesStamp('conv-real-wal', profile);
+    const errStamp2 = conversationStateFilesStamp('conv-real-wal', profile);
+    assert.ok(errStamp1.split('|')[2].startsWith('err:'));
+    assert.notEqual(errStamp1, errStamp2);
+    assert.notEqual(readDatabase(profile, 'conv-real-wal'), cachedBeforeError);
+    // Replace disk cache with a sentinel and verify EACCES forces bypass rather than trusting sentinel
+    const curStat = originalStat(dbPath);
+    writeFileSync(dbCachePath, JSON.stringify({
+      version: 4,
+      files: {
+        'conv-real-wal.db': {
+          stamp: `${curStat.mtimeMs}:${curStat.size}|`,
+          events: [{
+            id: 'stale-sentinel-under-eacces',
+            conversationId: 'conv-real-wal',
+            timestampMs: oldSec * 1000,
+            model: 'Gemini 4 Carbon (High)',
+            inputTokens: 1,
+            cacheReadTokens: 0,
+            outputTokens: 1,
+            retryErrors: [],
+            status: 'success',
+            error: ''
+          }]
+        }
+      }
+    }));
+    usageDashboard(otherProfile, { includeCli: false });
+    const dashEacces = usageDashboard(profile, { includeCli: false, maxAgeMs: 0 });
+    assert.equal(dashEacces.requests.some(r => r.id === 'stale-sentinel-under-eacces'), false);
+    assert.equal(dashEacces.requests.some(r => r.id === 'real-ev-2'), true);
+  } finally {
+    mockStat?.mock.restore();
+    syncBuiltinESMExports();
+    try { writer?.close(); } catch {}
     rmSync(profile, { recursive: true, force: true });
     rmSync(otherProfile, { recursive: true, force: true });
   }
