@@ -144,7 +144,7 @@ export const TOOLS = [
         },
         permission: {
           type: 'string',
-          enum: ['read-only', 'workspace-write', 'workspace-exec'],
+          enum: ['read-only', 'workspace-write', 'workspace-exec', 'full-access'],
           description: 'Requested permission tier (cannot exceed user settings ceiling).'
         },
         reasoningEffort: {

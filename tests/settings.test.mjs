@@ -994,7 +994,7 @@ test('PR #155 native-host proxy.detect RPC returns detected proxies locally and 
 });
 
 test('External subagent settings default safely, validate externalCodexEffort and externalCodexServiceTier, strip legacy collab/effort/review keys, and stay non-portable', () => {
-  assert.deepEqual([...EXTERNAL_PERMISSIONS], ['read-only', 'workspace-write', 'workspace-exec']);
+  assert.deepEqual([...EXTERNAL_PERMISSIONS], ['read-only', 'workspace-write', 'workspace-exec', 'full-access']);
   assert.equal(DEFAULT_SETTINGS.externalSubagents, false);
   assert.equal(DEFAULT_SETTINGS.externalWorkerTarget, '');
   assert.equal(DEFAULT_SETTINGS.externalPermission, 'read-only');
@@ -1042,6 +1042,10 @@ test('External subagent settings default safely, validate externalCodexEffort an
       assert.equal(store.set({ externalCodexServiceTier: tier }).externalCodexServiceTier, tier);
     }
 
+    for (const perm of ['read-only', 'workspace-write', 'workspace-exec', 'full-access']) {
+      assert.equal(store.set({ externalPermission: perm }).externalPermission, perm);
+    }
+
     store.set({
       externalSubagents: true,
       externalWorkerTarget: 'codex::cpa/GPT-6.2-Astra',
@@ -1081,6 +1085,7 @@ test('External subagent settings default safely, validate externalCodexEffort an
       { externalSubagents: 'yes' },
       { externalSubagents: 1 },
       { externalPermission: 'root' },
+      { externalPermission: 'danger-full-access' },
       { externalPermission: 2 },
       { externalWorkerTarget: 'x'.repeat(201) },
       { externalWorkerTarget: 'prov_1::model\nrm' },

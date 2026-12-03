@@ -2827,6 +2827,10 @@ test('cleanup invariants: deleted files gone, zero-hook hooks.json, clean mcp_co
   assert.equal(parseExternalTarget('cli::codex').kind, 'invalid');
   assert.equal(resolveEffectivePermission('workspace-exec', 'read-only'), 'read-only');
   assert.equal(resolveEffectivePermission('read-only', 'workspace-exec'), 'read-only');
+  assert.equal(resolveEffectivePermission('full-access', 'workspace-exec'), 'workspace-exec');
+  assert.equal(resolveEffectivePermission('full-access', 'full-access'), 'full-access');
+  assert.equal(resolveEffectivePermission('workspace-exec', 'full-access'), 'workspace-exec');
+  assert.equal(resolveEffectivePermission('', 'full-access'), 'full-access');
 
   const hooksCfg = JSON.parse(readFileSync(resolve('hooks.json'), 'utf8'));
   assert.equal(Object.hasOwn(hooksCfg, 'agy-powertools-external-collab'), false);
@@ -3703,4 +3707,104 @@ test('Codex serviceTier inherits externalCodexServiceTier, supports per-call ove
     assert.equal(JSON.parse(readFileSync(sessionPath, 'utf8')).serviceTier, '');
     writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
   }
+});
+
+test('full-access permission respects user ceiling, exposes workspace tools, and clamps when ceiling is tightened', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'agy-ext-full-access-'));
+  const dataDir = join(rootDir, 'data');
+  const wsDir = join(rootDir, 'workspace');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+
+  assert.deepEqual(
+    getWorkspaceToolDefinitions('full-access').map(tool => tool.name),
+    getWorkspaceToolDefinitions('workspace-exec').map(tool => tool.name)
+  );
+
+  const settingsPath = join(dataDir, 'settings.json');
+  const writePermSetting = externalPermission => {
+    writeFileSync(settingsPath, JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'codex::default',
+      externalPermission
+    }), 'utf8');
+  };
+
+  const recordedPermissions = [];
+  const fakeCodexCatalog = async () => ({
+    available: true,
+    path: '/usr/local/bin/codex',
+    source: 'codex-cli',
+    fromPath: true,
+    defaultModel: 'gpt-6.2-astra',
+    models: [{ model: 'gpt-6.2-astra', supportedReasoningEfforts: ['high'], isDefault: true }]
+  });
+  const fakeCodexExec = async opts => {
+    recordedPermissions.push(opts.permission);
+    return {
+      ok: true,
+      text: 'done',
+      threadId: opts.sessionId || 'thr_full_perm_1',
+      resumeCommand: 'codex resume thr_full_perm_1',
+      usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 5, totalTokens: 15 },
+      touchedFiles: [],
+      totalAdded: 0,
+      totalRemoved: 0
+    };
+  };
+
+  const service = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn: fakeCodexCatalog,
+    runCodexExecFn: fakeCodexExec
+  });
+
+  // 1. Ceiling at workspace-exec clamps full-access requests down to workspace-exec
+  writePermSetting('workspace-exec');
+  const clamped = await service.runWorker({ prompt: 'Try full access', cwd: wsDir, permission: 'full-access' });
+  assert.equal(clamped.ok, true);
+  assert.equal(clamped.effectivePermission, 'workspace-exec');
+  assert.equal(clamped.permissionClamped, true);
+  assert.equal(recordedPermissions.at(-1), 'workspace-exec');
+
+  // 2. Ceiling at full-access allows full-access and propagates through MCP
+  writePermSetting('full-access');
+  const mcp = createExternalAgentMcpServer({ service, dataDir });
+  const workerTool = EXTERNAL_MCP_TOOLS.find(tool => tool.name === 'external_worker_run');
+  assert.deepEqual(workerTool.inputSchema.properties.permission.enum, [
+    'read-only',
+    'workspace-write',
+    'workspace-exec',
+    'full-access'
+  ]);
+
+  const allowed = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { prompt: 'Run full access', cwd: wsDir, permission: 'full-access' }
+  });
+  assert.equal(allowed.isError, false);
+  const allowedPayload = JSON.parse(allowed.content[0].text);
+  assert.equal(allowedPayload.effectivePermission, 'full-access');
+  assert.equal(allowedPayload.permissionClamped, false);
+  assert.equal(recordedPermissions.at(-1), 'full-access');
+
+  // 3. Re-clamps on continueWorker if user lowers ceiling back to read-only
+  writePermSetting('read-only');
+  const resumed = await service.continueWorker({
+    sessionId: allowedPayload.sessionId,
+    prompt: 'Follow-up after tightening',
+    cwd: wsDir
+  });
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.effectivePermission, 'read-only');
+  assert.equal(resumed.permissionClamped, true);
+  assert.equal(recordedPermissions.at(-1), 'read-only');
+
+  // 4. external_ask remains read-only even when ceiling is full-access
+  writePermSetting('full-access');
+  const asked = await service.ask({ prompt: 'Quick question' });
+  assert.equal(asked.ok, true);
+  assert.equal(recordedPermissions.at(-1), 'read-only');
 });

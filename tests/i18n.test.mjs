@@ -2166,3 +2166,51 @@ test('Codex service tier selector strings localize cleanly across all 13 languag
     }
   }
 });
+
+test('External subagent full-access permission strings localize cleanly across all 13 languages without forbidden dots', () => {
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const doc = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const ctx = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyToZhTw: toZhTw
+  });
+  vm.runInContext(source, ctx);
+  const { uiText } = ctx.__agyI18n;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+
+  const pairs = [
+    ['完全访问', '完全存取', 'Full access'],
+    [
+      '为本机 Codex 关闭沙箱（danger-full-access），允许写入 .git、联网及访问本机资源，请按需开启。',
+      '為本機 Codex 關閉沙箱（danger-full-access），允許寫入 .git、聯網及存取本機資源，請按需開啟。',
+      'Disable local Codex sandbox (danger-full-access) to allow .git writes, network, and host access; enable only when needed.'
+    ],
+    [
+      '当前已为本机 Codex 开启完全访问（无沙箱），子智能体可直接写入 .git、联网及执行本机命令。',
+      '目前已為本機 Codex 開啟完全存取（無沙箱），子智能體可直接寫入 .git、聯網及執行本機命令。',
+      'Full access (unsandboxed) is active for local Codex; subagents can write .git, access the network, and run host commands.'
+    ]
+  ];
+
+  assert.equal(packLanguages.length, 10);
+  for (const [zh, tw, en] of pairs) {
+    assert.equal(toZhTw(zh), tw);
+    assert.equal(uiText(zh, en, 'zh-CN'), zh);
+    assert.equal(uiText(zh, en, 'zh-TW'), tw);
+    assert.equal(uiText(zh, en, 'en'), en);
+    assert.doesNotMatch(zh, forbiddenDot);
+    assert.doesNotMatch(tw, forbiddenDot);
+    assert.doesNotMatch(en, forbiddenDot);
+    for (const lang of packLanguages) {
+      const pack = getLocalePack(lang);
+      ctx.__agyLocalePack = pack;
+      assert.ok(Object.hasOwn(pack.uiEntries, en) && pack.uiEntries[en]?.trim(), `${lang}: missing uiEntries[${en}]`);
+      const rendered = uiText(zh, en, lang);
+      assert.equal(rendered, pack.uiEntries[en], `${lang}: uiText mismatch for ${en}`);
+      assert.notEqual(rendered, en, `${lang}: untranslated ${en}`);
+      assert.doesNotMatch(rendered, forbiddenDot, `${lang}: forbidden dot in ${en}`);
+    }
+  }
+});

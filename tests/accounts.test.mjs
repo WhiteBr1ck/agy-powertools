@@ -4067,7 +4067,8 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   for (const [val, ico, title, sub] of [
     ['read-only', 'visibility', '只读', '仅读取、搜索与审查，不修改文件。'],
     ['workspace-write', 'edit', '编辑代码', '允许在工作区内读写文件，不运行命令。'],
-    ['workspace-exec', 'shield', '编辑与命令', '允许修改工作区代码并运行终端命令。']
+    ['workspace-exec', 'shield', '编辑与命令', '允许修改工作区代码并运行终端命令。'],
+    ['full-access', 'warning', '完全访问', '为本机 Codex 关闭沙箱（danger-full-access），允许写入 .git、联网及访问本机资源，请按需开启。']
   ]) {
     const opt = ui.find(permPop, `agy-setting-externalPermission-${val}`);
     assert.ok(opt, `Permission option ${val} must render`);
@@ -4080,12 +4081,26 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
     const hasCheck = ui.findAll(opt, n => n.type === 'icon' && n.props.name === 'check').length === 1;
     assert.equal(hasCheck, val === 'read-only');
   }
+  assert.equal(ui.find(tree, 'agy-setting-externalPermission-warning'), null);
   ui.find(permPop, 'agy-setting-externalPermission-workspace-exec').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { externalPermission: 'workspace-exec' });
   tree = ui.renderSettings();
   const updatedTrigger = ui.find(tree, 'agy-setting-externalPermission');
   assert.equal(ui.findAll(updatedTrigger, n => n.type === 'icon')[0].props.name, 'shield');
   assert.ok(ui.collectText(updatedTrigger).includes('编辑与命令'));
+  assert.equal(ui.find(tree, 'agy-setting-externalPermission-warning'), null);
+
+  updatedTrigger.props.onClick();
+  tree = ui.renderSettings();
+  ui.find(ui.find(tree, 'agy-external-permission-popover'), 'agy-setting-externalPermission-full-access').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalPermission: 'full-access' });
+  tree = ui.renderSettings();
+  const fullAccessTrigger = ui.find(tree, 'agy-setting-externalPermission');
+  assert.equal(ui.findAll(fullAccessTrigger, n => n.type === 'icon')[0].props.name, 'warning');
+  assert.ok(ui.collectText(fullAccessTrigger).includes('完全访问'));
+  const fullAccessWarn = ui.find(tree, 'agy-setting-externalPermission-warning');
+  assert.ok(fullAccessWarn, 'Warning caption must render when full-access is active');
+  assert.ok(ui.collectText(fullAccessWarn).includes('无沙箱'));
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(tree)), false);
 
   // 3. Native-style 32px OverviewExternalWorkers list

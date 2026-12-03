@@ -14,7 +14,7 @@ Use this skill to delegate local-codebase subtasks or second-opinion reviews dir
   - Parallel independent slices across separate files or modules.
 - **Keep on the parent agent**:
   - Browser automation, `search_web`, and third-party MCP servers or external SaaS integrations.
-  - Direct-API external subagents use local workspace tools (`list_dir`, `glob_files`, `search_files`, `read_file`, `edit_file`, `write_file`, `run_command`), while Native Codex workers run inside Codex's own sandbox (`read-only` or `workspace-write`).
+  - Direct-API external subagents use local workspace tools (`list_dir`, `glob_files`, `search_files`, `read_file`, `edit_file`, `write_file`, `run_command`), while Native Codex workers run inside Codex's own sandbox (`read-only`, `workspace-write`, or `danger-full-access` when explicitly enabled in Settings).
 
 ## 2. Available MCP Tools (`agy-powertools_external`)
 
@@ -59,4 +59,4 @@ Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. To pre
 ## 6. Permission Ceiling and Disabled State
 
 - External subagents run only when enabled in Powertools Settings (`externalSubagents: true`). When turned off, `external_ask` and `external_worker_run` return `{ ok: false, code: "disabled", error: "Powertools external subagents are disabled in Settings." }`.
-- Permission tiers are strictly clamped downward to the user's configured `externalPermission` ceiling (`read-only`, `workspace-write`, `workspace-exec`). Native Codex maps `read-only` to `-s read-only` and `workspace-write`/`workspace-exec` to `-s workspace-write`, never bypassing approvals or sandboxing. Request only the minimum tier needed for the task.
+- Permission tiers are strictly clamped downward to the user's configured `externalPermission` ceiling (`read-only`, `workspace-write`, `workspace-exec`, `full-access`). Native Codex maps `read-only` to `-s read-only`, `workspace-write`/`workspace-exec` to `-s workspace-write`, and `full-access` to `-s danger-full-access` (only when explicitly enabled by the user in Settings). Request only the minimum tier needed for the task.

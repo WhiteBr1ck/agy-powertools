@@ -1899,3 +1899,56 @@ test('service_tier validation, model catalog discovery, and runCodexExec arg for
   }
   assert.equal(seenArgv.length, 3);
 });
+
+test('runCodexExec maps full-access permission to danger-full-access on both exec and exec resume', async () => {
+  const seenArgv = [];
+  const spawnFake = (_bin, args) => {
+    seenArgv.push([...args]);
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.pid = 7777;
+    child.kill = () => {};
+    queueMicrotask(() => {
+      child.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'thread_full_1234' }) + '\n');
+      child.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }) + '\n');
+      child.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } }) + '\n');
+      child.stdout.end();
+      child.exitCode = 0;
+      child.emit('close', 0, null);
+    });
+    return child;
+  };
+
+  await runCodexExec({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'push and deploy',
+    permission: 'full-access',
+    platform: 'darwin',
+    spawnFn: spawnFake
+  });
+  const sIdx = seenArgv[0].indexOf('-s');
+  assert.ok(sIdx !== -1);
+  assert.equal(seenArgv[0][sIdx + 1], 'danger-full-access');
+
+  await runCodexExec({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'continue deploy',
+    sessionId: 'thread_full_1234',
+    permission: 'full-access',
+    platform: 'darwin',
+    spawnFn: spawnFake
+  });
+  assert.equal(seenArgv[1].includes('sandbox_mode="danger-full-access"'), true);
+
+  await runCodexExec({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'downgraded follow-up',
+    sessionId: 'thread_full_1234',
+    permission: 'workspace-exec',
+    platform: 'darwin',
+    spawnFn: spawnFake
+  });
+  assert.equal(seenArgv[2].includes('sandbox_mode="workspace-write"'), true);
+});
