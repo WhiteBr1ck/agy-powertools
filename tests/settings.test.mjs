@@ -85,6 +85,11 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().composerIndicatorCompact, false);
     assert.equal(store.get().composerQuota, false);
     assert.equal(store.get().composerQuotaWindow, 'auto');
+    assert.equal(store.get().composerGitBadge, false);
+    store.set({ composerGitBadge: true });
+    assert.equal(store.get().composerGitBadge, true);
+    assert.equal(sanitizeImportedSettings(exportSettingsPayload(store.get())).patch.composerGitBadge, true);
+    store.set({ composerGitBadge: false });
     assert.deepEqual([...COMPOSER_INDICATOR_TONES], ['semantic', 'muted']);
     assert.deepEqual([...COMPOSER_HALO_TONES], ['semantic', 'monochrome']);
     assert.equal(store.get().composerWorkingBeam, false);
