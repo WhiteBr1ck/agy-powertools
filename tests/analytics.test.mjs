@@ -1618,3 +1618,102 @@ test('readDatabase retries staged WAL snapshot on mid-copy checkpoint and return
   const afterUnstable = usageDashboard(appDir, { force: true, env: {} });
   assert.deepEqual(afterUnstable.requests.map(r => r.id), ['req-race-wal']);
 });
+
+test('readDatabase and usageDashboard reject active rollback-journal transactions with spilled dirty pages and read cleanly after rollback', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-rollback-journal-'));
+  let writer = null;
+  t.after(() => {
+    try { writer?.close(); } catch {}
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const appDir = join(root, '.gemini', 'antigravity');
+  const t3Acp = join(root, '.t3', 'userdata', 'providers', 'antigravity', 'profile-rb', 'antigravity-acp');
+  const t3ConvDir = join(t3Acp, 'conversations');
+  mkdirSync(appDir, { recursive: true });
+  mkdirSync(t3ConvDir, { recursive: true });
+
+  const sec = Math.floor(Date.now() / 1000) - 90;
+  const dbPath = writeSyntheticConversationDb(t3Acp, 'rb-conv', { requestId: 'req-committed-base', inTok: 200, cacheTok: 0, outTok: 25, sec });
+  const uncommittedSrc = writeSyntheticConversationDb(join(root, 'uncommitted-src'), 'rb-conv', { requestId: 'req-uncommitted-rolled-back', inTok: 999, cacheTok: 0, outTok: 99, sec: sec + 10 });
+  const committedV2Src = writeSyntheticConversationDb(join(root, 'committed-v2-src'), 'rb-conv', { requestId: 'req-committed-v2', inTok: 450, cacheTok: 0, outTok: 50, sec: sec + 20 });
+
+  const readBlob = file => {
+    const src = new DatabaseSync(file, { readOnly: true });
+    try { return src.prepare('SELECT data FROM gen_metadata WHERE idx=0').get().data; }
+    finally { src.close(); }
+  };
+  const uncommittedBlob = readBlob(uncommittedSrc);
+  const committedV2Blob = readBlob(committedV2Src);
+
+  // Ensure DELETE rollback journal mode and small page cache so dirty pages spill directly into rb-conv.db
+  writer = new DatabaseSync(dbPath);
+  writer.exec('PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; CREATE TABLE spill_pad(id INTEGER PRIMARY KEY, pad BLOB);');
+
+  const initialDash = usageDashboard(appDir, { force: true, env: {} });
+  assert.deepEqual(initialDash.requests.map(r => r.id), ['req-committed-base']);
+
+  // Begin uncommitted transaction and spill pages into rb-conv.db while rb-conv.db-journal holds original pages
+  writer.exec('BEGIN EXCLUSIVE;');
+  writer.prepare('UPDATE gen_metadata SET data=? WHERE idx=0').run(uncommittedBlob);
+  for (let i = 1; i <= 50; i++) {
+    writer.prepare('INSERT INTO spill_pad VALUES (?, zeroblob(8192))').run(i);
+  }
+  assert.equal(existsSync(`${dbPath}-journal`), true);
+
+  // Must reject busy rollback-journal DB rather than leaking or archiving uncommitted spilled rows
+  assert.equal(readDatabase(t3Acp, 'rb-conv', { force: true, noSidecarWrites: true }), null);
+  const duringUncommitted = usageDashboard(appDir, { force: true, env: {} });
+  assert.deepEqual(duringUncommitted.requests.map(r => r.id), ['req-committed-base']);
+  assert.equal(duringUncommitted.requests.some(r => r.id === 'req-uncommitted-rolled-back'), false);
+
+  // Roll back and confirm committed data is read cleanly with zero sidecar files
+  writer.exec('ROLLBACK;');
+  assert.equal(existsSync(`${dbPath}-journal`), false);
+  const afterRollbackDb = readDatabase(t3Acp, 'rb-conv', { force: true, noSidecarWrites: true });
+  assert.equal(afterRollbackDb?.generations[0]?.requestId, 'req-committed-base');
+  const afterRollbackDash = usageDashboard(appDir, { force: true, env: {} });
+  assert.deepEqual(afterRollbackDash.requests.map(r => r.id), ['req-committed-base']);
+  assert.deepEqual(readdirSync(t3ConvDir).sort(), ['rb-conv.db']);
+
+  // Commit a real update and confirm it is picked up cleanly
+  writer.prepare('UPDATE gen_metadata SET data=? WHERE idx=0').run(committedV2Blob);
+  writer.close();
+  writer = null;
+  const afterCommitDash = usageDashboard(appDir, { force: true, env: {} });
+  assert.deepEqual(afterCommitDash.requests.map(r => r.id), ['req-committed-v2']);
+});
+
+test('usageDashboard merges >140000 records across many orphaned external T3 archives without call-stack overflow', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-large-orphans-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const appDir = join(root, '.gemini', 'antigravity');
+  const externalRoot = join(appDir, 'plugin_data', 'agy-powertools', 'external');
+  const now = Date.now() - 60_000;
+  const archiveCount = 8;
+  const perArchive = 20_000;
+
+  for (let p = 0; p < archiveCount; p++) {
+    const dir = join(externalRoot, `orphan-profile-${p}`);
+    mkdirSync(dir, { recursive: true });
+    const records = Array.from({ length: perArchive }, (_, i) => ({
+      id: `orphan-${p}-${i}`,
+      conversationId: `orphan-conv-${p}`,
+      timestampMs: now - p * perArchive - i,
+      model: 'Gemini 4 Carbon (High)',
+      inputTokens: 10,
+      cacheReadTokens: 0,
+      outputTokens: 5,
+      status: 'success',
+      error: '',
+      retryErrors: []
+    }));
+    writeFileSync(join(dir, 'usage-history-cache.json'), JSON.stringify(records));
+  }
+
+  const dash = usageDashboard(appDir, { force: true, env: {} });
+  assert.equal(dash.totalRequests, archiveCount * perArchive);
+  assert.equal(dash.requests[0].id, 'orphan-0-0');
+  assert.equal(dash.requests.at(-1).id, `orphan-${archiveCount - 1}-${perArchive - 1}`);
+});
