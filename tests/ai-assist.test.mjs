@@ -5704,8 +5704,8 @@ test('Issue #228: 4-protocol reasoningEffort mapping omits fields on empty/defau
   }).init.body);
   assert.equal(anthHighCap.max_tokens, 64000, 'Higher explicit maxTokens is preserved');
 
-  // 5. Gemini 3 / 4 models use thinkingLevel (and thinkingBudget: 0 for 'none')
-  for (const model of ['gemini-3-pro', 'gemini-3.1-pro-preview', 'models/gemini-3-flash', 'gemini-4-neon']) {
+  // 5. Gemini 3 models clamp xhigh/max/ultra to HIGH (and thinkingBudget: 0 for 'none')
+  for (const model of ['gemini-3-pro', 'gemini-3.1-pro-preview', 'models/gemini-3-flash']) {
     const gNone = JSON.parse(buildAgentTurnRequest({
       endpoint: endpoints.gemini,
       model,
@@ -5714,7 +5714,28 @@ test('Issue #228: 4-protocol reasoningEffort mapping omits fields on empty/defau
     }).init.body);
     assert.deepEqual(gNone.generationConfig.thinkingConfig, { thinkingBudget: 0 });
 
-    for (const [effort, expectedLevel] of [['low', 'LOW'], ['medium', 'MEDIUM'], ['high', 'HIGH'], ['xhigh', 'HIGH']]) {
+    for (const [effort, expectedLevel] of [['low', 'LOW'], ['medium', 'MEDIUM'], ['high', 'HIGH'], ['xhigh', 'HIGH'], ['max', 'HIGH'], ['ultra', 'HIGH']]) {
+      const gBody = JSON.parse(buildAgentTurnRequest({
+        endpoint: endpoints.gemini,
+        model,
+        messages: [{ role: 'user', content: 'hi' }],
+        reasoningEffort: effort
+      }).init.body);
+      assert.deepEqual(gBody.generationConfig.thinkingConfig, { thinkingLevel: expectedLevel });
+    }
+  }
+
+  // 5b. Gemini 4+ models and codenames map xhigh/max/ultra to XHIGH
+  for (const model of ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-neon', 'models/gemini-4-neon']) {
+    const gNone = JSON.parse(buildAgentTurnRequest({
+      endpoint: endpoints.gemini,
+      model,
+      messages: [{ role: 'user', content: 'hi' }],
+      reasoningEffort: 'none'
+    }).init.body);
+    assert.deepEqual(gNone.generationConfig.thinkingConfig, { thinkingBudget: 0 });
+
+    for (const [effort, expectedLevel] of [['low', 'LOW'], ['medium', 'MEDIUM'], ['high', 'HIGH'], ['xhigh', 'XHIGH'], ['max', 'XHIGH'], ['ultra', 'XHIGH']]) {
       const gBody = JSON.parse(buildAgentTurnRequest({
         endpoint: endpoints.gemini,
         model,

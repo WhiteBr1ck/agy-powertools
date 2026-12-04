@@ -5051,6 +5051,8 @@ test('Issue #228 follow-up: custom provider thinking levels match model capabili
       models: [
         'ais/gemini-3.8-flash',
         'gemini-4-neon',
+        'gemini-4-hydrogen',
+        'gemini-3-pro',
         'gemini-3.8-flash-high',
         'gpt-4o',
         'deepseek-v4-flash-vision',
@@ -5091,16 +5093,46 @@ test('Issue #228 follow-up: custom provider thinking levels match model capabili
   tree = ui.renderSettings();
   assert.equal(ui.collectText(ui.find(tree, 'agy-setting-externalWorkerTarget-effort-badge')).trim(), 'High');
 
-  // Switch to gemini-4-neon -> preserves high, exposes default/low/medium/high, hides none and xhigh
+  // Switch to gemini-4-neon -> preserves high, exposes default/low/medium/high/xhigh, hides none
   ui.find(tree, 'agy-setting-externalWorkerTarget-option-prov-cpa::gemini-4-neon').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'prov-cpa::gemini-4-neon' });
   tree = ui.renderSettings();
   pane = ui.find(tree, 'agy-external-effort-pane');
-  for (const lvl of ['default', 'low', 'medium', 'high']) {
+  for (const lvl of ['default', 'low', 'medium', 'high', 'xhigh']) {
     assert.ok(ui.find(pane, `agy-setting-externalWorkerEffort-${lvl}`), `gemini-4-neon should expose ${lvl}`);
   }
   assert.equal(ui.find(pane, 'agy-setting-externalWorkerEffort-none'), null);
+
+  // Select xhigh on gemini-4-neon
+  ui.find(pane, 'agy-setting-externalWorkerEffort-xhigh').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalWorkerEffort: 'xhigh' });
+  tree = ui.renderSettings();
+  assert.equal(ui.collectText(ui.find(tree, 'agy-setting-externalWorkerTarget-effort-badge')).trim(), '极高');
+
+  // Switch to gemini-4-hydrogen -> preserves xhigh, exposes default/low/medium/high/xhigh, hides none
+  ui.find(tree, 'agy-setting-externalWorkerTarget-option-prov-cpa::gemini-4-hydrogen').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'prov-cpa::gemini-4-hydrogen' });
+  tree = ui.renderSettings();
+  pane = ui.find(tree, 'agy-external-effort-pane');
+  for (const lvl of ['default', 'low', 'medium', 'high', 'xhigh']) {
+    assert.ok(ui.find(pane, `agy-setting-externalWorkerEffort-${lvl}`), `gemini-4-hydrogen should expose ${lvl}`);
+  }
+  assert.equal(ui.find(pane, 'agy-setting-externalWorkerEffort-none'), null);
+
+  // Switch to gemini-3-pro -> clears stale xhigh, exposes default/low/medium/high, hides none and xhigh
+  ui.find(tree, 'agy-setting-externalWorkerTarget-option-prov-cpa::gemini-3-pro').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'prov-cpa::gemini-3-pro', externalWorkerEffort: '', externalCodexEffort: '' });
+  tree = ui.renderSettings();
+  pane = ui.find(tree, 'agy-external-effort-pane');
+  for (const lvl of ['default', 'low', 'medium', 'high']) {
+    assert.ok(ui.find(pane, `agy-setting-externalWorkerEffort-${lvl}`), `gemini-3-pro should expose ${lvl}`);
+  }
+  assert.equal(ui.find(pane, 'agy-setting-externalWorkerEffort-none'), null);
   assert.equal(ui.find(pane, 'agy-setting-externalWorkerEffort-xhigh'), null);
+
+  // Re-select high on gemini-3-pro so switching to fixed-effort alias verifies clearing non-empty effort
+  ui.find(pane, 'agy-setting-externalWorkerEffort-high').props.onClick();
+  tree = ui.renderSettings();
 
   // Switch to fixed-effort alias gemini-3.8-flash-high -> clears effort and shows unsupported notice
   ui.find(tree, 'agy-setting-externalWorkerTarget-option-prov-cpa::gemini-3.8-flash-high').props.onClick();
