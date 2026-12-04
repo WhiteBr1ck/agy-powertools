@@ -50,11 +50,12 @@ test('Issue #138: resolveWindowsSidecarNodeCommand is a no-op on non-win32 and o
   const probeNode = () => { probed += 1; return { exit: 0, version: 'v22.14.0' }; };
   const findNodeInPath = () => { searched += 1; return ['C:\\Program Files\\nodejs\\node.exe']; };
 
+  const home = join(tmpdir(), '张三');
   for (const platform of ['darwin', 'linux']) {
     const res = resolveWindowsSidecarNodeCommand({
       platform,
-      home: '/Users/张三',
-      env: { USERPROFILE: '/Users/张三', APPDATA: '/Users/张三/AppData' },
+      home,
+      env: { USERPROFILE: home, APPDATA: join(home, 'AppData') },
       execPath: '/usr/local/bin/node',
       probeNode,
       findNodeInPath
@@ -407,4 +408,44 @@ test('checkout and worktree destinations keep source files during install and li
   }
   assert.equal(Object.hasOwn(JSON.parse(readFileSync(receiptPath, 'utf8')), 'optionalFiles'), false);
   assert.equal(existsSync(join(s.paths.data, 'optional-components')), false);
+});
+
+test('browser and worker MCP servers are installed independently and the browser rule requires both flags', async t => {
+  const sandbox = createSandbox();
+  t.after(sandbox.clean);
+  const { paths } = sandbox;
+  const store = createSettingsStore(paths.data);
+  const mcp = join(paths.installed, 'mcp_config.json');
+  const rule = join(paths.installed, 'rules', 'external-browser-default.md');
+  const set = patch => updateInstalledComponentSettings({
+    home: sandbox.home, pluginDir: paths.installed, dataDir: paths.data
+  }, store, () => store.set(patch));
+  const check = (servers, ruleEnabled) => {
+    const receipt = JSON.parse(readFileSync(join(paths.installed, '.agy-install.json'), 'utf8'));
+    assert.equal(existsSync(rule), ruleEnabled);
+    assert.equal(existsSync(mcp), Boolean(servers.length));
+    if (servers.length) {
+      const { mcpServers } = JSON.parse(readFileSync(mcp, 'utf8'));
+      assert.deepEqual(Object.keys(mcpServers), servers);
+      assert.equal(receipt.files.find(file => file.path === 'mcp_config.json').sha256, sha256(readFileSync(mcp)));
+      if (mcpServers.agy_browser) {
+        assert.deepEqual(mcpServers.agy_browser.args, ['./scripts/external-browser-mcp.mjs']);
+        assert.equal(mcpServers.agy_browser.env.PLUGIN_DATA, paths.data);
+      }
+    }
+  };
+
+  store.set({ externalBrowserDefaultRule: true, externalBrowserExposeToSubagents: true });
+  await installPlugin({ bundle, home: sandbox.home, stop: noopStop });
+  check([], false);
+  await set({ externalBrowserEnabled: true });
+  check(['agy_browser'], true);
+  await set({ externalBrowserDefaultRule: false });
+  check(['agy_browser'], false);
+  await set({ externalSubagents: true });
+  check(['external', 'agy_browser'], false);
+  await set({ externalBrowserEnabled: false, externalBrowserDefaultRule: true });
+  check(['external'], false);
+  await set({ externalSubagents: false });
+  check([], false);
 });

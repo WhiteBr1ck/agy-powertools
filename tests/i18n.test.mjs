@@ -2383,3 +2383,24 @@ test('project and link menus localize across all packs without changing response
   context.__agyLocalization.dispose();
   assert.equal(linkItems[0].textContent, 'Copy Link');
 });
+
+test('external browser settings labels translate in all supported languages', () => {
+  const source = readFileSync('lib/native-panels.js', 'utf8')
+    .split('function ExternalBrowserSection')[1].split('function Settings()')[0];
+  const keys = [...source.matchAll(/text\(\s*'([^']+)',\s*'([^']+)'\)/g)];
+  assert.ok(keys.length >= 25);
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  for (const language of SUPPORTED_LANGUAGES) {
+    context.__agyLocalePack = getLocalePack(language);
+    for (const [, zh, en] of keys) {
+      const expected = language === 'zh-CN' ? zh : language === 'zh-TW' ? toZhTw(zh) : language === 'en' ? en
+        : getLocalePack(language).uiEntries[en];
+      assert.ok(expected, `${language}: ${en}`);
+      assert.equal(context.__agyI18n.uiText(zh, en, language), expected);
+      assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u);
+    }
+  }
+});

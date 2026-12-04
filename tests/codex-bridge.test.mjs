@@ -143,7 +143,7 @@ test('detectCodexBinary probes PATH, MSIX, LOCALAPPDATA, macOS/Linux paths, enfo
   const macRes = await detectCodexBinary({
     force: true,
     platform: 'darwin',
-    home: '/Users/tester',
+    home: join(tmpdir(), 'tester'),
     env: { PATH: '/usr/bin' },
     existsFn: p => p === macExe,
     execFn: async (cmd, args) => {
@@ -2086,4 +2086,51 @@ test('missing or unavailable Codex is quiet and the failed discovery is throttle
       spawnFn() { assert.fail('Absent CLI must not launch'); } });
     assert.equal(await missing({ ephemeral: true }), null);
   } finally { clean(); }
+});
+
+test('browser MCP uses per-run Codex arguments without elevating the worker sandbox', async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const launches = [];
+  const spawnFn = (_bin, args, options) => {
+    launches.push({ args, env: options.env });
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => true;
+    setImmediate(() => {
+      child.stdout.end([
+        { type: 'thread.started', thread_id: 'thread_browser_1234' },
+        { type: 'item.completed', item: { type: 'agent_message', text: 'ok' } },
+        { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }
+      ].map(event => JSON.stringify(event)).join('\n') + '\n');
+      child.emit('close', 0, null);
+    });
+    return child;
+  };
+  const base = {
+    binPath: 'fake-codex', prompt: 'Check browser tools', cwd: tmp.dir, home: tmp.dir,
+    env: { NO_PROXY: 'localhost', HTTPS_PROXY: 'http://localhost:9988' }, spawnFn
+  };
+  await runCodexExec(base);
+  await runCodexExec({ ...base, externalBrowserDataDir: tmp.dir });
+  await runCodexExec({
+    ...base, externalBrowserDataDir: tmp.dir, sessionId: 'thread_browser_1234', permission: 'workspace-write'
+  });
+  assert.ok(launches[0].args.includes('read-only'));
+  assert.equal(launches[0].args.some(arg => arg.includes('mcp_servers.agy_browser')), false);
+  assert.equal(launches[0].env.PLUGIN_DATA, undefined);
+  assert.ok(launches[1].args.includes('read-only'));
+  assert.ok(launches[2].args.includes('sandbox_mode="workspace-write"'));
+  for (const { args, env } of launches.slice(1)) {
+    assert.ok(args.includes(`mcp_servers.agy_browser.command=${JSON.stringify(process.execPath)}`));
+    const script = args.find(arg => arg.startsWith('mcp_servers.agy_browser.args='));
+    const [path, scope] = JSON.parse(script.slice(script.indexOf('=') + 1));
+    assert.ok(path.endsWith('external-browser-mcp.mjs'));
+    assert.equal(scope, '--subagent');
+    assert.ok(args.includes('mcp_servers.agy_browser.default_tools_approval_mode="approve"'));
+    assert.equal(args.some(arg => arg.includes('danger-full-access')), false);
+    assert.equal(env.PLUGIN_DATA, tmp.dir);
+  }
 });
