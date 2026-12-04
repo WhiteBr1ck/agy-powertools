@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
 import { parseChecklist } from '../lib/progress.mjs';
@@ -14,7 +15,8 @@ import { requestEvents, resolveUsageDataDirs, usageDashboard } from '../lib/anal
 import { classifyCheckpoint, readDatabase } from '../lib/database.mjs';
 import { annotateCacheAnomalies, robustPeakTps, summarizeRequests } from '../lib/dashboard.mjs';
 import { conversationStateFilesStamp, startNativeIntegration } from '../lib/native-host.mjs';
-import { buildPeerSnapshot, writePeerSnapshot } from '../lib/usage-sync.mjs';
+import { createSshAccountStore } from '../lib/ssh-account.mjs';
+import { buildPeerSnapshot, createUsageSyncCoordinator, preparePeerRequests, writePeerSnapshot } from '../lib/usage-sync.mjs';
 test('buffered provider responses use whole-request timing while genuine streamed responses exclude TTFT',()=>{
  const events=requestEvents({generations:[
   {requestId:'same-id',stepIndices:[8],modelName:'model',inputTokens:100,cacheReadTokens:0,outputTokens:1000,thinkingTokens:800,responseTokens:200,ttftMs:9990,streamingMs:10},
@@ -1896,4 +1898,305 @@ test('readDatabase and usageDashboard read committed TRUNCATE and PERSIST journa
     assert.equal(readDatabase(t3Acp, convId, { force: true, noSidecarWrites: true })?.generations[0]?.requestId, committedReqId);
     assert.deepEqual(usageDashboard(appDir, { force: true, env: {} }).requests.map(r => r.id), [committedReqId]);
   }
+});
+
+test('usageDashboard attributes T3 profile requests via antigravity-oauth-token id_token_email, isolates secrets, retains archived emails, and handles token edge cases', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-oauth-email-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const appDir = join(root, '.gemini', 'antigravity');
+  const isolatedDir = join(root, 'isolated-profile');
+  const t3ProfilesDir = join(root, '.t3', 'userdata', 'providers', 'antigravity');
+  const profileAlice = join(t3ProfilesDir, 'profile-alice', 'antigravity-acp');
+  const profileBob = join(t3ProfilesDir, 'profile-bob', 'antigravity-acp');
+  const profileApiKey = join(t3ProfilesDir, 'profile-apikey', 'antigravity-acp');
+  mkdirSync(appDir, { recursive: true });
+  mkdirSync(isolatedDir, { recursive: true });
+
+  const sec = Math.floor(Date.now() / 1000) - 120;
+  writeSyntheticConversationDb(appDir, 'app-conv', { requestId: 'req-app', inTok: 100, cacheTok: 0, outTok: 10, sec });
+  writeSyntheticConversationDb(profileAlice, 'alice-conv', { requestId: 'req-alice', inTok: 200, cacheTok: 0, outTok: 20, sec: sec + 10 });
+  const bobDbPath = writeSyntheticConversationDb(profileBob, 'bob-conv', { requestId: 'req-bob', inTok: 100, cacheTok: 0, outTok: 30, sec: sec + 20 });
+  utimesSync(bobDbPath, sec + 20, sec + 20);
+  writeSyntheticConversationDb(profileApiKey, 'apikey-conv', { requestId: 'req-apikey', inTok: 400, cacheTok: 0, outTok: 40, sec: sec + 30 });
+
+  const secretAccess = 'ya29.SECRET_OAUTH_ACCESS_TOKEN_NEVER_LEAK';
+  const secretRefresh = '1//0gSECRET_REFRESH_TOKEN_NEVER_LEAK';
+  writeFileSync(join(profileAlice, 'antigravity-oauth-token'), JSON.stringify({
+    token: secretAccess,
+    refresh_token: secretRefresh,
+    id_token_email: '  Alice@Example.COM  '
+  }));
+  writeFileSync(join(profileBob, 'antigravity-oauth-token'), JSON.stringify({
+    token: `${secretAccess}-bob`,
+    id_token_email: 'bob@example.com'
+  }));
+
+  const initial = usageDashboard(appDir, { force: true, env: {} });
+  const byId = Object.fromEntries(initial.requests.map(r => [r.id, r]));
+  assert.equal(byId['req-alice'].accountEmail, 'alice@example.com');
+  assert.equal(byId['req-bob'].accountEmail, 'bob@example.com');
+  assert.equal(byId['req-apikey'].accountEmail, undefined);
+  assert.equal(byId['req-app'].accountEmail, undefined);
+
+  // Verify token secrets never appear in returned dashboard payload or any persisted cache file
+  assert.equal(JSON.stringify(initial).includes(secretAccess), false);
+  assert.equal(JSON.stringify(initial).includes(secretRefresh), false);
+  const externalRoot = join(appDir, 'plugin_data', 'agy-powertools', 'external');
+  for (const dirName of readdirSync(externalRoot)) {
+    const extDir = join(externalRoot, dirName);
+    for (const fileName of readdirSync(extDir)) {
+      const content = readFileSync(join(extDir, fileName), 'utf8');
+      assert.equal(content.includes(secretAccess), false);
+      assert.equal(content.includes(secretRefresh), false);
+      if (fileName === 'db-events-cache.json') {
+        assert.equal(content.includes('accountEmail'), false, 'db-events-cache.json must store raw DB events without accountEmail');
+        assert.equal(content.includes('unattributedExternal'), false, 'db-events-cache.json must store raw DB events without unattributedExternal');
+      }
+    }
+  }
+
+  // Switching account in profileBob updates live request attribution without requiring SQLite DB re-parse or poisoning db-events-cache.json
+  writeSyntheticConversationDb(profileBob, 'bob-conv', { requestId: 'req-bob', inTok: 120, cacheTok: 0, outTok: 30, sec: sec + 20 });
+  utimesSync(bobDbPath, sec + 20, sec + 20);
+  writeFileSync(join(profileBob, 'antigravity-oauth-token'), JSON.stringify({
+    token: `${secretAccess}-carol`,
+    id_token_email: 'Carol@Example.com'
+  }));
+  // Unforced call within the 30s TTL window picks up the changed profile email from fileEventsCache (inputTokens still 100 = zero SQLite re-parse)
+  const switchedUnforced = usageDashboard(appDir, { env: {} });
+  const bobSwitchedUnforced = switchedUnforced.requests.find(r => r.id === 'req-bob');
+  assert.equal(bobSwitchedUnforced.accountEmail, 'carol@example.com');
+  assert.equal(bobSwitchedUnforced.inputTokens, 100);
+
+  // Force scan + cold reload from db-events-cache.json also preserve clean dynamic attribution
+  const switchedForced = usageDashboard(appDir, { force: true, env: {} });
+  const bobSwitchedForced = switchedForced.requests.find(r => r.id === 'req-bob');
+  assert.equal(bobSwitchedForced.accountEmail, 'carol@example.com');
+  assert.equal(bobSwitchedForced.inputTokens, 120);
+  writeFileSync(join(profileBob, 'antigravity-oauth-token'), JSON.stringify({
+    token: `${secretAccess}-dave`,
+    id_token_email: 'dave@example.com'
+  }));
+  usageDashboard(isolatedDir, { env: {} });
+  const afterColdHydrate = usageDashboard(appDir, { maxAgeMs: 0, env: {} });
+  assert.equal(afterColdHydrate.requests.find(r => r.id === 'req-bob').accountEmail, 'dave@example.com');
+
+  // Transient 0-byte / partial-JSON antigravity-oauth-token mid-rewrite retains dave@example.com in dashboard and archive
+  const bobTokenPath = join(profileBob, 'antigravity-oauth-token');
+  for (const transientContent of ['', '{"token":"ya29.partial-rewrite']) {
+    writeFileSync(bobTokenPath, transientContent);
+    assert.equal(usageDashboard(appDir, { env: {} }).requests.find(r => r.id === 'req-bob').accountEmail, 'dave@example.com');
+    assert.equal(usageDashboard(appDir, { force: true, env: {} }).requests.find(r => r.id === 'req-bob').accountEmail, 'dave@example.com');
+  }
+  const bobArchiveFiles = readdirSync(externalRoot).map(name => join(externalRoot, name, 'usage-history-cache.json')).filter(existsSync);
+  const bobArchivedRecord = bobArchiveFiles.flatMap(f => JSON.parse(readFileSync(f, 'utf8'))).find(r => r.id === 'req-bob');
+  assert.equal(bobArchivedRecord?.accountEmail, 'dave@example.com');
+
+  // Explicit removal of antigravity-oauth-token clears live attribution, and restoring token restores attribution
+  rmSync(bobTokenPath, { force: true });
+  assert.equal(usageDashboard(appDir, { env: {} }).requests.find(r => r.id === 'req-bob').accountEmail, undefined);
+  assert.equal(usageDashboard(appDir, { force: true, env: {} }).requests.find(r => r.id === 'req-bob').accountEmail, undefined);
+  writeFileSync(bobTokenPath, JSON.stringify({ token: `${secretAccess}-dave`, id_token_email: 'dave@example.com' }));
+  assert.equal(usageDashboard(appDir, { force: true, env: {} }).requests.find(r => r.id === 'req-bob').accountEmail, 'dave@example.com');
+
+  // settings.json auth.type gates attribution: oauth-personal / oauth-business allow, gemini-api-key / agent-platform suppress leftover token
+  const bobSettingsPath = join(profileBob, 'settings.json');
+  for (const allowedType of ['oauth-personal', 'oauth-business']) {
+    writeFileSync(bobSettingsPath, JSON.stringify({ auth: { type: allowedType } }));
+    assert.equal(usageDashboard(appDir, { force: true, env: {} }).requests.find(r => r.id === 'req-bob').accountEmail, 'dave@example.com');
+  }
+  // Transient mid-write settings.json keeps last known OAuth email
+  writeFileSync(bobSettingsPath, '{partial-settings');
+  assert.equal(usageDashboard(appDir, { force: true, env: {} }).requests.find(r => r.id === 'req-bob').accountEmail, 'dave@example.com');
+  for (const nonOauthType of ['gemini-api-key', 'agent-platform']) {
+    writeFileSync(bobSettingsPath, JSON.stringify({ auth: { type: nonOauthType } }));
+    assert.equal(usageDashboard(appDir, { env: {} }).requests.find(r => r.id === 'req-bob').accountEmail, undefined);
+    assert.equal(usageDashboard(appDir, { force: true, env: {} }).requests.find(r => r.id === 'req-bob').accountEmail, undefined);
+  }
+  rmSync(bobSettingsPath, { force: true });
+  assert.equal(usageDashboard(appDir, { force: true, env: {} }).requests.find(r => r.id === 'req-bob').accountEmail, 'dave@example.com');
+
+  // Deleting .db and deleting whole T3 profile both retain archived accountEmail
+  rmSync(join(profileAlice, 'conversations', 'alice-conv.db'));
+  const afterDbDelete = usageDashboard(appDir, { force: true, env: {} });
+  assert.equal(afterDbDelete.requests.find(r => r.id === 'req-alice').accountEmail, 'alice@example.com');
+
+  rmSync(join(t3ProfilesDir, 'profile-alice'), { recursive: true, force: true });
+  const afterProfileDelete = usageDashboard(appDir, { force: true, env: {} });
+  assert.equal(afterProfileDelete.requests.find(r => r.id === 'req-alice').accountEmail, 'alice@example.com');
+
+  // Edge cases on profileApiKey: symlink, directory, malformed JSON, invalid emails, and >64KB oversized file
+  const tokenTarget = join(root, 'outside-oauth-token.json');
+  writeFileSync(tokenTarget, JSON.stringify({ id_token_email: 'symlink@example.com' }));
+  const apiKeyTokenPath = join(profileApiKey, 'antigravity-oauth-token');
+
+  try {
+    symlinkSync(tokenTarget, apiKeyTokenPath);
+    assert.equal(usageDashboard(appDir, { force: true, env: {} }).requests.find(r => r.id === 'req-apikey').accountEmail, undefined);
+  } catch { /* Symlink creation may require privileges on Windows. */ }
+  rmSync(apiKeyTokenPath, { recursive: true, force: true });
+
+  mkdirSync(apiKeyTokenPath, { recursive: true });
+  assert.equal(usageDashboard(appDir, { force: true, env: {} }).requests.find(r => r.id === 'req-apikey').accountEmail, undefined);
+  rmSync(apiKeyTokenPath, { recursive: true, force: true });
+
+  for (const badContent of [
+    '{malformed-json',
+    '[]',
+    JSON.stringify({ id_token_email: '' }),
+    JSON.stringify({ id_token_email: '   ' }),
+    JSON.stringify({ id_token_email: 'not-an-email' }),
+    JSON.stringify({ id_token_email: '@example.com' }),
+    JSON.stringify({ id_token_email: 'user@' }),
+    JSON.stringify({ id_token_email: 'a@b@c.com' }),
+    JSON.stringify({ id_token_email: 'bad space@example.com' }),
+    JSON.stringify({ id_token_email: 12345 }),
+    JSON.stringify({ id_token_email: 'oversized@example.com', pad: 'x'.repeat(70 * 1024) })
+  ]) {
+    writeFileSync(apiKeyTokenPath, badContent);
+    const res = usageDashboard(appDir, { force: true, env: {} });
+    assert.equal(res.requests.find(r => r.id === 'req-apikey').accountEmail, undefined);
+  }
+
+  // Cold-start transient token rewrite (dir never seen in memory) recovers last known email from usage-history-cache.json
+  const profileCold = resolve(join(t3ProfilesDir, 'profile-cold-transient', 'antigravity-acp'));
+  writeSyntheticConversationDb(profileCold, 'cold-conv', { requestId: 'req-cold', inTok: 150, cacheTok: 0, outTok: 15, sec: sec + 40 });
+  writeFileSync(join(profileCold, 'antigravity-oauth-token'), '{"token":"ya29.mid-write');
+  const coldKey = process.platform === 'win32' ? profileCold.toLowerCase() : profileCold;
+  const coldCacheDir = join(externalRoot, createHash('sha256').update(coldKey).digest('hex').slice(0, 16));
+  mkdirSync(coldCacheDir, { recursive: true });
+  writeFileSync(join(coldCacheDir, 'usage-history-cache.json'), JSON.stringify([{
+    id: 'req-cold',
+    conversationId: 'cold-conv',
+    timestampMs: (sec + 40) * 1000,
+    model: 'Gemini 4 Carbon (High)',
+    inputTokens: 150,
+    cacheReadTokens: 0,
+    outputTokens: 15,
+    accountEmail: 'cold@example.com',
+    status: 'success',
+    error: '',
+    retryErrors: []
+  }]));
+  const coldDash = usageDashboard(appDir, { force: true, env: {} });
+  assert.equal(coldDash.requests.find(r => r.id === 'req-cold')?.accountEmail, 'cold@example.com');
+});
+
+test('unattributed T3 API-key / non-OAuth requests stay unattributed across mergedDashboard, peer sync, SSH timeline, and quota estimates', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-unattributed-e2e-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const appDir = join(root, '.gemini', 'antigravity');
+  const peerDataDir = join(root, 'peer-device-data');
+  const syncDir = join(root, 'shared-sync');
+  const t3ProfilesDir = join(root, '.t3', 'userdata', 'providers', 'antigravity');
+  const t3LocalOAuth = join(t3ProfilesDir, 'profile-local', 'antigravity-acp');
+  const t3OtherOAuth = join(t3ProfilesDir, 'profile-other', 'antigravity-acp');
+  const t3ApiKey = join(t3ProfilesDir, 'profile-apikey', 'antigravity-acp');
+  mkdirSync(appDir, { recursive: true });
+  mkdirSync(peerDataDir, { recursive: true });
+  mkdirSync(syncDir, { recursive: true });
+
+  const nowMs = Date.now();
+  const sec = Math.floor((nowMs - 60_000) / 1000);
+  writeSyntheticConversationDb(appDir, 'app-conv', { requestId: 'req-local-app', inTok: 100_000, cacheTok: 0, outTok: 0, sec });
+  writeSyntheticConversationDb(appDir, 'app-conv-2', { requestId: 'req-local-app-2', inTok: 100_000, cacheTok: 0, outTok: 0, sec: sec + 2 });
+  writeSyntheticConversationDb(t3LocalOAuth, 't3-local-conv', { requestId: 'req-t3-local', inTok: 100_000, cacheTok: 0, outTok: 0, sec: sec + 5 });
+  writeSyntheticConversationDb(t3OtherOAuth, 't3-other-conv', { requestId: 'req-t3-other', inTok: 100_000, cacheTok: 0, outTok: 0, sec: sec + 10 });
+  writeSyntheticConversationDb(t3ApiKey, 't3-apikey-conv', { requestId: 'req-t3-apikey', inTok: 500_000, cacheTok: 0, outTok: 0, sec: sec + 15 });
+
+  writeFileSync(join(t3LocalOAuth, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'local@example.com' }));
+  writeFileSync(join(t3OtherOAuth, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'other@example.com' }));
+  // Leftover OAuth token in t3ApiKey suppressed by gemini-api-key settings.json
+  writeFileSync(join(t3ApiKey, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'local@example.com' }));
+  writeFileSync(join(t3ApiKey, 'settings.json'), JSON.stringify({ auth: { type: 'gemini-api-key' } }));
+
+  const dash = usageDashboard(appDir, { force: true, env: {} });
+  const rawApiKeyReq = dash.requests.find(r => r.id === 'req-t3-apikey');
+  assert.equal(rawApiKeyReq.accountEmail, undefined);
+  assert.equal(rawApiKeyReq.unattributedExternal, true);
+
+  // Deleting apikey DB preserves unattributedExternal: true through external archive
+  rmSync(join(t3ApiKey, 'conversations', 't3-apikey-conv.db'));
+  const dashFromArchive = usageDashboard(appDir, { force: true, env: {} });
+  assert.equal(dashFromArchive.requests.find(r => r.id === 'req-t3-apikey').unattributedExternal, true);
+
+  // Single-account quota tracker (knownAccountCount: 1 -> timeline sinceMs = 0)
+  const quotaDir = join(root, 'quota-data');
+  mkdirSync(quotaDir, { recursive: true });
+  const quotaTracker = createQuotaTracker(quotaDir);
+  quotaTracker.recordAccount('local@example.com', nowMs - 3600_000, { knownAccountCount: 1 });
+
+  // 1. Sync coordinator mergedDashboard + preparePeerRequests + peer round-trip
+  const syncDataDir = join(appDir, 'plugin_data', 'agy-powertools');
+  const coordA = createUsageSyncCoordinator({
+    dataDir: syncDataDir,
+    appDataDirGetter: () => appDir,
+    settingsGetter: () => ({ syncEnabled: true, syncDir, syncDeviceName: 'dev-a' }),
+    quotaTracker,
+    env: {}
+  });
+  const mergedA = coordA.mergedDashboard({ force: true, activeEmail: 'local@example.com', multiAccount: false, knownAccountCount: 1 });
+  const mergedById = Object.fromEntries(mergedA.requests.map(r => [r.id, r]));
+  assert.equal(mergedById['req-local-app'].accountEmail, 'local@example.com');
+  assert.equal(mergedById['req-t3-local'].accountEmail, 'local@example.com');
+  assert.equal(mergedById['req-t3-other'].accountEmail, 'other@example.com');
+  assert.equal(mergedById['req-t3-apikey'].accountEmail, '');
+  assert.equal(mergedById['req-t3-apikey'].unattributedExternal, true);
+
+  const prepared = preparePeerRequests(dashFromArchive.requests, {
+    deviceId: 'device-test-peer',
+    deviceName: 'test-peer',
+    emailAt: ts => quotaTracker.emailAt(ts),
+    fallbackEmail: 'local@example.com',
+    now: nowMs
+  });
+  assert.equal(prepared.find(r => r.id === 'req-local-app').accountEmail, 'local@example.com');
+  assert.equal(prepared.find(r => r.id === 'req-t3-apikey').accountEmail, '');
+  assert.equal(prepared.find(r => r.id === 'req-t3-apikey').unattributedExternal, true);
+
+  await coordA.syncNow({ activeEmail: 'local@example.com', fallbackEmail: 'local@example.com', forceSsh: false, knownAccountCount: 1 });
+  const peerQuotaDir = join(root, 'peer-quota');
+  mkdirSync(peerQuotaDir, { recursive: true });
+  const peerQuota = createQuotaTracker(peerQuotaDir);
+  peerQuota.recordAccount('local@example.com', nowMs - 3600_000, { knownAccountCount: 1 });
+  const coordB = createUsageSyncCoordinator({
+    dataDir: peerDataDir,
+    appDataDirGetter: () => '',
+    settingsGetter: () => ({ syncEnabled: true, syncDir, syncDeviceName: 'dev-b' }),
+    quotaTracker: peerQuota,
+    env: {}
+  });
+  await coordB.refreshPeers();
+  const mergedB = coordB.mergedDashboard({ activeEmail: 'local@example.com', multiAccount: false, knownAccountCount: 1 });
+  assert.equal(mergedB.requests.find(r => r.id === 'req-local-app').accountEmail, 'local@example.com');
+  assert.equal(mergedB.requests.find(r => r.id === 'req-t3-apikey').accountEmail, '');
+
+  // 2. Quota estimation excludes both req-t3-other and unattributedExternal req-t3-apikey (counts only 2 local app + 1 t3-local = 3 requests)
+  const rates = [{ model: 'gemini-4-carbon', input: 4, cache: 0.2, output: 20 }];
+  const resetTimeMs = nowMs + 4 * 3600_000;
+  const est = quotaTracker.observe(
+    [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.98, resetTimeMs }] }],
+    dashFromArchive.requests,
+    rates,
+    nowMs,
+    'local@example.com',
+    { pricingMode: 'standard', knownAccountCount: 1 }
+  ).estimates[0];
+  assert.equal(est.observedRequests, 3);
+  // 3 * 100k * $4/1M = $1.20 across 2% => $60.00 (not inflated by 500k T3 API-key request)
+  assert.ok(Math.abs(est.estimateUsd - 60) < 1e-9);
+
+  // 3. SSH account store skips pinning and timeline fallback for unattributedExternal requests
+  const sshStore = createSshAccountStore(join(root, 'ssh-store'));
+  sshStore.observe('homelab', {
+    remoteAccount: { email: 'ssh-user@example.com', refreshHash: 'h1', tokenMtimeMs: nowMs - 3600_000 },
+    requests: dashFromArchive.requests,
+    now: nowMs
+  });
+  assert.equal(sshStore.resolveRequestEmail('homelab', dashFromArchive.requests.find(r => r.id === 'req-local-app')), 'ssh-user@example.com');
+  assert.equal(sshStore.resolveRequestEmail('homelab', dashFromArchive.requests.find(r => r.id === 'req-t3-apikey')), '');
 });
