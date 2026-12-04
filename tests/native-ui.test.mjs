@@ -469,6 +469,112 @@ test('Powertools sidebar entry repositions after /customizations once /customiza
   assert.equal(children.find(c => c.dataset?.agyPowertoolsRoot === 'management')?.isConnected, false);
 });
 
+test('Powertools sidebar entry and running group mount into sidebar-navigation-items when /customizations is wrapped in a plugin row (Issue #338)', () => {
+  const p = page(true);
+  const children = [];
+  const rowChildren = [];
+  const syncSiblings = list => {
+    for (let i = 0; i < list.length; i++) list[i].nextSibling = list[i + 1] || null;
+  };
+  let insertCount = 0;
+  let rowInsertCount = 0;
+  const navContainer = {
+    id: 'sidebar-nav',
+    isConnected: true,
+    insertBefore(node, before) {
+      insertCount++;
+      const existingIdx = children.indexOf(node);
+      if (existingIdx >= 0) children.splice(existingIdx, 1);
+      node.isConnected = true;
+      node.parentElement = navContainer;
+      if (before && children.includes(before)) children.splice(children.indexOf(before), 0, node);
+      else children.push(node);
+      syncSiblings(children);
+    }
+  };
+  const pluginRow = {
+    id: 'plugin-row',
+    isConnected: true,
+    parentElement: navContainer,
+    nextSibling: null,
+    closest(sel) { return sel === '[data-testid="sidebar-navigation-items"]' ? navContainer : null; },
+    insertBefore(node, before) {
+      rowInsertCount++;
+      const existingIdx = rowChildren.indexOf(node);
+      if (existingIdx >= 0) rowChildren.splice(existingIdx, 1);
+      node.isConnected = true;
+      node.parentElement = pluginRow;
+      if (before && rowChildren.includes(before)) rowChildren.splice(rowChildren.indexOf(before), 0, node);
+      else rowChildren.push(node);
+      syncSiblings(rowChildren);
+    }
+  };
+  const newChat = { id: 'new-chat', isConnected: true, parentElement: navContainer, nextSibling: null };
+  children.push(newChat);
+  syncSiblings(children);
+  let custLink = null;
+  let observerCb = null;
+  let scheduled = null;
+  p.context.MutationObserver = class {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+    disconnect() {}
+  };
+  p.context.setTimeout = cb => { scheduled = cb; return 1; };
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  p.context.__agySidebarMonitor = () => ({
+    sync() {},
+    RunningGroup() { return null; },
+    dispose() {}
+  });
+  p.document.querySelector = sel => {
+    if (sel === 'a[href="/customizations"]') return custLink;
+    if (sel === '[data-testid="sidebar-navigation-items"]') return navContainer;
+    return null;
+  };
+  p.context.__agyInitialSettings = { enabled: true, sidebarRunningGroup: true };
+  vm.runInContext(source, p.context);
+  assert.deepEqual(
+    children.map(c => c.id || c.dataset?.agyPowertoolsRoot),
+    ['new-chat', 'management', 'sidebar-running-group']
+  );
+
+  // Antigravity 2.38.0 wraps a[href="/customizations"] inside a horizontal div.group/plugin-row
+  custLink = {
+    id: 'cust',
+    isConnected: true,
+    parentElement: pluginRow,
+    nextSibling: null,
+    closest(sel) { return sel === '[data-testid="sidebar-navigation-items"]' ? navContainer : null; }
+  };
+  const trailingAction = { id: 'plugin-extra-btn', isConnected: true, parentElement: pluginRow, nextSibling: null };
+  rowChildren.push(custLink, trailingAction);
+  syncSiblings(rowChildren);
+  children.push(pluginRow);
+  syncSiblings(children);
+
+  observerCb?.([{ target: { closest: () => null } }]);
+  scheduled?.();
+
+  assert.equal(rowInsertCount, 0);
+  assert.deepEqual(rowChildren.map(c => c.id), ['cust', 'plugin-extra-btn']);
+  assert.deepEqual(
+    children.map(c => c.id || c.dataset?.agyPowertoolsRoot),
+    ['new-chat', 'plugin-row', 'management', 'sidebar-running-group']
+  );
+
+  const stableInserts = insertCount;
+  observerCb?.([{ target: { closest: () => null } }]);
+  scheduled?.();
+  assert.equal(insertCount, stableInserts);
+
+  p.context.__agyPowertools.dispose();
+  assert.equal(children.find(c => c.dataset?.agyPowertoolsRoot === 'management')?.isConnected, false);
+  assert.equal(children.find(c => c.dataset?.agyPowertoolsRoot === 'sidebar-running-group')?.isConnected, false);
+});
+
 test('cold-start proxy prompt banner appears on mismatch, handles unreachable port, dismisses, and cleans up on dispose', async () => {
   const p = page(true);
   const bodyChildren = [];
