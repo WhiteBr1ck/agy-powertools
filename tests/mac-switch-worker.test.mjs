@@ -109,3 +109,28 @@ test('macOS reports unreadable onboarding state, launch failure, and a missing r
   assert.equal(f.receipt().ok, false);
   assert.equal(f.receipt().appliedSwitchId, undefined);
 });
+
+test('macOS clears stale jetski-standalone-oauth-token only after verified keychain restore and rejects invalid token paths', t => {
+  const f = fixture(t);
+  const geminiDir = join(f.profile, '..', '.gemini');
+  mkdirSync(geminiDir, { recursive: true });
+  const staleTok = join(geminiDir, 'jetski-standalone-oauth-token');
+  writeFileSync(staleTok, '{"id_token_email":"stale@example.com"}');
+
+  // Invalid path is rejected before touching Keychain or files
+  f.deps.env.AGY_CLEAR_STANDALONE_TOKEN_PATH = join(f.profile, 'jetski-standalone-oauth-token');
+  assert.throws(() => runMacSwitch('restore', f.deps), /invalid-standalone-token-path/);
+  assert.equal(existsSync(staleTok), true);
+
+  // Failed restore leaves stale standalone token untouched
+  f.deps.env.AGY_CLEAR_STANDALONE_TOKEN_PATH = staleTok;
+  const origRestore = f.vault.restoreToActive;
+  f.vault.restoreToActive = () => ({ ok: false });
+  assert.throws(() => runMacSwitch('restore', f.deps), /credential-switch-failed/);
+  assert.equal(existsSync(staleTok), true);
+
+  // Successful restore + readback verification clears stale standalone token cleanly
+  f.vault.restoreToActive = origRestore;
+  runMacSwitch('restore', f.deps);
+  assert.equal(existsSync(staleTok), false);
+});

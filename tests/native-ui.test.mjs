@@ -469,6 +469,152 @@ test('Powertools sidebar entry repositions after /customizations once /customiza
   assert.equal(children.find(c => c.dataset?.agyPowertoolsRoot === 'management')?.isConnected, false);
 });
 
+test('Powertools entry and sidebarRunningGroup mount in vertical nav list when /customizations is wrapped inside a horizontal flex plugin row', () => {
+  const p = page(true);
+  const navChildren = [];
+  const rowChildren = [];
+  const syncList = (parent, list) => {
+    for (let i = 0; i < list.length; i++) {
+      list[i].parentElement = parent;
+      list[i].nextSibling = list[i + 1] || null;
+    }
+  };
+  let navInserts = 0;
+  let rowInserts = 0;
+  const navContainer = {
+    isConnected: true,
+    className: 'flex flex-col gap-1',
+    insertBefore(node, before) {
+      navInserts++;
+      const existingIdx = navChildren.indexOf(node);
+      if (existingIdx >= 0) navChildren.splice(existingIdx, 1);
+      node.isConnected = true;
+      if (before && navChildren.includes(before)) navChildren.splice(navChildren.indexOf(before), 0, node);
+      else navChildren.push(node);
+      syncList(navContainer, navChildren);
+    }
+  };
+  const pluginRow = {
+    id: 'plugin-row',
+    isConnected: true,
+    className: 'group/plugin-row relative flex w-full items-center',
+    insertBefore(node, before) {
+      rowInserts++;
+      const existingIdx = rowChildren.indexOf(node);
+      if (existingIdx >= 0) rowChildren.splice(existingIdx, 1);
+      node.isConnected = true;
+      if (before && rowChildren.includes(before)) rowChildren.splice(rowChildren.indexOf(before), 0, node);
+      else rowChildren.push(node);
+      syncList(pluginRow, rowChildren);
+    }
+  };
+  const newChat = { id: 'new-chat', isConnected: true };
+  const automations = { id: 'auto', isConnected: true };
+  const custLink = {
+    id: 'cust',
+    isConnected: true,
+    closest: sel => (sel === '[data-testid="sidebar-navigation-items"]' ? navContainer : null)
+  };
+  rowChildren.push(custLink);
+  syncList(pluginRow, rowChildren);
+  navChildren.push(newChat, automations, pluginRow);
+  syncList(navContainer, navChildren);
+
+  let observerCb = null;
+  let scheduled = null;
+  p.context.MutationObserver = class {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+    disconnect() {}
+  };
+  p.context.setTimeout = cb => { scheduled = cb; return 1; };
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  p.context.__agySidebarMonitor = () => ({ RunningGroup: () => null, sync() {}, dispose() {} });
+  p.document.querySelector = sel => {
+    if (sel === 'a[href="/customizations"]') return custLink;
+    if (sel === '[data-testid="sidebar-navigation-items"]') return navContainer;
+    return null;
+  };
+  p.context.__agyInitialSettings = { enabled: true, sidebarRunningGroup: true };
+  vm.runInContext(source, p.context);
+
+  assert.equal(rowInserts, 0, '不得向横向 plugin-row 容器内插入 Powertools 或进行中分组');
+  assert.deepEqual(rowChildren.map(c => c.id), ['cust']);
+  assert.deepEqual(
+    navChildren.map(c => c.id || c.dataset?.agyPowertoolsRoot),
+    ['new-chat', 'auto', 'plugin-row', 'management', 'sidebar-running-group']
+  );
+  const countAfterMount = navInserts;
+
+  // 再次触发 MutationObserver 时不应重复搬移节点
+  observerCb?.([{ target: { closest: () => null } }]);
+  scheduled?.();
+  assert.equal(navInserts, countAfterMount);
+  assert.equal(rowInserts, 0);
+
+  p.context.__agyPowertools.dispose();
+});
+
+test('Powertools entry and sidebarRunningGroup climb out of horizontal flex wrapper even when sidebar-navigation-items is absent', () => {
+  const p = page(true);
+  const colChildren = [];
+  const rowChildren = [];
+  const syncList = (parent, list) => {
+    for (let i = 0; i < list.length; i++) {
+      list[i].parentElement = parent;
+      list[i].nextSibling = list[i + 1] || null;
+    }
+  };
+  const verticalNav = {
+    isConnected: true,
+    className: 'flex flex-col gap-1',
+    parentElement: p.document.body,
+    insertBefore(node, before) {
+      const existingIdx = colChildren.indexOf(node);
+      if (existingIdx >= 0) colChildren.splice(existingIdx, 1);
+      node.isConnected = true;
+      if (before && colChildren.includes(before)) colChildren.splice(colChildren.indexOf(before), 0, node);
+      else colChildren.push(node);
+      syncList(verticalNav, colChildren);
+    }
+  };
+  let rowInserts = 0;
+  const pluginRow = {
+    id: 'plugin-row',
+    isConnected: true,
+    className: 'group/plugin-row relative flex w-full items-center',
+    insertBefore() { rowInserts++; }
+  };
+  const custLink = { id: 'cust', isConnected: true };
+  rowChildren.push(custLink);
+  syncList(pluginRow, rowChildren);
+  colChildren.push(pluginRow);
+  syncList(verticalNav, colChildren);
+
+  p.context.getComputedStyle = el => (
+    el === pluginRow
+      ? { display: 'flex', flexDirection: 'row' }
+      : { display: 'flex', flexDirection: 'column' }
+  );
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  p.context.__agySidebarMonitor = () => ({ RunningGroup: () => null, sync() {}, dispose() {} });
+  p.document.querySelector = sel => (sel === 'a[href="/customizations"]' ? custLink : null);
+  p.context.__agyInitialSettings = { enabled: true, sidebarRunningGroup: true };
+  vm.runInContext(source, p.context);
+
+  assert.equal(rowInserts, 0);
+  assert.deepEqual(
+    colChildren.map(c => c.id || c.dataset?.agyPowertoolsRoot),
+    ['plugin-row', 'management', 'sidebar-running-group']
+  );
+
+  p.context.__agyPowertools.dispose();
+});
+
 test('cold-start proxy prompt banner appears on mismatch, handles unreachable port, dismisses, and cleans up on dispose', async () => {
   const p = page(true);
   const bodyChildren = [];

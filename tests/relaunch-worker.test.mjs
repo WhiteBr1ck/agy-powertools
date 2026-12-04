@@ -14,6 +14,7 @@ import {
   listWindowsImagePids,
   listWindowsCredentialWriters,
   verifiedSwitchProfileDir,
+  resolveSwitchStandaloneTokenPath,
   buildCleanTargetEnv,
   runRelaunchJob,
   runRelaunchWorkerCli
@@ -1683,4 +1684,105 @@ test('relaunch-worker lives in lib/ with zero static relative imports and script
   assert.match(accountsSrc, /from\s+['"]\.\/relaunch-worker\.mjs['"]/);
   assert.doesNotMatch(launcherSrc, /from\s+['"]\.\.\/scripts\/relaunch-worker\.mjs['"]/);
   assert.match(launcherSrc, /from\s+['"]\.\/relaunch-worker\.mjs['"]/);
+});
+
+test('relaunch-worker validates and clears stale jetski-standalone-oauth-token only after verified keyring restore on native Windows', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-standalone-tok-'));
+  try {
+    const profileDir = join(root, 'Profile');
+    const geminiDir = join(root, '.gemini');
+    const otherDir = join(root, 'other');
+    mkdirSync(profileDir, { recursive: true });
+    mkdirSync(geminiDir, { recursive: true });
+    mkdirSync(otherDir, { recursive: true });
+    const standaloneTok = join(geminiDir, 'jetski-standalone-oauth-token');
+    writeFileSync(standaloneTok, '{"id_token_email":"stale@example.com"}');
+    const wrongParentTok = join(otherDir, 'jetski-standalone-oauth-token');
+    const wrongNameTok = join(geminiDir, 'other-file');
+
+    // 1. resolveSwitchStandaloneTokenPath strict allowlist & ENOENT handling
+    assert.ok(resolveSwitchStandaloneTokenPath(standaloneTok).endsWith('jetski-standalone-oauth-token'));
+    assert.throws(() => resolveSwitchStandaloneTokenPath(wrongParentTok), /invalid-standalone-token-path/);
+    assert.throws(() => resolveSwitchStandaloneTokenPath(wrongNameTok), /invalid-standalone-token-path/);
+    assert.equal(resolveSwitchStandaloneTokenPath(join(root, 'missing-home', '.gemini', 'jetski-standalone-oauth-token')), '');
+
+    // 2. validateRelaunchJob rejects clearStandaloneTokenPath under wslMode or invalid basename/parent
+    const target = join(root, 'Antigravity.exe');
+    writeFileSync(target, '');
+    const baseJob = {
+      format: 1,
+      nonce: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      requestedAt: Date.now(),
+      target,
+      args: ['--remote-debugging-port=0'],
+      proxyEnabled: false,
+      forceHttp1: false,
+      proxyEnv: null,
+      profileDir,
+      clearScopePath: join(profileDir, 'credential-user-scope'),
+      clearStandaloneTokenPath: standaloneTok,
+      ackPath: join(root, 'relaunch-ack.json'),
+      logPath: join(root, 'relaunch.log')
+    };
+    assert.equal(validateRelaunchJob(baseJob).valid, true);
+    assert.equal(validateRelaunchJob({ ...baseJob, wslMode: true }).valid, false);
+    assert.equal(validateRelaunchJob({ ...baseJob, clearStandaloneTokenPath: wrongParentTok }).valid, false);
+    assert.equal(validateRelaunchJob({ ...baseJob, clearStandaloneTokenPath: wrongNameTok }).valid, false);
+
+    // 3. When restoreToActive fails, stale jetski-standalone-oauth-token must NOT be removed
+    const switchId = '11111111-2222-3333-4444-555555555555';
+    const expectedHash = 'AABBCC112233';
+    writeFileSync(join(root, 'accounts.json'), JSON.stringify({
+      activeId: 'acct-old',
+      pendingSwitch: { switchId, targetId: 'acct-new', targetEmail: 'new@example.com', profileDir },
+      accounts: [{ id: 'acct-new', email: 'new@example.com', hasCredential: true, credHash: expectedHash }]
+    }));
+    const failJobPath = join(root, 'relaunch-job.json');
+    const credJob = {
+      ...baseJob,
+      credentialSwitch: { accountId: 'acct-new', expectedEmail: 'new@example.com', expectedHash, switchId }
+    };
+    writeFileSync(failJobPath, JSON.stringify(credJob));
+    const fakeSpawn = () => {
+      const ee = new EventEmitter();
+      ee.pid = process.pid;
+      ee.unref = () => {};
+      return ee;
+    };
+    const mockProcDeps = {
+      settleMs: 1,
+      pollMs: 1,
+      postExitSettleMs: 1,
+      verifyDelayMs: 1,
+      listTargetPids: () => [],
+      listLanguageServerPids: () => [],
+      listWriterPids: () => [],
+      gracefulClosePid: () => {},
+      forceKillPid: () => {},
+      spawnProcess: fakeSpawn
+    };
+    await runRelaunchJob(failJobPath, {
+      ...mockProcDeps,
+      vault: {
+        backend: 'win32-credman',
+        restoreToActive: () => ({ ok: false, error: 'boom' }),
+        inspectActive: () => ({ exists: true, email: 'old@example.com', hash: '000000000000' })
+      }
+    });
+    assert.equal(existsSync(standaloneTok), true, 'failed keyring restore must leave standalone token untouched');
+
+    // 4. When restoreToActive + readback verify succeed, stale jetski-standalone-oauth-token is cleared cleanly
+    writeFileSync(failJobPath, JSON.stringify({ ...credJob, requestedAt: Date.now() }));
+    await runRelaunchJob(failJobPath, {
+      ...mockProcDeps,
+      vault: {
+        backend: 'win32-credman',
+        restoreToActive: () => ({ ok: true }),
+        inspectActive: () => ({ exists: true, email: 'new@example.com', hash: expectedHash })
+      }
+    });
+    assert.equal(existsSync(standaloneTok), false, 'verified keyring restore must clear stale jetski-standalone-oauth-token');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -9,6 +9,7 @@ import {
   findComposerDropTarget,
   installComposerOversizedDrop,
   isComposerExternalFileDrag,
+  isComposerMediaFile,
   isComposerSidebarTarget,
   partitionDroppedComposerFiles
 } from '../lib/native-composer-drop.mjs';
@@ -736,4 +737,104 @@ test('native-ui wires installComposerOversizedDrop respecting options.enabled, S
   assert.equal(capturedOpts.signal.aborted, false);
   ctx.__agyPowertools.dispose();
   assert.equal(capturedOpts.signal.aborted, true);
+});
+
+test('latest Antigravity local-path compatibility yields oversized non-media files to native handling while still converting oversized media files', async () => {
+  // 1. Verify isComposerMediaFile matches image/audio/video MIME and extensions, and excludes documents/archives/binaries
+  assert.equal(isComposerMediaFile({ name: 'clip.mp4', type: 'video/mp4' }), true);
+  assert.equal(isComposerMediaFile({ name: 'voice.WAV', type: '' }), true);
+  assert.equal(isComposerMediaFile({ name: 'photo.heic', type: 'application/octet-stream' }), true);
+  assert.equal(isComposerMediaFile({ name: 'blob-no-ext', type: 'image/png' }), true);
+  assert.equal(isComposerMediaFile({ name: 'archive.zip', type: 'application/zip' }), false);
+  assert.equal(isComposerMediaFile({ name: 'manual.pdf', type: 'application/pdf' }), false);
+  assert.equal(isComposerMediaFile({ name: 'dump.sql', type: 'text/plain' }), false);
+  assert.equal(isComposerMediaFile({ name: 'weights.bin', type: 'application/octet-stream' }), false);
+
+  // 2. partitionDroppedComposerFiles with nativeHandlesNonMediaOversized=true passes non-media through and intercepts media
+  const bigZip = makeTrappedFile({ name: 'dataset.zip', size: LIMIT + 5000, mockPath: '/work/dataset.zip', type: 'application/zip' });
+  const bigPdf = makeTrappedFile({ name: 'spec.pdf', size: LIMIT + 2000, mockPath: '/work/spec.pdf', type: 'application/pdf' });
+  const bigVideo = makeTrappedFile({ name: 'demo.mp4', size: LIMIT + 9000, mockPath: '/work/demo.mp4', type: 'video/mp4' });
+  const smallImg = makeTrappedFile({ name: 'shot.png', size: 1024, mockPath: '/work/shot.png', type: 'image/png' });
+
+  const nativePart = partitionDroppedComposerFiles(
+    { files: [smallImg, bigZip, bigPdf, bigVideo] },
+    { getPathForFile: f => f.mockPath || '', nativeHandlesNonMediaOversized: true }
+  );
+  assert.deepEqual(nativePart.normalFiles, [smallImg, bigZip, bigPdf]);
+  assert.equal(nativePart.oversizedRefs.length, 1);
+  assert.equal(nativePart.oversizedRefs[0].uri, 'file:///work/demo.mp4');
+
+  // Legacy hosts (nativeHandlesNonMediaOversized=false) keep intercepting all > 20 MB files
+  const legacyPart = partitionDroppedComposerFiles(
+    { files: [smallImg, bigZip, bigVideo] },
+    { getPathForFile: f => f.mockPath || '', nativeHandlesNonMediaOversized: false }
+  );
+  assert.deepEqual(legacyPart.normalFiles, [smallImg]);
+  assert.deepEqual(legacyPart.oversizedRefs.map(r => r.name), ['dataset.zip', 'demo.mp4']);
+
+  // 3. installComposerOversizedDrop: non-media oversized drop/paste is NOT hijacked when host natively handles local paths
+  const env = makeMockEnv();
+  const inserted = [];
+  const forwarded = [];
+  const notifications = [];
+  let hostCanReadLocalPaths = true;
+  const controller = new AbortController();
+
+  installComposerOversizedDrop(env.doc, {
+    enabled: () => true,
+    isSupported: () => true,
+    getPathForFile: f => f.mockPath || '',
+    nativeHandlesNonMediaOversized: () => hostCanReadLocalPaths,
+    canInsertReference: () => true,
+    insertReferences: async entries => { inserted.push(entries); },
+    forwardNormalFiles: async files => { forwarded.push(files); return { ok: true, count: files.length }; },
+    notify: payload => notifications.push(payload),
+    signal: controller.signal
+  });
+
+  // Drop only oversized non-media: must not preventDefault or stopPropagation
+  const nonMediaDrop = makeDropEvent({ target: env.composerBox, files: [bigZip, bigPdf] });
+  await env.fire('drop', nonMediaDrop);
+  assert.equal(nonMediaDrop.preventedCount, 0);
+  assert.equal(nonMediaDrop.stoppedCount, 0);
+  assert.equal(inserted.length, 0);
+  assert.equal(forwarded.length, 0);
+
+  // Drop mixed [smallImg, bigZip, bigVideo]: intercepts only bigVideo, forwards [smallImg, bigZip] cleanly to native
+  const mixedDrop = makeDropEvent({ target: env.composerBox, files: [smallImg, bigZip, bigVideo] });
+  await env.fire('drop', mixedDrop);
+  assert.equal(mixedDrop.preventedCount, 1);
+  assert.equal(mixedDrop.stoppedCount, 1);
+  assert.equal(inserted.length, 1);
+  assert.deepEqual(inserted[0].map(r => r.name), ['demo.mp4']);
+  assert.equal(forwarded.length, 1);
+  assert.deepEqual(forwarded[0].map(f => f.name), ['shot.png', 'dataset.zip']);
+
+  // Fallback when agentCanReadLocalPaths() is false: oversized non-media IS intercepted again
+  hostCanReadLocalPaths = false;
+  const fallbackDrop = makeDropEvent({ target: env.composerBox, files: [bigZip] });
+  await env.fire('drop', fallbackDrop);
+  assert.equal(fallbackDrop.preventedCount, 1);
+  assert.equal(inserted.length, 2);
+  assert.deepEqual(inserted[1].map(r => r.name), ['dataset.zip']);
+  controller.abort();
+
+  // 4. Verify native-client.js exposes composerCanReadLocalPaths reading box.agentCanReadLocalPaths()
+  const makeAdapter = box => {
+    const el = {
+      __reactFiber$test: {
+        tag: 10,
+        memoizedProps: { value: { inputBoxRef: { current: box }, getLexicalEditor: () => box.lexicalRef.current } }
+      }
+    };
+    const native = vm.createContext({ document: { querySelector: () => el } });
+    vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), native);
+    return { adapter: native.__agyNativeAdapter, el };
+  };
+  const modern = makeAdapter({ lexicalRef: { current: {} }, agentCanReadLocalPaths: () => true });
+  assert.equal(modern.adapter.composerCanReadLocalPaths(modern.el), true);
+  const restricted = makeAdapter({ lexicalRef: { current: {} }, agentCanReadLocalPaths: () => false });
+  assert.equal(restricted.adapter.composerCanReadLocalPaths(restricted.el), false);
+  const legacy = makeAdapter({ lexicalRef: { current: {} } });
+  assert.equal(legacy.adapter.composerCanReadLocalPaths(legacy.el), false);
 });

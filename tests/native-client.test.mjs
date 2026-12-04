@@ -1646,3 +1646,77 @@ test('running conversations expose named real side questions with individual sta
   summaries['sq-run'].terminationReason = 2;
   assert.deepEqual(Array.from(adapter.runningConversations()[0].sideQuestions, item => item.id), ['sq-wait']);
 });
+
+test('startAccountLogin forwards native login options and aicode scope for voice dictation and reads grantedScopes', async () => {
+  const loginCalls = [];
+  let lsScopes = ['email', 'profile', 'https://www.googleapis.com/auth/aicode'];
+  let loginOptionsCfg = { enableBusinessLogin: true };
+  let refreshCount = 0;
+  let checkCount = 0;
+  const authSvc = {
+    _authState: { state: 'signedIn', context: { grantedScopes: ['email', 'profile'] } },
+    _lsClient: {
+      getGrantedScopes: async () => ({ scopes: lsScopes })
+    },
+    async loginWithRedirect(opts) { loginCalls.push(opts); },
+    async refreshUserStatus() { refreshCount++; },
+    async checkCurrentAuthStatus() { checkCount++; }
+  };
+  const cfgProvider = {
+    getCache: () => ({}),
+    featureNames: () => ['loginOptions'],
+    get: name => (name === 'loginOptions' ? loginOptionsCfg : null)
+  };
+  const storeProvider = {
+    getState: () => ({ userStatus: { email: 'voice@example.com', name: 'Voice User' } }),
+    dispatch() {}
+  };
+  const root = {
+    '__reactFiber$root': {
+      tag: 10,
+      memoizedProps: { value: { core: { authService: authSvc }, store: storeProvider } },
+      return: { tag: 10, memoizedProps: { value: cfgProvider } }
+    }
+  };
+  const context = vm.createContext({
+    location: { pathname: '/' },
+    document: { querySelector: () => root, querySelectorAll: () => [] }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  // 1. Default consumer login includes isGcpTos:false, enableBusinessLogin:true, and aicode scope
+  const res1 = await adapter.startAccountLogin();
+  assert.equal(refreshCount, 1);
+  assert.equal(checkCount, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(loginCalls[0])), {
+    isGcpTos: false,
+    enableBusinessLogin: true,
+    additionalScopes: ['https://www.googleapis.com/auth/aicode']
+  });
+  assert.equal(res1.ok, true);
+  assert.equal(res1.email, 'voice@example.com');
+  assert.equal(res1.hasAiCodeScope, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(res1.grantedScopes)), ['email', 'profile', 'https://www.googleapis.com/auth/aicode']);
+
+  // 2. Respects host loginOptions.enableBusinessLogin=false and deduplicates extra scopes
+  loginOptionsCfg = { enableBusinessLogin: false };
+  await adapter.startAccountLogin({ additionalScopes: ['https://www.googleapis.com/auth/aicode', 'https://www.googleapis.com/auth/cclog'] });
+  assert.deepEqual(JSON.parse(JSON.stringify(loginCalls[1])), {
+    isGcpTos: false,
+    enableBusinessLogin: false,
+    additionalScopes: ['https://www.googleapis.com/auth/aicode', 'https://www.googleapis.com/auth/cclog']
+  });
+
+  // 3. GCP login does not inject consumer aicode scope unless explicitly requested
+  await adapter.startAccountLogin({ isGcpTos: true, enableBusinessLogin: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(loginCalls[2])), {
+    isGcpTos: true,
+    enableBusinessLogin: true
+  });
+
+  // 4. getGrantedScopes falls back to _authState.context.grantedScopes if LS RPC fails
+  authSvc._lsClient.getGrantedScopes = async () => { throw new Error('ls unavailable'); };
+  const fallbackScopes = await adapter.getGrantedScopes();
+  assert.deepEqual(JSON.parse(JSON.stringify(fallbackScopes)), ['email', 'profile']);
+});

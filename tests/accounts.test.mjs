@@ -7287,3 +7287,105 @@ test('async account sync reuses a matching slot and passes identity and hash gua
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('accounts tracks missing aicode scope for voice dictation, forces relaunch on same-account scope upgrade, and passes clearStandaloneTokenPath only on keyring platforms', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-accounts-voice-'));
+  try {
+    const profileDir = join(dir, 'Profile');
+    const fakeHome = join(dir, 'home');
+    mkdirSync(profileDir, { recursive: true });
+    mkdirSync(join(fakeHome, '.gemini'), { recursive: true });
+    const standaloneTok = join(fakeHome, '.gemini', 'jetski-standalone-oauth-token');
+    writeFileSync(standaloneTok, '{"id_token_email":"stale@example.com"}');
+
+    const active = 'gemini:antigravity';
+    const slots = new Map();
+    const makeCred = (email, rt) => JSON.stringify({ id_token_email: email, token: { refresh_token: rt } });
+    const parseMeta = raw => {
+      const o = JSON.parse(raw);
+      return { email: o.id_token_email, refreshHash: 'rf_' + o.token.refresh_token };
+    };
+    const makeVault = backend => ({
+      supported: true,
+      backend,
+      probe: () => ({ supported: true, backend, reason: '' }),
+      targetFor: id => `agy-powertools:account:${id}`,
+      hasSaved: id => slots.has(`agy-powertools:account:${id}`),
+      inspectActive: () => {
+        const raw = slots.get(active);
+        if (!raw) return { exists: false, hash: '', email: '', refreshHash: '' };
+        const meta = parseMeta(raw);
+        return { exists: true, hash: ('000000000000' + Buffer.from(raw).toString('hex')).slice(-12).toUpperCase(), ...meta };
+      },
+      inspectSaved: id => {
+        const raw = slots.get(`agy-powertools:account:${id}`);
+        if (!raw) return { exists: false, hash: '', email: '', refreshHash: '' };
+        const meta = parseMeta(raw);
+        return { exists: true, hash: ('000000000000' + Buffer.from(raw).toString('hex')).slice(-12).toUpperCase(), ...meta };
+      },
+      saveActiveTo: id => {
+        const raw = slots.get(active);
+        slots.set(`agy-powertools:account:${id}`, raw);
+        const meta = parseMeta(raw);
+        return { ok: true, hash: ('000000000000' + Buffer.from(raw).toString('hex')).slice(-12).toUpperCase(), ...meta };
+      },
+      restoreToActive: id => {
+        const raw = slots.get(`agy-powertools:account:${id}`);
+        slots.set(active, raw);
+        const meta = parseMeta(raw);
+        return { ok: true, hash: ('000000000000' + Buffer.from(raw).toString('hex')).slice(-12).toUpperCase(), ...meta };
+      }
+    });
+
+    // 1. Native Windows store tracks missingAiCodeScope and passes clearStandaloneTokenPath on scope-upgrade re-login
+    slots.set(active, makeCred('alpha@example.com', 'rt-old-no-aicode'));
+    const winRelaunches = [];
+    const winStore = createAccountsStore(join(dir, 'win'), {
+      vault: makeVault('win32-credman'),
+      platform: 'win32',
+      home: fakeHome,
+      userDataDir: profileDir,
+      relaunch: async opts => { winRelaunches.push(opts); return { scheduled: true }; }
+    });
+    const legacyScopes = ['email', 'profile', 'https://www.googleapis.com/auth/cloud-platform'];
+    const syncedLegacy = winStore.syncActive({ email: 'alpha@example.com', name: 'Alpha', grantedScopes: legacyScopes });
+    assert.equal(syncedLegacy.accounts[0].missingAiCodeScope, true);
+
+    const prep = winStore.prepareAdd();
+    // Simulate re-login of same account granting aicode scope (even if hash stays or rotates)
+    slots.set(active, makeCred('alpha@example.com', 'rt-new-with-aicode'));
+    const completed = await winStore.completeAdd({
+      email: 'alpha@example.com',
+      prevEmail: 'alpha@example.com',
+      prevCredHash: prep.prevCredHash,
+      prevRefreshHash: prep.prevRefreshHash,
+      grantedScopes: [...legacyScopes, 'https://www.googleapis.com/auth/aicode'],
+      triggerRelaunch: true
+    });
+    assert.equal(completed.ok, true);
+    assert.equal(completed.relaunching, true);
+    assert.equal(completed.account.missingAiCodeScope, false);
+    assert.equal(winRelaunches.length, 1);
+    assert.equal(winRelaunches[0].clearStandaloneTokenPath, standaloneTok);
+
+    // 2. WSL file-backed store must NEVER pass clearStandaloneTokenPath
+    const wslRelaunches = [];
+    const wslStore = createAccountsStore(join(dir, 'wsl'), {
+      vault: makeVault('wsl-wincred'),
+      platform: 'linux',
+      wsl: true,
+      home: fakeHome,
+      userDataDir: profileDir,
+      relaunch: async opts => { wslRelaunches.push(opts); return { scheduled: true }; }
+    });
+    wslStore.syncActive({ email: 'alpha@example.com', name: 'Alpha' });
+    slots.set(active, makeCred('beta@example.com', 'rt-beta'));
+    wslStore.syncActive({ email: 'beta@example.com', name: 'Beta' });
+    const alphaId = wslStore.list().accounts.find(a => a.email === 'alpha@example.com').id;
+    await wslStore.switchAccount(alphaId, { triggerRelaunch: true });
+    assert.equal(wslRelaunches.length, 1);
+    assert.equal(wslRelaunches[0]?.clearStandaloneTokenPath, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
