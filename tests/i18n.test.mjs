@@ -2383,3 +2383,54 @@ test('project and link menus localize across all packs without changing response
   context.__agyLocalization.dispose();
   assert.equal(linkItems[0].textContent, 'Copy Link');
 });
+
+test('v2.38 native settings, link menu variants, and Hide Seasonal Touches localize across all languages while keeping brand buttons untouched', () => {
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const t = context.__agyI18n.t;
+
+  const newEntries = [
+    ['Side Panel Preview (Default)', '侧栏预览（默认）'],
+    ['Open in Side Panel Preview', '在侧栏预览中打开'],
+    ['Bottom Panel', '底部面板'],
+    ['Hide Seasonal Touches', '隐藏节日氛围特效'],
+    ['Hide name and email', '隐藏姓名与邮箱'],
+    ['Hide your name, email, and profile photo from the greeting, settings, and feedback screens.', '在欢迎语、设置和反馈页面中隐藏你的姓名、邮箱和头像。'],
+    ['Use full VCS clones for Best of N', '为 Best of N 使用完整 VCS 克隆'],
+    ['Use full Git clones for Best of N', '为 Best of N 使用完整 Git 克隆'],
+    ['Prompt for approval before running browser scripts.', '运行浏览器脚本前请求批准。'],
+    ['Default workspace VCS', '默认工作区 VCS'],
+    ['Default Cog repository', '默认 Cog 仓库'],
+    ['Default Cog branch / ref', '默认 Cog 分支 / 引用'],
+    ['Sync JJ worktrees to head', '将 JJ 工作树同步到最新提交'],
+    ['CitC workspace paths are world-readable and permanently snapshotted. Choose a local folder outside CitC.', 'CitC 工作区路径对所有人可读且会被永久快照。请选择 CitC 之外的本地文件夹。']
+  ];
+  for (const [enText, zhText] of newEntries) {
+    assert.equal(t(enText, 'zh-CN'), zhText);
+    assert.equal(t(enText, 'zh-TW'), toZhTw(zhText));
+    assert.equal(zhText.includes('\u00b7'), false);
+  }
+
+  // Protected brand/aesthetic short buttons must NEVER be translated in any language
+  const protectedLabels = ['Hide snow', 'Open IDE', 'Antigravity', 'Turbo'];
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = getLocalePack(language);
+    if (pack) context.__agyLocalePack = pack;
+    for (const label of protectedLabels) {
+      assert.equal(t(label, language), label, `${label} must stay untranslated in ${language}`);
+    }
+    if (language !== 'en' && language !== 'zh-CN' && language !== 'zh-TW') {
+      for (const [enText] of newEntries) {
+        assert.ok(pack?.entries?.[enText], `missing ${language} translation for ${enText}`);
+        assert.notEqual(pack.entries[enText], enText);
+        assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(pack.entries[enText]), false);
+      }
+    }
+  }
+});

@@ -1646,3 +1646,90 @@ test('running conversations expose named real side questions with individual sta
   summaries['sq-run'].terminationReason = 2;
   assert.deepEqual(Array.from(adapter.runningConversations()[0].sideQuestions, item => item.id), ['sq-wait']);
 });
+
+test('native-client wraps optional nativeContextMenu to translate Electron menu trees without mutating caller items and restores on dispose', () => {
+  const receivedCalls = [];
+  function showNativeMenu(items, onClose) {
+    receivedCalls.push(items);
+    if (globalThis.electronNative?.showContextMenu) {
+      globalThis.electronNative.showContextMenu(items).catch(err => {
+        console.warn('Failed to display native context menu:', err);
+      });
+    }
+    onClose?.();
+  }
+  const onClickOpen = () => 'open';
+  const onClickSettings = () => 'settings';
+  const originalItems = [
+    {
+      id: 'open-in',
+      type: 'submenu',
+      label: 'Open In',
+      items: [
+        { id: 'builtin', label: 'Built-in Browser (Default)', onClick: onClickOpen },
+        { id: 'preview', label: 'Side Panel Preview (Default)' },
+        { id: 'ext', label: 'External Browser' },
+        { type: 'separator' },
+        { id: 'settings', label: 'Settings', onClick: onClickSettings }
+      ]
+    },
+    { id: 'copy', label: 'Copy Link' },
+    { id: 'frost', label: 'Hide Seasonal Touches', submenu: [{ id: 'keep', label: 'Hide snow' }] }
+  ];
+
+  const context = vm.createContext({
+    location: { pathname: '/' },
+    document: { querySelector: () => null, querySelectorAll: () => [], nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }) },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyInitialSettings: { language: 'zh-CN' },
+    __agyNativeBindings: { names: { resolve: 'r', segment: 's', menu: 'm', nativeContextMenu: 'showNativeMenu' } },
+    window: { electronNative: null },
+    showNativeMenu
+  });
+  context.globalThis = context;
+  vm.runInContext(readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8'), context);
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+
+  // Verify hook installed on globalThis
+  assert.notEqual(context.showNativeMenu, showNativeMenu);
+
+  // 1. zh-CN recursively clones and translates items + submenu without mutating originalItems
+  let closed = 0;
+  context.showNativeMenu(originalItems, () => { closed++; });
+  assert.equal(closed, 1);
+  assert.equal(receivedCalls.length, 1);
+  const translated = receivedCalls[0];
+  assert.notEqual(translated, originalItems);
+  assert.equal(translated[0].label, '打开方式');
+  assert.equal(translated[0].items[0].label, '内置浏览器（默认）');
+  assert.equal(translated[0].items[0].onClick, onClickOpen);
+  assert.equal(translated[0].items[1].label, '侧栏预览（默认）');
+  assert.equal(translated[0].items[2].label, '外部浏览器');
+  assert.equal(translated[0].items[4].label, '设置');
+  assert.equal(translated[0].items[4].onClick, onClickSettings);
+  assert.equal(translated[1].label, '复制链接');
+  assert.equal(translated[2].label, '隐藏节日氛围特效');
+  assert.equal(translated[2].submenu[0].label, 'Hide snow');
+  // Original caller objects remain completely untouched
+  assert.equal(originalItems[0].label, 'Open In');
+  assert.equal(originalItems[0].items[0].label, 'Built-in Browser (Default)');
+  assert.equal(originalItems[1].label, 'Copy Link');
+  assert.equal(originalItems[2].label, 'Hide Seasonal Touches');
+
+  // 2. English mode bypasses translation and forwards original array
+  context.__agyLocalization.apply('en', false);
+  context.showNativeMenu(originalItems);
+  assert.equal(receivedCalls[1], originalItems);
+
+  // 3. setEnabled(false) restores original function; setEnabled(true) re-wraps
+  context.__agyLocalization.apply('zh-CN', false);
+  context.__agyNativeAdapter.setEnabled(false);
+  assert.equal(context.showNativeMenu, showNativeMenu);
+  context.__agyNativeAdapter.setEnabled(true);
+  assert.notEqual(context.showNativeMenu, showNativeMenu);
+
+  // 4. dispose() restores original function cleanly
+  context.__agyNativeAdapter.dispose();
+  assert.equal(context.showNativeMenu, showNativeMenu);
+});
