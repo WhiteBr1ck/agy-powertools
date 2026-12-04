@@ -2200,3 +2200,67 @@ test('unattributed T3 API-key / non-OAuth requests stay unattributed across merg
   assert.equal(sshStore.resolveRequestEmail('homelab', dashFromArchive.requests.find(r => r.id === 'req-local-app')), 'ssh-user@example.com');
   assert.equal(sshStore.resolveRequestEmail('homelab', dashFromArchive.requests.find(r => r.id === 'req-t3-apikey')), '');
 });
+
+test('usageDashboard preserves denied non-OAuth T3 auth state across subsequent transient settings reads without resurrecting archived OAuth email', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-denied-transient-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const appDir = join(root, '.gemini', 'antigravity');
+  const t3ProfilesDir = join(root, '.t3', 'userdata', 'providers', 'antigravity');
+  const profileSwitch = join(t3ProfilesDir, 'profile-switch', 'antigravity-acp');
+  mkdirSync(appDir, { recursive: true });
+
+  const sec = Math.floor(Date.now() / 1000) - 90;
+  // 1. Archive an initial OAuth conversation, then delete its .db so only archived OAuth history remains
+  writeSyntheticConversationDb(profileSwitch, 'prev-oauth-conv', { requestId: 'req-prev-oauth', inTok: 120, cacheTok: 0, outTok: 12, sec });
+  writeFileSync(join(profileSwitch, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'alice@example.com' }));
+  assert.equal(usageDashboard(appDir, { force: true, env: {} }).requests.find(r => r.id === 'req-prev-oauth')?.accountEmail, 'alice@example.com');
+  rmSync(join(profileSwitch, 'conversations', 'prev-oauth-conv.db'));
+
+  // 2. Observe explicit non-OAuth mode (gemini-api-key) while no live conversations exist
+  const settingsPath = join(profileSwitch, 'settings.json');
+  writeFileSync(settingsPath, JSON.stringify({ auth: { type: 'gemini-api-key' } }));
+  const afterModeSwitch = usageDashboard(appDir, { force: true, env: {} });
+  assert.equal(afterModeSwitch.requests.find(r => r.id === 'req-prev-oauth')?.accountEmail, 'alice@example.com');
+
+  // 3. New conversation scanned while settings.json is 0-byte or partial JSON must NOT resurrect alice@example.com
+  writeSyntheticConversationDb(profileSwitch, 'new-apikey-conv', { requestId: 'req-new-apikey', inTok: 300, cacheTok: 0, outTok: 30, sec: sec + 20 });
+  for (const transientSettings of ['', '{"auth":{"type":"agent-plat']) {
+    writeFileSync(settingsPath, transientSettings);
+    const duringTransient = usageDashboard(appDir, { force: true, env: {} });
+    const newReq = duringTransient.requests.find(r => r.id === 'req-new-apikey');
+    const archivedReq = duringTransient.requests.find(r => r.id === 'req-prev-oauth');
+    assert.equal(newReq?.accountEmail, undefined);
+    assert.equal(newReq?.unattributedExternal, true);
+    assert.equal(archivedReq?.accountEmail, 'alice@example.com');
+  }
+
+  // 4. Cold-start unseen directory with persisted negative auth cache also avoids resurrecting archived OAuth email
+  const profileColdDenied = resolve(join(t3ProfilesDir, 'profile-cold-denied', 'antigravity-acp'));
+  writeSyntheticConversationDb(profileColdDenied, 'cold-apikey-conv', { requestId: 'req-cold-denied', inTok: 200, cacheTok: 0, outTok: 20, sec: sec + 30 });
+  writeFileSync(join(profileColdDenied, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'alice@example.com' }));
+  writeFileSync(join(profileColdDenied, 'settings.json'), '{mid-write');
+  const coldKey = process.platform === 'win32' ? profileColdDenied.toLowerCase() : profileColdDenied;
+  const coldCacheDir = join(appDir, 'plugin_data', 'agy-powertools', 'external', createHash('sha256').update(coldKey).digest('hex').slice(0, 16));
+  mkdirSync(coldCacheDir, { recursive: true });
+  writeFileSync(join(coldCacheDir, 'usage-history-cache.json'), JSON.stringify([{
+    id: 'req-old-archived',
+    conversationId: 'old-archived-conv',
+    timestampMs: sec * 1000,
+    model: 'Gemini 4 Carbon (High)',
+    inputTokens: 100,
+    cacheReadTokens: 0,
+    outputTokens: 10,
+    accountEmail: 'alice@example.com',
+    status: 'success',
+    error: '',
+    retryErrors: []
+  }]));
+  writeFileSync(join(coldCacheDir, 'profile-auth-cache.json'), JSON.stringify({ accountEmail: '' }));
+
+  const coldDeniedDash = usageDashboard(appDir, { force: true, env: {} });
+  const coldDeniedReq = coldDeniedDash.requests.find(r => r.id === 'req-cold-denied');
+  assert.equal(coldDeniedReq?.accountEmail, undefined);
+  assert.equal(coldDeniedReq?.unattributedExternal, true);
+  assert.equal(coldDeniedDash.requests.find(r => r.id === 'req-old-archived')?.accountEmail, 'alice@example.com');
+});
