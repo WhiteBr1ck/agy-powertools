@@ -4764,7 +4764,7 @@ test('Powertools Subagents Context Ring, Context/Speed popovers, Codex terminal 
   ui.find(settingsTree, 'agy-setting-externalWorkerTarget').props.onClick();
   settingsTree = ui.renderSettings();
   const claudeGroup = ui.find(settingsTree, 'agy-ext-picker-section-claude');
-  assert.match(ui.collectText(claudeGroup), /本机 Claude Code.*2\.1\.259/);
+  assert.match(ui.collectText(claudeGroup), /Claude Code.*2\.1\.259/);
   assert.ok(ui.find(settingsTree, 'agy-setting-externalWorkerTarget-option-claude::sonnet'));
   ui.find(settingsTree, 'agy-setting-externalWorkerTarget-option-claude::default').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'claude::default' });
