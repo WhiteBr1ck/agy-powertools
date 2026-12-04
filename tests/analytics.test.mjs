@@ -1717,3 +1717,183 @@ test('usageDashboard merges >140000 records across many orphaned external T3 arc
   assert.equal(dash.requests[0].id, 'orphan-0-0');
   assert.equal(dash.requests.at(-1).id, `orphan-${archiveCount - 1}-${perArchive - 1}`);
 });
+
+test('retried WAL staging caches under the staged snapshot stamp rather than a newer concurrent source commit', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-snapshot-stamp-'));
+  let walWriter = null;
+  let mockStat = null;
+  t.after(() => {
+    mockStat?.mock.restore();
+    syncBuiltinESMExports();
+    try { walWriter?.close(); } catch {}
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const appDir = join(root, '.gemini', 'antigravity');
+  const t3Acp = join(root, '.t3', 'userdata', 'providers', 'antigravity', 'profile-stamp', 'antigravity-acp');
+  mkdirSync(appDir, { recursive: true });
+  mkdirSync(join(t3Acp, 'conversations'), { recursive: true });
+
+  const sec = Math.floor(Date.now() / 1000) - 90;
+  const dbPath = writeSyntheticConversationDb(t3Acp, 'stamp-conv', { requestId: 'req-v1', inTok: 100, cacheTok: 0, outTok: 10, sec });
+  const v2Src = writeSyntheticConversationDb(join(root, 'v2-src'), 'stamp-conv', { requestId: 'req-v2', inTok: 200, cacheTok: 0, outTok: 20, sec: sec + 10 });
+  const v3Src = writeSyntheticConversationDb(join(root, 'v3-src'), 'stamp-conv', { requestId: 'req-v3', inTok: 300, cacheTok: 0, outTok: 30, sec: sec + 20 });
+  const readBlob = file => {
+    const src = new DatabaseSync(file, { readOnly: true });
+    try { return src.prepare('SELECT data FROM gen_metadata WHERE idx=0').get().data; }
+    finally { src.close(); }
+  };
+  const v2Blob = readBlob(v2Src);
+  const v3Blob = readBlob(v3Src);
+
+  // Start closed with no -wal so readAttempt 0 takes the immutable=1 path.
+  // Hook 1: when verifyConsistent() checks walPath after parsing v1, open WAL and commit v2 so readAttempt 0 retries via staging.
+  // Hook 2: right after readAttempt 1 verifies walAfter === walBefore (staging v2), commit v3 to the live WAL while v2 is parsed.
+  const walPath = `${dbPath}-wal`;
+  const originalStat = fs.statSync;
+  let walStatCount = 0;
+  mockStat = t.mock.method(fs, 'statSync', (file, ...args) => {
+    if (file === walPath) {
+      walStatCount++;
+      // Call 1: analytics.mjs walFileStamp before readDatabase (ENOENT)
+      // Call 2: openReadOnlyDatabase walBefore on readAttempt 0 (ENOENT)
+      // Call 3: verifyConsistent walAfter on readAttempt 0 -> write v2 before statting so verifyConsistent fails!
+      if (walStatCount === 3) {
+        walWriter = new DatabaseSync(dbPath);
+        walWriter.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;');
+        walWriter.prepare('UPDATE gen_metadata SET data=? WHERE idx=0').run(v2Blob);
+      }
+      // Call 4: readAttempt 1 attemptWalStamp (sees v2)
+      // Call 5: openReadOnlyDatabase walBefore on readAttempt 1 (sees v2)
+      // Call 6: openReadOnlyDatabase walAfter on readAttempt 1 -> capture v2 stat first, then commit v3 before parseOpenDatabase runs!
+      if (walStatCount === 6) {
+        const s = originalStat(file, ...args);
+        walWriter.prepare('UPDATE gen_metadata SET data=? WHERE idx=0').run(v3Blob);
+        // Ensure WAL size grows so v3's stamp is guaranteed distinct even within the same millisecond
+        walWriter.exec('CREATE TABLE IF NOT EXISTS v3_marker(pad BLOB); INSERT INTO v3_marker VALUES (zeroblob(4096));');
+        return s;
+      }
+    }
+    return originalStat(file, ...args);
+  });
+  syncBuiltinESMExports();
+
+  const duringRace = usageDashboard(appDir, { force: true, env: {} });
+  assert.deepEqual(duringRace.requests.map(r => r.id), ['req-v2']);
+
+  mockStat.mock.restore();
+  mockStat = null;
+  syncBuiltinESMExports();
+
+  // Subsequent unforced dashboard read must NOT treat cached v2 as current now that v3 is committed on disk
+  const nextUnforced = usageDashboard(appDir, { maxAgeMs: 0, env: {} });
+  assert.deepEqual(nextUnforced.requests.map(r => r.id), ['req-v3']);
+  assert.equal(nextUnforced.requests[0].inputTokens, 300);
+});
+
+test('overlapping cliDataDir or ANTIGRAVITY_CLI_DATA_DIR pointing at a T3 ACP directory preserves strict read-only handling', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-cli-overlap-'));
+  const chmodDirs = [];
+  t.after(() => {
+    for (const dir of chmodDirs) {
+      try { chmodSync(dir, 0o700); } catch {}
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const appDir = join(root, '.gemini', 'antigravity');
+  const t3Acp = join(root, '.t3', 'userdata', 'providers', 'antigravity', 'profile-overlap', 'antigravity-acp');
+  const t3ConvDir = join(t3Acp, 'conversations');
+  mkdirSync(appDir, { recursive: true });
+  mkdirSync(t3ConvDir, { recursive: true });
+
+  const sec = Math.floor(Date.now() / 1000) - 60;
+  const dbPath = writeSyntheticConversationDb(t3Acp, 'overlap-conv', { requestId: 'req-overlap', inTok: 250, cacheTok: 0, outTok: 30, sec });
+  // Put DB into WAL mode and close cleanly so non-readOnly open would create -wal/-shm sidecars
+  const w = new DatabaseSync(dbPath);
+  try { w.exec('PRAGMA journal_mode=WAL;'); } finally { w.close(); }
+  assert.deepEqual(readdirSync(t3ConvDir), ['overlap-conv.db']);
+
+  if (process.platform !== 'win32') {
+    chmodDirs.push(t3ConvDir, t3Acp);
+    chmodSync(t3ConvDir, 0o555);
+    chmodSync(t3Acp, 0o555);
+  }
+
+  const viaOption = usageDashboard(appDir, { force: true, cliDataDir: t3Acp, env: {} });
+  assert.deepEqual(viaOption.requests.map(r => r.id), ['req-overlap']);
+  assert.equal(existsSync(join(t3Acp, 'plugin_data')), false);
+  assert.deepEqual(readdirSync(t3ConvDir), ['overlap-conv.db']);
+
+  const viaEnv = usageDashboard(appDir, { force: true, env: { ANTIGRAVITY_CLI_DATA_DIR: t3Acp } });
+  assert.deepEqual(viaEnv.requests.map(r => r.id), ['req-overlap']);
+  assert.equal(existsSync(join(t3Acp, 'plugin_data')), false);
+  assert.deepEqual(readdirSync(t3ConvDir), ['overlap-conv.db']);
+});
+
+test('readDatabase and usageDashboard read committed TRUNCATE and PERSIST journal-mode T3 DBs while rejecting active uncommitted transactions', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-persist-truncate-'));
+  const writers = [];
+  t.after(() => {
+    for (const w of writers) {
+      try { w.close(); } catch {}
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const sec = Math.floor(Date.now() / 1000) - 90;
+  const uncommittedSrc = writeSyntheticConversationDb(join(root, 'uncommitted-src'), 'tmpl', { requestId: 'req-uncommitted', inTok: 888, cacheTok: 0, outTok: 88, sec: sec + 10 });
+  const srcDb = new DatabaseSync(uncommittedSrc, { readOnly: true });
+  let uncommittedBlob;
+  try { uncommittedBlob = srcDb.prepare('SELECT data FROM gen_metadata WHERE idx=0').get().data; }
+  finally { srcDb.close(); }
+
+  for (const mode of ['TRUNCATE', 'PERSIST']) {
+    const subRoot = join(root, mode.toLowerCase());
+    const appDir = join(subRoot, '.gemini', 'antigravity');
+    const t3Acp = join(subRoot, '.t3', 'userdata', 'providers', 'antigravity', 'profile-jmode', 'antigravity-acp');
+    mkdirSync(appDir, { recursive: true });
+    mkdirSync(join(t3Acp, 'conversations'), { recursive: true });
+
+    const convId = `${mode.toLowerCase()}-conv`;
+    const committedReqId = `req-${mode.toLowerCase()}-committed`;
+    const dbPath = writeSyntheticConversationDb(t3Acp, convId, { requestId: committedReqId, inTok: 180, cacheTok: 0, outTok: 20, sec });
+    const journalPath = `${dbPath}-journal`;
+
+    // Switch to TRUNCATE / PERSIST, run a committed write so SQLite leaves an inactive -journal file on disk, then close writer
+    const initWriter = new DatabaseSync(dbPath);
+    initWriter.exec(`PRAGMA journal_mode=${mode}; PRAGMA cache_size=1; CREATE TABLE spill_pad(id INTEGER PRIMARY KEY, pad BLOB); INSERT INTO spill_pad VALUES (1, zeroblob(4096));`);
+    initWriter.close();
+
+    assert.equal(existsSync(journalPath), true, `${mode} mode should leave residual -journal file after clean close`);
+    if (mode === 'TRUNCATE') assert.equal(statSync(journalPath).size, 0);
+    if (mode === 'PERSIST') assert.ok(statSync(journalPath).size >= 28);
+
+    // Must read committed data cleanly despite residual inactive -journal
+    const committedDb = readDatabase(t3Acp, convId, { force: true, noSidecarWrites: true });
+    assert.equal(committedDb?.generations[0]?.requestId, committedReqId);
+    const committedDash = usageDashboard(appDir, { force: true, env: {} });
+    assert.deepEqual(committedDash.requests.map(r => r.id), [committedReqId]);
+
+    // Re-open writer, begin uncommitted transaction, and spill dirty pages into .db
+    const activeWriter = new DatabaseSync(dbPath);
+    writers.push(activeWriter);
+    activeWriter.exec(`PRAGMA journal_mode=${mode}; PRAGMA cache_size=1; BEGIN EXCLUSIVE;`);
+    activeWriter.prepare('UPDATE gen_metadata SET data=? WHERE idx=0').run(uncommittedBlob);
+    for (let i = 2; i <= 50; i++) {
+      activeWriter.prepare('INSERT INTO spill_pad VALUES (?, zeroblob(8192))').run(i);
+    }
+
+    // Active rollback journal must still be rejected without leaking or archiving uncommitted rows
+    assert.equal(readDatabase(t3Acp, convId, { force: true, noSidecarWrites: true }), null);
+    const duringActive = usageDashboard(appDir, { force: true, env: {} });
+    assert.deepEqual(duringActive.requests.map(r => r.id), [committedReqId]);
+
+    // After ROLLBACK and close, residual -journal becomes inactive again and committed data reads cleanly
+    activeWriter.exec('ROLLBACK;');
+    activeWriter.close();
+    assert.equal(existsSync(journalPath), true);
+    assert.equal(readDatabase(t3Acp, convId, { force: true, noSidecarWrites: true })?.generations[0]?.requestId, committedReqId);
+    assert.deepEqual(usageDashboard(appDir, { force: true, env: {} }).requests.map(r => r.id), [committedReqId]);
+  }
+});
