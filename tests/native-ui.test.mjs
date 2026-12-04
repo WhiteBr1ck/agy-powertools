@@ -7481,7 +7481,9 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   assert.ok(findById(tree, 'agy-ai-providers-section'));
   assert.ok(findById(tree, 'agy-ai-provider-add'));
 
-  // Toggle externalSubagents ON -> expandable options stay inside Assistance & agents without adding an extra heading
+  // Expand Subagents drawer and toggle externalSubagents ON -> options stay inside Assistance & agents without adding an extra heading
+  findById(tree, 'agy-external-subagents-toggle').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
   findById(tree, 'agy-setting-externalSubagents').props.onCheckedChange(true);
   await new Promise(r => setImmediate(r));
   tree = renderTree(React.createElement(panels.Settings));
@@ -7489,6 +7491,7 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   assert.ok(findById(assistSecExpanded, 'agy-setting-row-externalSubagentsOptions'));
   assert.deepEqual(collectBetaSectionHeadings(tree), ['翻译', '辅助与代理', '自定义供应商', '模型分配', '关于']);
   findById(tree, 'agy-setting-externalSubagents').props.onCheckedChange(false);
+  findById(tree, 'agy-external-subagents-toggle').props.onClick();
   await new Promise(r => setImmediate(r));
   tree = renderTree(React.createElement(panels.Settings));
 
