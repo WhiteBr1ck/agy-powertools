@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,rmSync,symlinkSync,unlinkSync,lstatSync,renameSync,realpathSync,openSync,closeSync} from 'node:fs';
+import fs, {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,rmSync,symlinkSync,unlinkSync,lstatSync,renameSync,realpathSync,openSync,closeSync} from 'node:fs';
 import {dirname,join,resolve,parse as parsePath} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -12,8 +12,8 @@ import {pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName} from '../lib/package.mjs';
-import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath} from '../lib/lifecycle.mjs';
-import {runUpdateJob,updateStatus,updateState,startUpdate} from '../lib/update-manager.mjs';
+import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath,assertOwnedIn,recoverInterruptedInstall,updateInstalledComponentSettings} from '../lib/lifecycle.mjs';
+import {awaitUpdateWorkerGrant,recoverUpdateJob,runUpdateJob,updateStatus,updateState,startUpdate} from '../lib/update-manager.mjs';
 import {serveRuntime,stopRuntimes,waitForRuntime,runtimeRecords} from '../lib/runtime-control.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
 import {createPricingStore} from '../lib/pricing.mjs';
@@ -407,7 +407,8 @@ function relocateGemini(s){
   return target;
 }
 
-test('Issue #96: Windows relocated .gemini junction supports install, update handoff, mid-operation TOCTOU pinning, and uninstall while rejecting inner/dangling/root links', { skip: process.platform !== 'win32' }, async () => {
+test('Issue #96 & #336: relocated .gemini symlink/junction supports install, update handoff, mid-operation TOCTOU pinning, and uninstall across platforms', async () => {
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   const s = sandbox();
   try {
     const targetGemini = relocateGemini(s);
@@ -420,7 +421,7 @@ test('Issue #96: Windows relocated .gemini junction supports install, update han
     assert.equal(lstatSync(s.paths.root).isSymbolicLink(), true);
     assert.equal(maintenancePaths(s.home).root, realTargetGemini);
 
-    // 1. Fresh install + startUpdate + runUpdateJob through .gemini junction succeed
+    // 1. Fresh install + startUpdate + runUpdateJob through .gemini symlink/junction succeed
     const installed = await installPlugin({ bundle: older, home: s.home, stop });
     assert.equal(installed.version, older.version);
     assert.equal(JSON.parse(readFileSync(join(targetGemini, 'config', 'plugins', 'agy-powertools', 'plugin.json'), 'utf8')).version, older.version);
@@ -452,7 +453,7 @@ test('Issue #96: Windows relocated .gemini junction supports install, update han
     assert.equal(existsSync(plan.job), false);
     assert.equal(JSON.parse(readFileSync(join(targetGemini, 'config', 'plugins', 'agy-powertools', 'plugin.json'), 'utf8')).version, newer.version);
 
-    // 2. Mid-operation TOCTOU junction swap is caught by assertPinnedPath without touching swapped target
+    // 2. Mid-operation TOCTOU link swap is caught by assertPinnedPath without touching swapped target
     const swappedTarget = join(s.root, 'swapped-gemini');
     mkdirSync(join(swappedTarget, 'config', 'plugins', 'agy-powertools'), { recursive: true });
     writeFileSync(join(swappedTarget, 'sentinel.txt'), 'untouched');
@@ -461,13 +462,13 @@ test('Issue #96: Windows relocated .gemini junction supports install, update han
       home: s.home,
       stop: async () => {
         unlinkSync(s.paths.root);
-        symlinkSync(swappedTarget, s.paths.root, 'junction');
+        symlinkSync(swappedTarget, s.paths.root, linkType);
       }
     }), /目录已更改/);
     assert.equal(readFileSync(join(swappedTarget, 'sentinel.txt'), 'utf8'), 'untouched');
-    // Restore original junction and verify uninstall leaves junction + marker intact
+    // Restore original link and verify uninstall leaves link + marker intact
     unlinkSync(s.paths.root);
-    symlinkSync(targetGemini, s.paths.root, 'junction');
+    symlinkSync(targetGemini, s.paths.root, linkType);
 
     const removed = await uninstallPlugin({ home: s.home, purge: true, stop });
     assert.equal(removed.removed, true);
@@ -480,35 +481,39 @@ test('Issue #96: Windows relocated .gemini junction supports install, update han
   }
 });
 
-test('Issue #96 & PR #103: nested data links, home symlinks, dangling/volume-root links, and POSIX .gemini symlinks are strictly rejected', async () => {
+test('Issue #96, PR #103 & Issue #336: nested data/plugin links, home symlinks, dangling/loop/file/volume-root links, and overlapping container targets are strictly rejected', async () => {
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
 
-  // 1. Nested data link (including updateStatus cleanup) stays strictly off limits on all platforms
+  // 1. Nested data link under antigravity (plugin_data -> external) stays strictly off limits on all platforms
   const s1 = sandbox();
   try {
     if (process.platform === 'win32') relocateGemini(s1);
+    const antigravityDir = join(s1.paths.root, 'antigravity');
+    mkdirSync(antigravityDir, { recursive: true });
     const external = join(s1.root, 'external');
-    const stateFile = join(external, 'plugin_data', 'agy-powertools', 'update-state.json');
+    const stateFile = join(external, 'agy-powertools', 'update-state.json');
     atomicJson(stateFile, { status: 'completed', version: older.version });
-    symlinkSync(external, join(s1.paths.root, 'antigravity'), linkType);
+    symlinkSync(external, join(antigravityDir, 'plugin_data'), linkType);
     assert.equal(updateStatus(s1.home, older.version).status, 'idle');
     assert.equal(existsSync(stateFile), true, 'updateStatus must not unlink through a nested symlink');
     assert.throws(() => updateState(s1.home, { status: 'preparing' }), /符号链接/);
     await assert.rejects(() => startUpdate({ home: s1.home }), /符号链接/);
     await assert.rejects(() => installPlugin({ bundle: older, home: s1.home, stop }), /符号链接/);
     await assert.rejects(() => uninstallPlugin({ home: s1.home, stop }), /符号链接/);
-    assert.deepEqual(readdirSync(join(external, 'plugin_data', 'agy-powertools')), ['update-state.json']);
+    assert.deepEqual(readdirSync(join(external, 'agy-powertools')), ['update-state.json']);
   } finally {
     s1.clean();
   }
 
-  // 2. update worker rejects a linked ancestor before cleaning up its job
+  // 2. update worker rejects a linked plugin_data ancestor before cleaning up its job
   const s2 = sandbox();
   try {
+    const antigravityDir = join(s2.paths.root, 'antigravity');
+    mkdirSync(antigravityDir, { recursive: true });
     const external = join(s2.root, 'external');
     const job = join(s2.paths.data, 'jobs', 'example');
-    mkdirSync(join(external, 'plugin_data', 'agy-powertools', 'jobs', 'example'), { recursive: true });
-    symlinkSync(external, join(s2.paths.root, 'antigravity'), linkType);
+    mkdirSync(join(external, 'agy-powertools', 'jobs', 'example'), { recursive: true });
+    symlinkSync(external, join(antigravityDir, 'plugin_data'), linkType);
     await assert.rejects(() => runUpdateJob({ format: 1, home: s2.home, version: newer.version, asset: { name: 'bundle' }, job }), /符号链接/);
     assert.equal(existsSync(job), true);
   } finally {
@@ -526,7 +531,7 @@ test('Issue #96 & PR #103: nested data links, home symlinks, dangling/volume-roo
     s3.clean();
   }
 
-  // 4. Direct assertOwnedPath allowRootLink checks (dangling, volume-root, inner link, strict default)
+  // 4. Direct assertOwnedPath allowRootLink checks + container invalid target checks (dangling, loop, file, volume-root, allowRootLink:false, overlap, non-existent leaf escape)
   const root = mkdtempSync(join(tmpdir(), 'agy-owned-link-'));
   try {
     const targetGemini = join(root, 'target-gemini');
@@ -536,11 +541,13 @@ test('Issue #96 & PR #103: nested data links, home symlinks, dangling/volume-roo
     const paths = installationPaths(home);
     symlinkSync(targetGemini, paths.root, linkType);
     assert.throws(() => assertOwnedPath(paths.root, paths.installed), /符号链接/);
+    assert.throws(() => maintenancePaths(home, { allowRootLink: false }), /符号链接/);
     const innerExternal = join(root, 'inner-external');
     mkdirSync(innerExternal, { recursive: true });
     const innerLink = join(paths.installed, 'evil-link');
     symlinkSync(innerExternal, innerLink, linkType);
     assert.throws(() => assertOwnedPath(paths.root, join(innerLink, 'file.txt'), { allowRootLink: true }), /符号链接/);
+    assert.throws(() => assertOwnedIn(maintenancePaths(home), join(maintenancePaths(home).installed, 'evil-link', 'nonexistent', 'leaf.js')), /符号链接/);
     unlinkSync(innerLink);
 
     const danglingHome = join(root, 'dangling-home');
@@ -549,6 +556,70 @@ test('Issue #96 & PR #103: nested data links, home symlinks, dangling/volume-roo
     symlinkSync(join(root, 'does-not-exist'), danglingPaths.root, linkType);
     assert.throws(() => assertOwnedPath(danglingPaths.root, danglingPaths.installed, { allowRootLink: true }), /符号链接/);
     unlinkSync(danglingPaths.root);
+
+    // Dangling, loop, file, fs-root, and overlapping targets on ~/.gemini/antigravity and ~/.gemini/config
+    mkdirSync(danglingPaths.root, { recursive: true });
+    const unmountedTarget = join(root, 'unmounted-volume', 'antigravity');
+    symlinkSync(unmountedTarget, danglingPaths.antigravityRoot, linkType);
+    assert.throws(() => maintenancePaths(danglingHome), /符号链接无效/);
+    await assert.rejects(() => installPlugin({ bundle: older, home: danglingHome, stop }), /符号链接无效/);
+    assert.equal(existsSync(dirname(unmountedTarget)), false, 'must not mkdir on unmounted/dangling target');
+    unlinkSync(danglingPaths.antigravityRoot);
+
+    if (process.platform !== 'win32') {
+      const loopA = join(root, 'loop-a'), loopB = join(root, 'loop-b');
+      symlinkSync(loopB, loopA, 'dir');
+      symlinkSync(loopA, loopB, 'dir');
+      symlinkSync(loopA, danglingPaths.antigravityRoot, 'dir');
+      assert.throws(() => maintenancePaths(danglingHome), /符号链接无效/);
+      unlinkSync(danglingPaths.antigravityRoot);
+
+      const plainFile = join(root, 'not-a-dir.txt');
+      writeFileSync(plainFile, 'file');
+      symlinkSync(plainFile, danglingPaths.configRoot);
+      assert.throws(() => maintenancePaths(danglingHome), /必须指向文件夹/);
+      unlinkSync(danglingPaths.configRoot);
+    }
+
+    // Overlapping/aliased container targets (including shared external target and '..'-prefixed child directories) are rejected before acquiring locks or mutating files
+    mkdirSync(join(danglingPaths.root, 'config', 'plugins', 'agy-powertools'), { recursive: true });
+    symlinkSync(join(danglingPaths.root, 'config', 'plugins', 'agy-powertools'), danglingPaths.antigravityRoot, linkType);
+    assert.throws(() => maintenancePaths(danglingHome), /结构冲突/);
+    unlinkSync(danglingPaths.antigravityRoot);
+
+    const dotDotNested = join(danglingPaths.root, 'config', '..nested-ag');
+    mkdirSync(dotDotNested, { recursive: true });
+    symlinkSync(dotDotNested, danglingPaths.antigravityRoot, linkType);
+    assert.throws(() => maintenancePaths(danglingHome), /结构冲突/);
+    unlinkSync(danglingPaths.antigravityRoot);
+
+    if (process.platform !== 'win32') {
+      const posixBackslashNested = join(danglingPaths.root, 'config', '..\\nested-posix-ag');
+      mkdirSync(posixBackslashNested, { recursive: true });
+      symlinkSync(posixBackslashNested, danglingPaths.antigravityRoot, 'dir');
+      assert.throws(() => maintenancePaths(danglingHome), /结构冲突/);
+      unlinkSync(danglingPaths.antigravityRoot);
+      assert.equal(assertOwnedPath(join(danglingPaths.root, 'config'), join(posixBackslashNested, 'leaf.txt')), join(posixBackslashNested, 'leaf.txt'));
+    }
+
+    symlinkSync(join(danglingPaths.root, 'config'), danglingPaths.antigravityRoot, linkType);
+    assert.throws(() => maintenancePaths(danglingHome), /结构冲突/);
+    unlinkSync(danglingPaths.antigravityRoot);
+
+    symlinkSync(danglingPaths.root, join(root, 'alias-to-root'), linkType);
+    rmSync(join(danglingPaths.root, 'config'), { recursive: true, force: true });
+    symlinkSync(danglingPaths.root, danglingPaths.configRoot, linkType);
+    assert.throws(() => maintenancePaths(danglingHome), /结构冲突/);
+    unlinkSync(danglingPaths.configRoot);
+
+    const sharedExternal = join(root, 'shared-external');
+    mkdirSync(sharedExternal, { recursive: true });
+    symlinkSync(sharedExternal, danglingPaths.configRoot, linkType);
+    symlinkSync(sharedExternal, danglingPaths.antigravityRoot, linkType);
+    assert.throws(() => maintenancePaths(danglingHome), /结构冲突/);
+    await assert.rejects(() => installPlugin({ bundle: older, home: danglingHome, stop }), /结构冲突/);
+    unlinkSync(danglingPaths.configRoot);
+    unlinkSync(danglingPaths.antigravityRoot);
 
     const fsRootHome = join(root, 'fsroot-home');
     mkdirSync(fsRootHome, { recursive: true });
@@ -561,21 +632,379 @@ test('Issue #96 & PR #103: nested data links, home symlinks, dangling/volume-roo
     } finally {
       unlinkSync(fsRootPaths.root);
     }
+    mkdirSync(fsRootPaths.root, { recursive: true });
+    symlinkSync(fsRoot, fsRootPaths.antigravityRoot, linkType);
+    try {
+      assert.throws(() => maintenancePaths(fsRootHome), /根目录/);
+    } finally {
+      unlinkSync(fsRootPaths.antigravityRoot);
+    }
     unlinkSync(paths.root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('a POSIX .gemini symlink is still rejected', { skip: process.platform === 'win32' }, async () => {
+test('Issue #336: relocated ~/.gemini/antigravity, ~/.gemini/config, combined external volumes, and chained symlinks support CLI install, upgrade, worker update, component sync, and uninstall', async () => {
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const repoRoot = resolve('.');
+
+  // 1. Relocated ~/.gemini/antigravity via chained symlink (antigravity -> hop -> externalAntigravity)
+  const s1 = sandbox();
+  try {
+    const externalAg = join(s1.root, 'volumes-cc-antigravity');
+    const hopAg = join(s1.root, 'hop-antigravity');
+    mkdirSync(externalAg, { recursive: true });
+    writeFileSync(join(externalAg, 'keep-volume-marker.txt'), 'preserve-me');
+    symlinkSync(externalAg, hopAg, linkType);
+    symlinkSync(hopAg, s1.paths.antigravityRoot, linkType);
+
+    const realExternalAg = realpathSync.native(externalAg);
+    const pinned1 = maintenancePaths(s1.home);
+    assert.equal(pinned1.antigravityRoot, realExternalAg);
+    assert.equal(pinned1.linked.antigravity, true);
+    assert.equal(pinned1.linked.config, false);
+
+    // End-to-end CLI scripts/install.mjs into fresh symlinked ~/.gemini/antigravity
+    const cliInstall = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'install.mjs'), '--home', s1.home, '--json'], {
+      cwd: repoRoot, encoding: 'utf8', windowsHide: true
+    });
+    assert.equal(cliInstall.status, 0, cliInstall.stderr || cliInstall.stdout);
+    assert.equal(JSON.parse(cliInstall.stdout.trim()).version, original.version);
+
+    // Downgrade to older, then upgrade via startUpdate + runUpdateJob (testing logical job mapping too)
+    await installPlugin({ bundle: older, home: s1.home, stop });
+    const bytes = encodePackage(newer), name = releaseName(newer.version);
+    let plan;
+    await startUpdate({
+      home: s1.home,
+      currentVersion: older.version,
+      expectedVersion: newer.version,
+      project: { githubUrl: 'https://github.com/test/project' },
+      fetcher: async () => Response.json({ tag_name: 'v' + newer.version, assets: [{ name, state: 'uploaded', digest: 'sha256:' + sha256(bytes) }] }),
+      launch: async (script, file) => {
+        assert.ok(script.startsWith(join(realExternalAg, 'plugin_data', 'agy-powertools', 'jobs')));
+        plan = acknowledgeUpdate(file);
+        return process.pid;
+      }
+    });
+    assert.equal(plan.expectedAntigravityRoot, realExternalAg);
+    // Also verify logical job path resolves cleanly through runUpdateJob & awaitUpdateWorkerGrant
+    const relJobId = plan.job.split(/[\\/]/).at(-1);
+    const logicalJob = join(s1.paths.data, 'jobs', relJobId);
+    const logicalPlanPath = join(logicalJob, 'plan.json');
+    atomicJson(join(logicalJob, 'worker-grant.json'), { pid: process.pid, nonce: plan.lockNonce });
+    atomicJson(join(pinned1.data, 'update.lock'), { pid: process.pid, nonce: plan.lockNonce });
+    await awaitUpdateWorkerGrant({ ...plan, job: logicalJob }, logicalPlanPath);
+    await runUpdateJob({ ...plan, job: logicalJob }, {
+      fetcher: async () => new Response(bytes),
+      verify: async ({ paths: p, version }) => {
+        assert.equal(p.antigravityRoot, realExternalAg);
+        assert.equal(JSON.parse(readFileSync(join(p.installed, 'plugin.json'), 'utf8')).version, version);
+      }
+    });
+    assert.equal(updateStatus(s1.home).status, 'completed');
+    assert.equal(updateStatus(s1.home, newer.version).status, 'idle');
+    assert.equal(existsSync(join(realExternalAg, 'plugin_data', 'agy-powertools', 'update-state.json')), false);
+
+    // Seed brain logs + sidecar data inside externalAntigravity and verify CLI uninstall preserves symlink & unrelated files
+    const logs = join(realExternalAg, 'brain', 'conv-1', '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, 'transcript.jsonl'), 'keep-chat');
+    writeFileSync(join(logs, 'powertools-telemetry.jsonl'), JSON.stringify({ pluginId: 'agy-powertools' }));
+    mkdirSync(join(realExternalAg, 'sidecar_data', 'agy-powertools'), { recursive: true });
+    writeFileSync(join(realExternalAg, 'sidecar_data', 'agy-powertools', 'sidecar.log'), 'log');
+
+    const cliUninstall = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'uninstall.mjs'), '--home', s1.home, '--json'], {
+      cwd: repoRoot, encoding: 'utf8', windowsHide: true
+    });
+    assert.equal(cliUninstall.status, 0, cliUninstall.stderr || cliUninstall.stdout);
+    assert.equal(JSON.parse(cliUninstall.stdout.trim()).removed, true);
+    assert.equal(lstatSync(s1.paths.antigravityRoot).isSymbolicLink(), true);
+    assert.equal(readFileSync(join(externalAg, 'keep-volume-marker.txt'), 'utf8'), 'preserve-me');
+    assert.equal(readFileSync(join(logs, 'transcript.jsonl'), 'utf8'), 'keep-chat');
+    assert.equal(existsSync(join(logs, 'powertools-telemetry.jsonl')), false);
+    assert.equal(existsSync(join(realExternalAg, 'plugin_data', 'agy-powertools')), false);
+    assert.equal(existsSync(join(realExternalAg, 'sidecar_data', 'agy-powertools')), false);
+  } finally {
+    s1.clean();
+  }
+
+  // 2. Combined relocated ~/.gemini/config -> externalConfig AND ~/.gemini/antigravity -> externalAntigravity
+  const s2 = sandbox();
+  try {
+    const externalCfg = join(s2.root, 'external-config');
+    const externalAg = join(s2.root, 'external-antigravity');
+    renameSync(s2.paths.configRoot, externalCfg);
+    mkdirSync(externalAg, { recursive: true });
+    writeFileSync(join(externalCfg, 'keep-cfg.txt'), 'cfg');
+    writeFileSync(join(externalAg, 'keep-ag.txt'), 'ag');
+    atomicJson(join(externalCfg, 'hooks.json'), { 'agy-powertools-telemetry': { cmd: 'old' }, 'user-custom-hook': { keep: true } });
+    symlinkSync(externalCfg, s2.paths.configRoot, linkType);
+    symlinkSync(externalAg, s2.paths.antigravityRoot, linkType);
+
+    const realCfg = realpathSync.native(externalCfg), realAg = realpathSync.native(externalAg);
+    await installPlugin({ bundle: older, home: s2.home, stop });
+    const upgraded = await installPlugin({ bundle: original, home: s2.home, stop });
+    assert.equal(upgraded.destination, join(realCfg, 'plugins', 'agy-powertools'));
+    assert.ok(upgraded.backup.startsWith(join(realAg, 'plugin_data', 'agy-powertools', 'backups')));
+
+    // Verify updateInstalledComponentSettings works when pluginDir is realpath (as resolved by Node import.meta.url)
+    const settings = createSettingsStore(s2.paths.data);
+    await updateInstalledComponentSettings(
+      { home: s2.home, pluginDir: realpathSync.native(s2.paths.installed), dataDir: s2.paths.data },
+      settings,
+      () => settings.set({ externalSubagents: false, responseBranch: false, bundledRules: false })
+    );
+    assert.equal(existsSync(join(realCfg, 'plugins', 'agy-powertools', 'mcp_config.json')), false);
+    assert.equal(existsSync(join(realCfg, 'plugins', 'agy-powertools', 'rules', 'AGENTS.md')), false);
+
+    // Nested escape symlinks inside relocated installed/data subtrees (including non-existent leaf targets) remain strictly blocked
+    const escapeTarget = join(s2.root, 'escape-target');
+    mkdirSync(escapeTarget, { recursive: true });
+    const nestedInstalledLink = join(realCfg, 'plugins', 'agy-powertools', 'escaped-dir');
+    symlinkSync(escapeTarget, nestedInstalledLink, linkType);
+    await assert.rejects(() => installPlugin({ bundle: newer, home: s2.home, stop }), /符号链接/);
+    assert.throws(() => assertOwnedIn(maintenancePaths(s2.home), join(nestedInstalledLink, 'missing-subdir', 'payload.js')), /符号链接/);
+    unlinkSync(nestedInstalledLink);
+
+    const nestedDataLink = join(realAg, 'plugin_data', 'agy-powertools', 'staging');
+    rmSync(nestedDataLink, { recursive: true, force: true });
+    mkdirSync(dirname(nestedDataLink), { recursive: true });
+    symlinkSync(escapeTarget, nestedDataLink, linkType);
+    await assert.rejects(() => installPlugin({ bundle: newer, home: s2.home, stop }), /符号链接/);
+    assert.deepEqual(readdirSync(escapeTarget), []);
+    unlinkSync(nestedDataLink);
+
+    const removed = await uninstallPlugin({ home: s2.home, purge: true, stop });
+    assert.equal(removed.removed, true);
+    assert.equal(lstatSync(s2.paths.configRoot).isSymbolicLink(), true);
+    assert.equal(lstatSync(s2.paths.antigravityRoot).isSymbolicLink(), true);
+    assert.equal(readFileSync(join(externalCfg, 'keep-cfg.txt'), 'utf8'), 'cfg');
+    assert.equal(readFileSync(join(externalAg, 'keep-ag.txt'), 'utf8'), 'ag');
+    assert.deepEqual(JSON.parse(readFileSync(join(externalCfg, 'hooks.json'), 'utf8')), { 'user-custom-hook': { keep: true } });
+    assert.deepEqual(JSON.parse(readFileSync(join(externalCfg, 'config.json'), 'utf8')).plugins, { other: { enabled: true } });
+    assert.equal(existsSync(join(realCfg, 'plugins', 'agy-powertools')), false);
+    assert.equal(existsSync(join(realAg, 'plugin_data', 'agy-powertools')), false);
+  } finally {
+    s2.clean();
+  }
+});
+
+test('Issue #336: TOCTOU container swaps, legacy plan/recovery-marker guards, linked brain retention, and git checkout protection', async () => {
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+  // 1. Mid-operation TOCTOU swaps on antigravity, config, and unlinked config turning into a symlink mid-flight
   const s = sandbox();
   try {
-    relocateGemini(s);
-    await assert.rejects(() => installPlugin({ bundle: older, home: s.home, stop }), /符号链接/);
-    await assert.rejects(() => uninstallPlugin({ home: s.home, stop }), /符号链接/);
-    assert.throws(() => updateState(s.home, { status: 'preparing' }), /符号链接/);
-    assert.equal(updateStatus(s.home).status, 'idle');
+    const agA = join(s.root, 'ag-a'), agB = join(s.root, 'ag-b');
+    mkdirSync(agA, { recursive: true });
+    mkdirSync(agB, { recursive: true });
+    writeFileSync(join(agB, 'sentinel.txt'), 'untouched');
+    symlinkSync(agA, s.paths.antigravityRoot, linkType);
+    await installPlugin({ bundle: older, home: s.home, stop });
+
+    await assert.rejects(() => installPlugin({
+      bundle: original,
+      home: s.home,
+      stop: async () => {
+        unlinkSync(s.paths.antigravityRoot);
+        symlinkSync(agB, s.paths.antigravityRoot, linkType);
+      }
+    }), /目录已更改/);
+    assert.deepEqual(readdirSync(agB), ['sentinel.txt']);
+    unlinkSync(s.paths.antigravityRoot);
+    symlinkSync(agA, s.paths.antigravityRoot, linkType);
+
+    // Unlinked config replaced by symlink mid-operation -> caught by assertPinnedPath
+    const cfgEvil = join(s.root, 'cfg-evil');
+    mkdirSync(join(cfgEvil, 'plugins', 'agy-powertools'), { recursive: true });
+    writeFileSync(join(cfgEvil, 'sentinel.txt'), 'untouched');
+    const savedCfg = join(s.root, 'cfg-saved');
+    await assert.rejects(() => installPlugin({
+      bundle: original,
+      home: s.home,
+      stop: async () => {
+        renameSync(s.paths.configRoot, savedCfg);
+        symlinkSync(cfgEvil, s.paths.configRoot, linkType);
+      }
+    }), /目录已更改/);
+    assert.equal(readFileSync(join(cfgEvil, 'sentinel.txt'), 'utf8'), 'untouched');
+    unlinkSync(s.paths.configRoot);
+    renameSync(savedCfg, s.paths.configRoot);
+
+    // Legacy plan without expectedAntigravityRoot (or missing/empty expectedRoot) rejects newly linked antigravityRoot and malformed worker plans
+    const legacyJob = join(agA, 'plugin_data', 'agy-powertools', 'jobs', 'legacy');
+    mkdirSync(legacyJob, { recursive: true });
+    const legacyPlan = { format: 1, home: s.home, expectedRoot: s.paths.root, version: newer.version, job: legacyJob, lockNonce: 'n', asset: { name: 'pkg' } };
+    await assert.rejects(() => awaitUpdateWorkerGrant(legacyPlan, join(legacyJob, 'plan.json')), /更新任务无效/);
+    assert.throws(() => recoverUpdateJob(legacyPlan, join(legacyJob, 'plan.json')), /更新任务无效/);
+    await assert.rejects(() => awaitUpdateWorkerGrant({ home: s.home, job: legacyJob, lockNonce: 'n' }, join(legacyJob, 'plan.json')), /更新任务无效/);
+    assert.throws(() => recoverUpdateJob({ home: s.home, expectedRoot: '', job: legacyJob, lockNonce: 'n' }, join(legacyJob, 'plan.json')), /更新任务无效/);
+    await assert.rejects(() => runUpdateJob(legacyPlan, { fetcher: async () => { throw Error('unreachable'); } }), /目录已更改/);
+    await assert.rejects(() => runUpdateJob({ ...legacyPlan, expectedRoot: 'relative/.gemini' }, { fetcher: async () => { throw Error('unreachable'); } }), /目录已更改/);
+    await assert.rejects(() => installPlugin({ bundle: older, home: s.home, expectedRoot: 'relative/.gemini', stop }), /目录已更改/);
+    await assert.rejects(() => installPlugin({ bundle: older, home: s.home, expectedRoot: '', stop }), /目录已更改/);
+
+    // Interrupted install recovery refuses retargeted config symlink and preserves marker+backup until restored
+    const pinned = maintenancePaths(s.home);
+    const recId = '11111111-2222-4333-8444-555555555555';
+    const backupDir = join(pinned.data, 'backups', recId, 'plugin');
+    mkdirSync(backupDir, { recursive: true });
+    atomicJson(join(backupDir, 'plugin.json'), { name: 'agy-powertools', version: older.version });
+    atomicJson(pinned.config, { plugins: { 'agy-powertools': { enabled: false } } });
+    const markerPath = join(pinned.data, 'install-recovery.json');
+    atomicJson(markerPath, {
+      id: recId,
+      previous: { enabled: true },
+      replacement: 'directory',
+      hadInstallation: true,
+      expectedRoot: pinned.root,
+      expectedConfigRoot: pinned.configRoot,
+      expectedAntigravityRoot: pinned.antigravityRoot
+    });
+
+    renameSync(s.paths.configRoot, savedCfg);
+    symlinkSync(cfgEvil, s.paths.configRoot, linkType);
+    assert.throws(() => recoverInterruptedInstall(maintenancePaths(s.home)), /目录已更改/);
+    assert.equal(existsSync(markerPath), true, 'recovery marker must stay intact when config target changed');
+    assert.equal(existsSync(backupDir), true, 'backup must stay intact when config target changed');
+    assert.equal(readFileSync(join(cfgEvil, 'sentinel.txt'), 'utf8'), 'untouched');
+
+    unlinkSync(s.paths.configRoot);
+    renameSync(savedCfg, s.paths.configRoot);
+    assert.equal(updateStatus(s.home).status, 'rolled-back');
+    assert.equal(existsSync(markerPath), false);
+    assert.equal(JSON.parse(readFileSync(join(s.paths.installed, 'plugin.json'), 'utf8')).version, older.version);
+    assert.equal(JSON.parse(readFileSync(s.paths.config, 'utf8')).plugins['agy-powertools'].enabled, true);
+
+    // Linked brain directory is skipped before readdirSync and reported once in retained
+    const externalBrain = join(s.root, 'external-brain');
+    const brainLogs = join(externalBrain, 'conv-99', '.system_generated', 'logs');
+    mkdirSync(brainLogs, { recursive: true });
+    const externalTelemetry = join(brainLogs, 'powertools-telemetry.jsonl');
+    writeFileSync(externalTelemetry, JSON.stringify({ pluginId: 'agy-powertools' }));
+    symlinkSync(externalBrain, join(agA, 'brain'), linkType);
+
+    const uninstalled = await uninstallPlugin({ home: s.home, purge: true, stop });
+    assert.equal(uninstalled.removed, true);
+    assert.deepEqual(uninstalled.retained, [pinned.brain]);
+    assert.equal(existsSync(externalTelemetry), true, 'must not delete telemetry through a symlinked brain dir');
   } finally {
+    s.clean();
+  }
+
+  // 2. Relocated config inside a git repository fails closed on both installPlugin and uninstallPlugin
+  const sGit = sandbox();
+  try {
+    const dotfilesRepo = join(sGit.root, 'dotfiles-repo');
+    const repoCfg = join(dotfilesRepo, 'gemini-config');
+    mkdirSync(join(dotfilesRepo, '.git'), { recursive: true });
+    renameSync(sGit.paths.configRoot, repoCfg);
+    writePackage(older, join(repoCfg, 'plugins', 'agy-powertools'));
+    symlinkSync(repoCfg, sGit.paths.configRoot, linkType);
+
+    await assert.rejects(() => installPlugin({ bundle: original, home: sGit.home, stop }), /源码仓库/);
+    await assert.rejects(() => uninstallPlugin({ home: sGit.home, stop }), /源码仓库/);
+    assert.equal(existsSync(join(repoCfg, 'plugins', 'agy-powertools', 'plugin.json')), true);
+  } finally {
+    sGit.clean();
+  }
+});
+
+test('Issue #336: cross-device EXDEV between config and relocated antigravity supports CLI upgrade, worker in-place replacement, rollback, and interrupted recovery', async t => {
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const s = sandbox();
+  const realRenameSync = fs.renameSync;
+  let mockRename;
+  try {
+    const externalCfg = join(s.root, 'vol-internal-config');
+    const externalAg = join(s.root, 'vol-external-antigravity');
+    renameSync(s.paths.configRoot, externalCfg);
+    mkdirSync(externalAg, { recursive: true });
+    symlinkSync(externalCfg, s.paths.configRoot, linkType);
+    symlinkSync(externalAg, s.paths.antigravityRoot, linkType);
+
+    const realCfg = realpathSync.native(externalCfg), realAg = realpathSync.native(externalAg);
+    const whichVolume = p => {
+      const resolved = resolve(p);
+      if (resolved.startsWith(realCfg)) return 'cfg';
+      if (resolved.startsWith(realAg)) return 'ag';
+      return 'other';
+    };
+    let failNextConfigRename = false;
+    let pinnedConfigTarget = '';
+    mockRename = t.mock.method(fs, 'renameSync', (from, to) => {
+      if (failNextConfigRename && pinnedConfigTarget && resolve(to) === pinnedConfigTarget) {
+        failNextConfigRename = false;
+        throw Object.assign(new Error('simulated crash during setPlugin atomicJson'), { code: 'EIO' });
+      }
+      if (whichVolume(from) !== whichVolume(to)) {
+        throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' });
+      }
+      return realRenameSync(from, to);
+    });
+    syncBuiltinESMExports();
+
+    // 1. CLI fresh install + CLI upgrade across EXDEV (copy + removeOwnedTree) + CLI verify-failure rollback
+    await installPlugin({ bundle: older, home: s.home, stop });
+    const cliUpgrade = await installPlugin({ bundle: original, home: s.home, stop });
+    assert.equal(cliUpgrade.replacement, 'directory');
+    assert.equal(JSON.parse(readFileSync(join(realCfg, 'plugins', 'agy-powertools', 'plugin.json'), 'utf8')).version, original.version);
+
+    await assert.rejects(
+      () => installPlugin({ bundle: newer, home: s.home, stop, verify: async () => { throw Error('cli verify failed'); } }),
+      err => err.rolledBack === true
+    );
+    assert.equal(JSON.parse(readFileSync(join(realCfg, 'plugins', 'agy-powertools', 'plugin.json'), 'utf8')).version, original.version);
+
+    // 2. Worker upgrade (recoverOnInterrupt: true) across EXDEV switches to in-place synchronize + supports rollback
+    const workerUpgrade = await installPlugin({ bundle: newer, home: s.home, stop, recoverOnInterrupt: true });
+    assert.equal(workerUpgrade.replacement, 'in-place');
+    assert.equal(JSON.parse(readFileSync(join(realCfg, 'plugins', 'agy-powertools', 'plugin.json'), 'utf8')).version, newer.version);
+
+    await assert.rejects(
+      () => installPlugin({ bundle: older, home: s.home, stop, recoverOnInterrupt: true, verify: async () => { throw Error('worker verify failed'); } }),
+      err => err.rolledBack === true
+    );
+    assert.equal(JSON.parse(readFileSync(join(realCfg, 'plugins', 'agy-powertools', 'plugin.json'), 'utf8')).version, newer.version);
+
+    // 3. Synchronous recoverInterruptedInstall directory restore across EXDEV keeps backup intact until marker commit
+    const pinned = maintenancePaths(s.home);
+    pinnedConfigTarget = resolve(pinned.config);
+    const recId = '22222222-3333-4444-8555-666666666666';
+    const backupDir = join(pinned.data, 'backups', recId, 'plugin');
+    const markerPath = join(pinned.data, 'install-recovery.json');
+    writePackage(older, backupDir);
+    atomicJson(pinned.config, { plugins: { 'agy-powertools': { enabled: false } } });
+    atomicJson(markerPath, {
+      id: recId,
+      previous: { enabled: true },
+      replacement: 'directory',
+      hadInstallation: true,
+      expectedRoot: pinned.root,
+      expectedConfigRoot: pinned.configRoot,
+      expectedAntigravityRoot: pinned.antigravityRoot
+    });
+    // Remove current installed tree first so we prove cpSync actually copied backup -> installed before setPlugin threw
+    rmSync(pinned.installed, { recursive: true, force: true });
+    failNextConfigRename = true;
+    assert.throws(() => recoverInterruptedInstall(pinned), /simulated crash during setPlugin/);
+    assert.equal(existsSync(join(realCfg, 'plugins', 'agy-powertools', 'plugin.json')), true, 'cpSync must have populated installed before setPlugin failed');
+    assert.equal(existsSync(backupDir), true, 'EXDEV backup must survive after cpSync when setPlugin fails before marker commit');
+    assert.equal(existsSync(markerPath), true);
+
+    // Seed partial/stale content in installed; second recovery replaces installed from intact backup, restores registration, and removes backup + marker
+    writeFileSync(join(pinned.installed, 'partial.txt'), 'interrupted');
+    assert.equal(recoverInterruptedInstall(pinned), true);
+    assert.equal(JSON.parse(readFileSync(join(realCfg, 'plugins', 'agy-powertools', 'plugin.json'), 'utf8')).version, older.version);
+    assert.equal(existsSync(join(realCfg, 'plugins', 'agy-powertools', 'partial.txt')), false);
+    assert.equal(JSON.parse(readFileSync(pinned.config, 'utf8')).plugins['agy-powertools'].enabled, true);
+    assert.equal(existsSync(backupDir), false);
+    assert.equal(existsSync(markerPath), false);
+  } finally {
+    mockRename?.mock.restore();
+    syncBuiltinESMExports();
     s.clean();
   }
 });
