@@ -4084,6 +4084,8 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   assert.ok(ui.collectText(subRow).includes('子智能体 (Powertools)'));
   assert.equal(ui.collectText(ui.find(subRow, 'agy-inline-beta-tag')).trim(), '(Beta)');
   assert.equal(ui.find(tree, 'agy-setting-row-externalSubagentsOptions'), null, 'Drawer hidden when externalSubagents is false');
+  assert.equal(ui.find(subRow, 'agy-external-subagents-summary'), null);
+  assert.equal(ui.find(subRow, 'agy-external-subagents-toggle'), null);
 
   // Enabling external subagents reveals the profile drawer
   ui.find(tree, 'agy-setting-externalSubagents').props.onCheckedChange(true);
@@ -4094,7 +4096,20 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   await new Promise(r => setImmediate(r));
   let drawer = ui.find(tree, 'agy-setting-row-externalSubagentsOptions');
   assert.ok(drawer, 'Drawer must appear when externalSubagents is true');
-  assert.equal(drawer.props.className, 'pt-bubble-panel');
+  assert.equal(drawer.props.className, 'pt-bubble-panel pt-ext-panel');
+  const collapseDrawer = ui.find(tree, 'agy-external-subagents-toggle');
+  assert.equal(collapseDrawer.props['aria-expanded'], true);
+  assert.equal(ui.collectText(collapseDrawer), '收起');
+  collapseDrawer.props.onClick();
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-setting-row-externalSubagentsOptions'), null);
+  assert.equal(ui.collectText(ui.find(tree, 'agy-external-subagents-summary')), '自动选择');
+  const openDrawer = ui.find(tree, 'agy-external-subagents-toggle');
+  assert.equal(openDrawer.props['aria-expanded'], false);
+  assert.equal(ui.collectText(openDrawer), '配置');
+  openDrawer.props.onClick();
+  tree = ui.renderSettings();
+  drawer = ui.find(tree, 'agy-setting-row-externalSubagentsOptions');
   assert.equal(ui.find(drawer, 'agy-external-cli-bar'), null, 'CLI bar must be removed');
   assert.equal(ui.find(drawer, 'agy-setting-row-externalReasoningEffort'), null, 'Reasoning effort selector must be removed');
   assert.equal(ui.find(drawer, 'agy-setting-row-codexModelOverride'), null, 'Codex override row must be removed');
@@ -4108,6 +4123,7 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'prov-2::claude-sonnet-4.5' });
 
   tree = ui.renderSettings();
+  assert.equal(ui.collectText(ui.find(tree, 'agy-external-subagents-summary')), 'Claude Proxy / claude-sonnet-4.5');
   ui.find(tree, 'agy-setting-externalWorkerTarget').props.onClick();
   tree = ui.renderSettings();
   const picker = ui.find(tree, 'agy-external-target-picker');
@@ -4172,7 +4188,8 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   ui.find(tree, 'agy-ext-tier-tab-fast').props.onClick();
   tree = ui.renderSettings();
   assert.equal(ui.find(tree, 'agy-ext-tier-tab-fast').props['aria-pressed'], true);
-  assert.match(ui.collectText(ui.find(tree, 'agy-ext-tier-full-access-warning')), /默认/);
+  assert.ok(ui.find(tree, 'agy-setting-externalFastPermission-warning'));
+  assert.equal(ui.find(tree, 'agy-ext-tier-full-access-warning'), null);
   assert.match(ui.collectText(ui.find(tree, 'agy-setting-externalWorkerAgent')), /跟随默认/);
   assert.equal(ui.find(tree, 'agy-setting-externalFastWorkerTarget'), null);
   assert.ok(ui.find(tree, 'agy-setting-externalFastCodexEffort'));
@@ -4183,13 +4200,18 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   ui.find(tree, 'agy-setting-externalFastPermission-read-only').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { externalFastPermission: 'read-only' });
   tree = ui.renderSettings();
-  assert.ok(ui.findAll(ui.find(tree, 'agy-ext-tier-tab-fast'), node => node.props?.['aria-label'] === '已自定义').length);
+  assert.equal(ui.find(tree, 'agy-setting-externalFastPermission-warning'), null);
+  assert.match(ui.collectText(ui.find(tree, 'agy-ext-tier-full-access-warning')), /默认/);
+  const [fastDot] = ui.findAll(ui.find(tree, 'agy-ext-tier-tab-fast'), node => node.props?.className === 'pt-ext-tier-dot');
+  assert.equal(fastDot.props['aria-label'], '已自定义');
+  assert.equal(ui.collectText(ui.find(tree, 'agy-external-subagents-summary')), 'Codex / default (+1)');
   ui.find(tree, 'agy-ext-tier-tab-deep').props.onClick();
   tree = ui.renderSettings();
   ui.find(tree, 'agy-setting-externalWorkerAgent-prov-1').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { externalDeepWorkerTarget: 'prov-1::gpt-6.2-astra' });
   tree = ui.renderSettings();
   assert.equal(ui.find(tree, 'agy-setting-externalDeepCodexEffort'), null);
+  assert.equal(ui.collectText(ui.find(tree, 'agy-external-subagents-summary')), 'Codex / default (+2)');
   ui.find(tree, 'agy-ext-tier-tab-default').props.onClick();
   tree = ui.renderSettings();
   assert.ok(ui.find(tree, 'agy-setting-externalWorkerTarget'));
@@ -4718,6 +4740,10 @@ test('Powertools Subagents Context Ring, Context/Speed popovers, Codex terminal 
   let settingsTree = ui.renderSettings();
   ui.find(settingsTree, 'agy-settings-cat-beta').props.onClick();
   settingsTree = ui.renderSettings();
+  assert.equal(ui.find(settingsTree, 'agy-setting-row-externalSubagentsOptions'), null, 'An enabled section starts collapsed');
+  assert.equal(ui.collectText(ui.find(settingsTree, 'agy-external-subagents-summary')), '自动选择');
+  ui.find(settingsTree, 'agy-external-subagents-toggle').props.onClick();
+  settingsTree = ui.renderSettings();
   let drawer = ui.find(settingsTree, 'agy-setting-row-externalSubagentsOptions');
   assert.ok(drawer);
   flushEffects();
@@ -4875,6 +4901,8 @@ test('ExternalSubagentsSection shows Codex service tier selector with discovered
   // Hidden when target is Auto
   let settingsTree = ui.renderSettings();
   ui.find(settingsTree, 'agy-settings-cat-beta').props.onClick();
+  settingsTree = ui.renderSettings();
+  ui.find(settingsTree, 'agy-external-subagents-toggle').props.onClick();
   settingsTree = ui.renderSettings();
   let drawer = ui.find(settingsTree, 'agy-setting-row-externalSubagentsOptions');
   assert.ok(drawer);
@@ -5671,8 +5699,13 @@ test('OverviewExternalWorkers, DockedSubagentPane, and Settings isolate subagent
   let settingsTree = ui.renderSettings();
   ui.find(settingsTree, 'agy-settings-cat-beta').props.onClick();
   settingsTree = ui.renderSettings();
-  const openAllBtn = ui.find(settingsTree, 'agy-setting-open-all-subagents');
+  ui.find(settingsTree, 'agy-external-subagents-toggle').props.onClick();
+  settingsTree = ui.renderSettings();
+  const [tierRow] = ui.findAll(settingsTree, node => node.children?.some(child => child?.props?.className === 'pt-price-mode pt-ext-tier-bar'));
+  const openAllBtn = ui.find(tierRow, 'agy-setting-open-all-subagents');
   assert.ok(openAllBtn, 'Settings must expose entry to inspect all/legacy subagents');
+  assert.equal(openAllBtn.props['aria-label'], '全部会话');
+  assert.equal(openAllBtn.props['data-pt-tip'], '全部会话');
   openAllBtn.props.onClick();
   assert.deepEqual(openedTabs, ['subagents']);
 
@@ -6601,6 +6634,9 @@ test('PR #255: ExternalSubagentsSection preserves saved Codex effort, warns on u
     let tree = ui.renderSettings();
     ui.find(tree, 'agy-settings-cat-beta').props.onClick();
     tree = ui.renderSettings();
+    assert.equal(ui.find(tree, 'agy-setting-row-externalSubagentsOptions'), null);
+    assert.equal(ui.collectText(ui.find(tree, 'agy-external-subagents-summary')), 'Codex / '+workerTarget.slice('codex::'.length));
+    ui.find(tree, 'agy-external-subagents-toggle').props.onClick();
     for (const fn of runEffects.splice(0)) fn();
     return { ui };
   };
