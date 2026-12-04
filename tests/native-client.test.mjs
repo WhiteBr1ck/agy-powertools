@@ -1646,3 +1646,48 @@ test('running conversations expose named real side questions with individual sta
   summaries['sq-run'].terminationReason = 2;
   assert.deepEqual(Array.from(adapter.runningConversations()[0].sideQuestions, item => item.id), ['sq-wait']);
 });
+
+test('autoArchiveCandidates selects only stale idle top-level conversations and sorts oldest-first', () => {
+  const nowMs = Date.UTC(2026, 11, 4, 12, 0, 0);
+  const daySec = 86400;
+  const nowSec = Math.floor(nowMs / 1000);
+  const summaries = {
+    'stale-oldest': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec }, summary: 'Oldest' },
+    'stale-newer': { status: 1, lastModifiedTime: { seconds: nowSec - 10 * daySec }, annotations: { title: 'Newer stale' } },
+    'recent-viewed': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec }, annotations: { lastUserViewTime: { seconds: nowSec - 2 * daySec } } },
+    'recent-local': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec } },
+    'active-open': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec } },
+    'pinned-chat': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec }, annotations: { pinned: true } },
+    'starred-chat': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec }, annotations: { starred: true } },
+    'unread-chat': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec }, annotations: { markedAsUnread: true } },
+    'archived-chat': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec }, annotations: { archived: true } },
+    'killed-chat': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec }, killed: true },
+    'running-chat': { status: 2, lastModifiedTime: { seconds: nowSec - 20 * daySec } },
+    'waiting-chat': { status: 1, waitingSteps: [{}], lastModifiedTime: { seconds: nowSec - 20 * daySec } },
+    'not-idle-chat': { status: 1, notFullyIdle: true, terminationReason: 0, lastModifiedTime: { seconds: nowSec - 20 * daySec } },
+    'parent-with-sub': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec } },
+    'active-sub': { status: 2, parentConversationId: 'parent-with-sub', lastModifiedTime: { seconds: nowSec - 20 * daySec } },
+    'child-idle': { status: 1, parentConversationId: 'stale-oldest', lastModifiedTime: { seconds: nowSec - 20 * daySec } },
+    'auto-commit': { status: 1, trajectoryType: 23, lastModifiedTime: { seconds: nowSec - 20 * daySec } },
+    'no-timestamp': { status: 1 },
+    'skipped-chat': { status: 1, lastModifiedTime: { seconds: nowSec - 20 * daySec } }
+  };
+  const reduxStore = {
+    getState: () => ({
+      trajectorySummaries: { summaries },
+      conversation: { localLastViewedTimes: { 'recent-local': nowSec - daySec } }
+    }),
+    dispatch() {}
+  };
+  const value = { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'active-open', status: 1, turns: [] }) } } }, store: reduxStore };
+  const root = { '__reactFiber$fixture': { tag: 10, type: {}, memoizedProps: { value }, return: null } };
+  const context = vm.createContext({
+    location: { pathname: '/c/active-open' },
+    document: { querySelector: () => root, querySelectorAll: () => [] }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.autoArchiveCandidates(0, { nowMs }))), []);
+  const res = JSON.parse(JSON.stringify(adapter.autoArchiveCandidates(7, { nowMs, activeId: 'active-open', skipIds: new Set(['skipped-chat']) })));
+  assert.deepEqual(res.map(item => item.id), ['stale-oldest', 'stale-newer']);
+});

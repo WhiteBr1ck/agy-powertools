@@ -751,6 +751,20 @@ test('every pack covers the native catalog, static UI calls, and sidebar menus',
       assert.notEqual(renderedPrice, `Price per 1M tokens (${cur})`, `${lang} dynamic price header untranslated for ${cur}`);
       assert.doesNotMatch(renderedPrice, /[\u00b7\u2022\u2027\u30fb]/u, `${lang} forbidden dot in price header for ${cur}`);
     }
+    for (const key of [
+      'Auto-archive inactive chats',
+      'Disabled by default. Automatically archive idle chats untouched for the selected number of days. Pinned, starred, active, open, and manually marked-unread chats are skipped.',
+      'Auto-archived inactive chats',
+      'Off',
+      '3 days',
+      '7 days',
+      '14 days',
+      '30 days',
+      '60 days',
+      '90 days'
+    ]) {
+      assert.ok(typeof pack.uiEntries[key] === 'string' && pack.uiEntries[key].trim().length > 0, `${lang} missing auto-archive key: ${key}`);
+    }
   }
 });
 

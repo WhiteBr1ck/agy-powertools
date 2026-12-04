@@ -1477,3 +1477,30 @@ test('sidebarRunningGroupKeepRead defaults off for existing settings and exports
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('autoArchiveInactiveDays defaults off, validates allowed presets, and stays non-portable', () => {
+  const key = 'autoArchiveInactiveDays';
+  assert.equal(DEFAULT_SETTINGS[key], 0);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has(key), true);
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-auto-archive-'));
+  try {
+    const store = createSettingsStore(dir);
+    assert.equal(store.get()[key], 0);
+    for (const valid of [0, 3, 7, 14, 30, 60, 90]) {
+      assert.equal(store.set({ [key]: valid })[key], valid);
+      assert.equal(createSettingsStore(dir).get()[key], valid);
+    }
+    for (const invalid of [-1, 5, '7', 100, NaN, true]) {
+      assert.throws(() => store.set({ [key]: invalid }), /设置/);
+    }
+    store.set({ [key]: 14 });
+    const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.19.14' });
+    assert.equal(Object.hasOwn(exported.settings, key), false);
+    exported.settings[key] = 7;
+    const imported = sanitizeImportedSettings(exported);
+    assert.equal(Object.hasOwn(imported.patch, key), false);
+    assert.ok(imported.skippedKeys.includes(key));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
