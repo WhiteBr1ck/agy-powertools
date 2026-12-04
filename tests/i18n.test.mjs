@@ -2394,10 +2394,11 @@ test('external browser settings labels translate in all supported languages', ()
     MutationObserver: class { observe() {} disconnect() {} } });
   vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
   for (const language of SUPPORTED_LANGUAGES) {
-    context.__agyLocalePack = getLocalePack(language);
+    const pack = getLocalePack(language);
+    context.__agyLocalePack = pack;
     for (const [, zh, en] of keys) {
       const expected = language === 'zh-CN' ? zh : language === 'zh-TW' ? toZhTw(zh) : language === 'en' ? en
-        : getLocalePack(language).uiEntries[en];
+        : pack.entries[en] ?? pack.uiEntries[en];
       assert.ok(expected, `${language}: ${en}`);
       assert.equal(context.__agyI18n.uiText(zh, en, language), expected);
       assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u);

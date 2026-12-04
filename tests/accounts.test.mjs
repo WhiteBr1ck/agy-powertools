@@ -19,6 +19,7 @@ import {
 } from '../lib/account-helpers.mjs';
 import { createAccountsStore } from '../lib/accounts.mjs';
 import { createQuotaTracker } from '../lib/quota.mjs';
+import { EXTERNAL_BROWSER_DEFAULTS } from '../lib/settings.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 
 function createFakeVault(initial = {}, hashOf = v => `H_${String(v)}`) {
@@ -4779,6 +4780,86 @@ test('Powertools Subagents Context Ring, Context/Speed popovers, Codex terminal 
   assert.equal(ui.find(settingsTree, 'agy-ext-picker-section-codex'), null, 'Codex section hidden when codex.available is false');
   assert.ok(ui.find(settingsTree, 'agy-ext-picker-section-providers'));
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(settingsTree)), false);
+});
+
+test('External browser settings start collapsed and show a live driver and permission summary', () => {
+  const ui = createPanelHarness(null, {
+    ...EXTERNAL_BROWSER_DEFAULTS,
+    language: 'zh-CN',
+    externalBrowserEnabled: true,
+    externalBrowserDriver: 'ego-browser'
+  });
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  let tree = ui.renderSettings();
+  const row = ui.find(tree, 'agy-setting-row-externalBrowserEnabled');
+  const summary = ui.find(row, 'agy-external-browser-summary');
+  const configure = ui.find(row, 'agy-external-browser-toggle');
+  assert.equal(summary.props.className, 'pt-proxy-cand-tag');
+  assert.equal(ui.collectText(summary), 'ego-lite / 只读');
+  assert.equal(ui.collectText(configure), '配置');
+  assert.equal(configure.props['aria-expanded'], false);
+  assert.equal(ui.find(tree, 'agy-external-browser-options'), null);
+
+  configure.props.onClick();
+  tree = ui.renderSettings();
+  const drawer = ui.find(tree, 'agy-external-browser-options');
+  const grid = drawer.children[0];
+  assert.equal(drawer.type, 'div');
+  assert.equal(grid.props.className, 'pt-ext-grid');
+  assert.ok(ui.find(grid.children[0], 'agy-setting-externalBrowserDriver'));
+  assert.ok(ui.find(grid.children[1], 'agy-setting-externalBrowserPermission'));
+  for (const key of ['externalBrowserDefaultRule', 'externalBrowserExposeToSubagents']) {
+    const subrow = ui.find(drawer, `agy-setting-row-${key}`);
+    assert.equal(subrow.props.className, 'pt-bubble-head pt-beam-subrow pt-sub-toggle-row');
+    assert.ok(ui.find(subrow, `agy-setting-${key}`));
+  }
+  assert.equal(ui.findAll(drawer, node => node.props?.role === 'alert').length, 0);
+
+  ui.find(drawer, 'agy-setting-externalBrowserPermission-interactive').props.onClick();
+  tree = ui.renderSettings();
+  assert.equal(ui.collectText(ui.find(tree, 'agy-external-browser-summary')), 'ego-lite / 完整交互');
+  assert.equal(ui.find(tree, 'agy-external-browser-options').children[1].props.role, 'alert');
+
+  ui.find(tree, 'agy-setting-externalBrowserDriver-chromium-cdp').props.onClick();
+  tree = ui.renderSettings();
+  const cdpDrawer = ui.find(tree, 'agy-external-browser-options');
+  assert.equal(ui.collectText(ui.find(tree, 'agy-external-browser-summary')), 'Chromium (CDP) / 完整交互');
+  assert.ok(ui.find(cdpDrawer, 'agy-setting-externalBrowserCdpUrl'));
+  assert.ok(ui.find(cdpDrawer, 'agy-external-browser-login'));
+  assert.ok(ui.find(cdpDrawer.children.at(-1), 'agy-external-browser-test'));
+
+  const collapse = ui.find(tree, 'agy-external-browser-toggle');
+  assert.equal(ui.collectText(collapse), '收起');
+  assert.equal(collapse.props['aria-expanded'], true);
+  collapse.props.onClick();
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-external-browser-options'), null);
+  assert.equal(ui.find(tree, 'agy-external-browser-toggle').props['aria-expanded'], false);
+});
+
+test('Turning on the external browser switch opens its settings immediately', () => {
+  const changes = [];
+  const ui = createPanelHarness(null, { ...EXTERNAL_BROWSER_DEFAULTS, language: 'en' }, {
+    onChange: patch => changes.push({ ...patch })
+  });
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  let tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-external-browser-summary'), null);
+  assert.equal(ui.find(tree, 'agy-external-browser-toggle'), null);
+  assert.equal(ui.find(tree, 'agy-external-browser-options'), null);
+
+  ui.find(tree, 'agy-setting-externalBrowserEnabled').props.onCheckedChange(true);
+  assert.deepEqual(changes.at(-1), { externalBrowserEnabled: true });
+  tree = ui.renderSettings();
+  assert.equal(ui.collectText(ui.find(tree, 'agy-external-browser-summary')), 'Auto / Read-only');
+  assert.equal(ui.collectText(ui.find(tree, 'agy-external-browser-toggle')), 'Collapse');
+  assert.ok(ui.find(tree, 'agy-external-browser-options'));
+
+  ui.find(tree, 'agy-setting-externalBrowserEnabled').props.onCheckedChange(false);
+  assert.deepEqual(changes.at(-1), { externalBrowserEnabled: false });
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-external-browser-options'), null);
+  assert.equal(ui.find(tree, 'agy-external-browser-toggle'), null);
 });
 
 test('ExternalSubagentsSection shows Codex service tier selector with discovered tiers + presets, updates setting, and clears on switching away from Codex', async () => {
