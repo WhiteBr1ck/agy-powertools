@@ -2813,6 +2813,1145 @@ test('resolveParentConversationId disambiguates concurrent identical requests cl
   }
 });
 
+test('Issue #325: truncated transcript.jsonl falls back lazily to transcript_full.jsonl across direct, namespaced, and call_mcp_tool wrappers under multi-conversation concurrency', async () => {
+  const tmp = makeTempDir('agy-ext-issue325-trunc-');
+  try {
+    const appDataDir = join(tmp.dir, 'app');
+    const dataDir = join(appDataDir, 'plugin_data', 'agy-powertools');
+    const wsShared = join(tmp.dir, 'repo-shared');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(wsShared, { recursive: true });
+
+    const nowMs = Date.now();
+    const compactTruncate = (value, keepChars = 1800) => {
+      const encoded = JSON.stringify(value);
+      const cut = encoded.slice(0, keepChars);
+      const omitted = Math.max(1, Buffer.byteLength(encoded, 'utf8') - Buffer.byteLength(cut, 'utf8'));
+      return `${cut}\n<truncated ${omitted} bytes>`;
+    };
+
+    const writeTranscriptPair = (convId, compactSteps, fullSteps = null, { ageMs = 0, crlf = false, trailingNewline = true } = {}) => {
+      const logDir = join(appDataDir, 'brain', convId, '.system_generated', 'logs');
+      mkdirSync(logDir, { recursive: true });
+      const joiner = crlf ? '\r\n' : '\n';
+      const suffix = trailingNewline ? joiner : '';
+      const compactPath = join(logDir, 'transcript.jsonl');
+      writeFileSync(compactPath, compactSteps.map(s => JSON.stringify(s)).join(joiner) + suffix, 'utf8');
+      if (fullSteps !== null) {
+        const fullPath = join(logDir, 'transcript_full.jsonl');
+        writeFileSync(fullPath, fullSteps.map(s => (typeof s === 'string' ? s : JSON.stringify(s))).join(joiner) + suffix, 'utf8');
+        if (ageMs > 0) {
+          const ts = new Date(nowMs - ageMs);
+          utimesSync(fullPath, ts, ts);
+        }
+      }
+      if (ageMs > 0) {
+        const ts = new Date(nowMs - ageMs);
+        utimesSync(compactPath, ts, ts);
+      }
+    };
+
+    // Host state matching Issue #325: 2 concurrent running conversations, only focused conv-a in windows with empty cwd
+    writeActiveConversationContext(dataDir, {
+      activeConversationId: 'conv-run-a',
+      runningConversationIds: ['conv-run-a', 'conv-run-b'],
+      windows: [
+        { targetId: 'w1', conversationId: 'conv-run-a', focused: true, cwd: '', updatedAt: nowMs }
+      ],
+      updatedAt: nowMs
+    });
+
+    writeTranscriptPair(
+      'conv-run-a',
+      [
+        { step_index: 0, type: 'USER_INPUT', content: 'Work in A' },
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T03:50:00Z',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm run lint"' } }]
+        }
+      ],
+      [
+        { step_index: 0, type: 'USER_INPUT', content: 'Work in A' },
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T03:50:00Z',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm run lint' } }]
+        }
+      ],
+      { ageMs: 300 }
+    );
+
+    const longPromptB = `${'Audit subsystem architecture and trace parentConversationId propagation.\n'.repeat(45)}Final target marker: CONV_B_UNIQUE_TAIL_325`;
+    assert.ok(longPromptB.length > 3200);
+
+    // 1a. call_mcp_tool wrapper with truncated Arguments in compact transcript and string Arguments in full transcript
+    const fullWrapperArgsStr = JSON.stringify({ prompt: longPromptB, role: 'Deep Auditor', cwd: wsShared });
+    writeTranscriptPair(
+      'conv-run-b',
+      [
+        { step_index: 0, type: 'USER_INPUT', content: 'Audit B' },
+        {
+          step_index: 7,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T03:50:01Z',
+          truncated_fields: ['thinking', 'tool_calls'],
+          tool_calls: [{
+            name: 'call_mcp_tool',
+            args: {
+              ServerName: JSON.stringify('agy-powertools_external'),
+              ToolName: JSON.stringify('external_worker_run'),
+              Arguments: compactTruncate(fullWrapperArgsStr, 1500)
+            }
+          }]
+        }
+      ],
+      [
+        { step_index: 0, type: 'USER_INPUT', content: 'Audit B' },
+        {
+          step_index: 7,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T03:50:01Z',
+          tool_calls: [{
+            name: 'call_mcp_tool',
+            args: {
+              ServerName: 'agy-powertools_external',
+              ToolName: 'external_worker_run',
+              Arguments: fullWrapperArgsStr
+            }
+          }]
+        }
+      ],
+      { ageMs: 200 }
+    );
+
+    assert.equal(
+      resolveParentConversationId({ prompt: longPromptB, role: 'Deep Auditor', cwd: wsShared, dataDir, appDataDir, now: () => nowMs }),
+      'conv-run-b',
+      'Truncated call_mcp_tool wrapper must recover full Arguments from transcript_full.jsonl'
+    );
+
+    // 1b. call_mcp_tool wrapper with object Arguments in transcript_full.jsonl
+    writeTranscriptPair(
+      'conv-run-b',
+      [
+        {
+          step_index: 8,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T03:50:02Z',
+          truncated_fields: ['tool_calls'],
+          tool_calls: [{
+            name: 'call_mcp_tool',
+            args: {
+              ServerName: JSON.stringify('agy-powertools_external'),
+              ToolName: JSON.stringify('external_worker_run'),
+              Arguments: compactTruncate(fullWrapperArgsStr, 1400)
+            }
+          }]
+        }
+      ],
+      [
+        {
+          step_index: 8,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T03:50:02Z',
+          tool_calls: [{
+            name: 'call_mcp_tool',
+            args: {
+              ServerName: 'agy-powertools_external',
+              ToolName: 'external_worker_run',
+              Arguments: { prompt: longPromptB, role: 'Deep Auditor', cwd: wsShared }
+            }
+          }]
+        }
+      ],
+      { ageMs: 200 }
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: longPromptB, role: 'Deep Auditor', cwd: wsShared, dataDir, appDataDir, now: () => nowMs }),
+      'conv-run-b'
+    );
+
+    // 1c. Namespaced direct MCP tool call + marker-only truncation detection (when truncated_fields is omitted)
+    writeTranscriptPair(
+      'conv-run-b',
+      [
+        {
+          step_index: 9,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T03:50:03Z',
+          tool_calls: [{
+            name: 'mcp_agy-powertools_external_external_worker_run',
+            args: {
+              prompt: compactTruncate(longPromptB, 1600),
+              role: JSON.stringify('Deep Auditor'),
+              cwd: JSON.stringify(wsShared)
+            }
+          }]
+        }
+      ],
+      [
+        {
+          step_index: 9,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T03:50:03Z',
+          tool_calls: [{
+            name: 'mcp_agy-powertools_external_external_worker_run',
+            args: {
+              prompt: longPromptB,
+              role: 'Deep Auditor',
+              cwd: wsShared
+            }
+          }]
+        }
+      ],
+      { ageMs: 200 }
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: longPromptB, role: 'Deep Auditor', cwd: wsShared, dataDir, appDataDir, now: () => nowMs }),
+      'conv-run-b',
+      'Direct namespaced MCP call with anchored truncation suffix must resolve via transcript_full.jsonl'
+    );
+
+    // 1d. Direct bare external_worker_run with truncated_fields: ['tool_calls']
+    writeTranscriptPair(
+      'conv-run-b',
+      [
+        {
+          step_index: 9,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T03:50:04Z',
+          truncated_fields: ['tool_calls'],
+          tool_calls: [{
+            name: 'external_worker_run',
+            args: {
+              prompt: compactTruncate(longPromptB, 1500),
+              role: JSON.stringify('Deep Auditor'),
+              cwd: JSON.stringify(wsShared)
+            }
+          }]
+        }
+      ],
+      [
+        {
+          step_index: 9,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T03:50:04Z',
+          tool_calls: [{
+            name: 'external_worker_run',
+            args: {
+              prompt: longPromptB,
+              role: 'Deep Auditor',
+              cwd: wsShared
+            }
+          }]
+        }
+      ],
+      { ageMs: 200 }
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: longPromptB, role: 'Deep Auditor', cwd: wsShared, dataDir, appDataDir, now: () => nowMs }),
+      'conv-run-b'
+    );
+
+    // 2. Shared >120-char preamble across concurrent conversations: exact full prompt (pScore=100) beats prefix-only (pScore=80) even with role+cwd bonus
+    const sharedPreamble = 'Shared multi-conversation system preamble for worker dispatch.\n'.repeat(40);
+    const promptVariantA = `${sharedPreamble}\nTarget module: MODULE_ALPHA_ONLY`;
+    const promptVariantB = `${sharedPreamble}\nTarget module: MODULE_BETA_EXACT`;
+    writeTranscriptPair(
+      'conv-run-a',
+      [{
+        step_index: 10,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{
+          name: 'external_worker_run',
+          args: {
+            prompt: compactTruncate(promptVariantA, 1500),
+            role: JSON.stringify('External Worker'),
+            cwd: JSON.stringify(wsShared)
+          }
+        }]
+      }],
+      [{
+        step_index: 10,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{
+          name: 'external_worker_run',
+          args: { prompt: promptVariantA, role: 'External Worker', cwd: wsShared }
+        }]
+      }],
+      { ageMs: 150 }
+    );
+    writeTranscriptPair(
+      'conv-run-b',
+      [{
+        step_index: 10,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [
+          {
+            name: 'external_worker_run',
+            args: { prompt: compactTruncate(`${sharedPreamble}\nEarlier sibling call`, 1500), cwd: JSON.stringify(wsShared) }
+          },
+          {
+            name: 'external_worker_run',
+            args: { prompt: compactTruncate(promptVariantB, 1500) }
+          }
+        ]
+      }],
+      [{
+        step_index: 10,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { name: 'external_worker_run', args: { prompt: `${sharedPreamble}\nEarlier sibling call`, cwd: wsShared } },
+          { name: 'external_worker_run', args: { prompt: promptVariantB } }
+        ]
+      }],
+      { ageMs: 250 }
+    );
+    assert.equal(
+      resolveParentConversationId({
+        prompt: promptVariantB,
+        role: 'External Worker',
+        cwd: wsShared,
+        dataDir,
+        appDataDir,
+        now: () => nowMs
+      }),
+      'conv-run-b',
+      'Exact full-transcript match in conv-run-b must beat shared-prefix + role + cwd match in conv-run-a'
+    );
+
+    // Concurrent identical 3KB truncated prompts across conv-run-a and conv-run-b must tie and return ''
+    writeTranscriptPair(
+      'conv-run-a',
+      [{
+        step_index: 11,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: compactTruncate(promptVariantB, 1500), cwd: JSON.stringify(wsShared) } }]
+      }],
+      [{
+        step_index: 11,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: promptVariantB, cwd: wsShared } }]
+      }],
+      { ageMs: 400 }
+    );
+    writeTranscriptPair(
+      'conv-run-b',
+      [{
+        step_index: 11,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: compactTruncate(promptVariantB, 1500), cwd: JSON.stringify(wsShared) } }]
+      }],
+      [{
+        step_index: 11,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: promptVariantB, cwd: wsShared } }]
+      }],
+      { ageMs: 100 }
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: promptVariantB, cwd: wsShared, dataDir, appDataDir, now: () => nowMs }),
+      '',
+      'Concurrent identical long prompts across two running conversations must return unscoped'
+    );
+
+    // 3. Source-aware decoding: JSON-object, JSON-array, quoted prompts, double-encoded compact wrapper, and literal <truncated ...> text
+    for (const trickyPrompt of [
+      `{"task":"audit","payload":"${'x'.repeat(2600)}"}`,
+      `["item1","${'y'.repeat(2600)}"]`,
+      `"${'Quoted body '.repeat(240)}"`,
+      `${'C:\\\\Users\\\\dev\\\\repo\\\\src\\\\index.ts\\n'.repeat(110)}BACKSLASH_EXACT`
+    ]) {
+      writeTranscriptPair(
+        'conv-run-b',
+        [{
+          step_index: 12,
+          type: 'PLANNER_RESPONSE',
+          truncated_fields: ['tool_calls'],
+          tool_calls: [{ name: 'external_worker_run', args: { prompt: compactTruncate(trickyPrompt, 1200) } }]
+        }],
+        [{
+          step_index: 12,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [{ name: 'external_worker_run', args: { prompt: trickyPrompt } }]
+        }],
+        { ageMs: 100 }
+      );
+      assert.equal(
+        resolveParentConversationId({ prompt: trickyPrompt, dataDir, appDataDir, now: () => nowMs }),
+        'conv-run-b',
+        `Native full-transcript prompt must not be double-decoded: ${trickyPrompt.slice(0, 24)}`
+      );
+    }
+
+    // Complete double-encoded compact call_mcp_tool + literal "\n<truncated 12 bytes>" inside prompt text (no truncation flag)
+    const literalTruncTextPrompt = 'Explain why logs show:\n<truncated 12 bytes>';
+    writeTranscriptPair(
+      'conv-run-b',
+      [{
+        step_index: 13,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: JSON.stringify('agy-powertools_external'),
+            ToolName: JSON.stringify('external_worker_run'),
+            Arguments: JSON.stringify(JSON.stringify({ prompt: literalTruncTextPrompt }))
+          }
+        }]
+      }],
+      null,
+      { ageMs: 100 }
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: literalTruncTextPrompt, dataDir, appDataDir, now: () => nowMs }),
+      'conv-run-b',
+      'Double-encoded compact wrapper with literal <truncated N bytes> text must unwrap cleanly without full transcript'
+    );
+
+    // 4. Subagent root remapping + end-to-end MCP running worker status scoping
+    const subPrompt = `${'Subagent delegated deep verification prompt.\n'.repeat(80)}SUB_TAIL_325`;
+    writeActiveConversationContext(dataDir, {
+      activeConversationId: 'conv-run-a',
+      runningConversationIds: ['conv-run-a', 'conv-run-b'],
+      subagentParents: { 'native-sub-325': 'conv-run-b' },
+      windows: [
+        { targetId: 'w1', conversationId: 'conv-run-a', focused: true, cwd: wsShared, updatedAt: nowMs }
+      ],
+      updatedAt: nowMs
+    });
+    writeTranscriptPair(
+      'native-sub-325',
+      [{
+        step_index: 4,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: compactTruncate(subPrompt, 1500), cwd: JSON.stringify(wsShared) } }]
+      }],
+      [{
+        step_index: 4,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: subPrompt, cwd: wsShared } }]
+      }],
+      { ageMs: 100 }
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: subPrompt, cwd: wsShared, dataDir, appDataDir, now: () => nowMs }),
+      'conv-run-b',
+      'Truncated call inside native subagent must read subagent transcript_full.jsonl and remap to root parent'
+    );
+
+    // End-to-end MCP external_worker_run while worker is actively running (no _meta)
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'prov_325::gpt-test',
+      externalPermission: 'read-only'
+    }), 'utf8');
+
+    let releaseTurn;
+    const turnGate = new Promise(r => { releaseTurn = r; });
+    const mockStore = {
+      list: () => [{ id: 'prov_325', name: 'Relay325', protocol: 'openai', baseUrl: 'https://r325.example/v1', apiKey: 'sk-test', models: ['gpt-test'] }],
+      get: id => (id === 'prov_325' ? { id: 'prov_325', name: 'Relay325', protocol: 'openai', baseUrl: 'https://r325.example/v1', apiKey: 'sk-test', models: ['gpt-test'] } : null),
+      resolveModel: () => ({ ok: true, protocol: 'openai', baseUrl: 'https://r325.example/v1', apiKey: 'sk-test', model: 'gpt-test', provider: { id: 'prov_325', name: 'Relay325' } })
+    };
+    const service = createExternalAgentService({
+      dataDir,
+      appDataDir,
+      providerStore: mockStore,
+      completeAgentTurnFn: async () => {
+        await turnGate;
+        return { ok: true, text: 'Completed 325', usage: { inputTokens: 50, outputTokens: 10, totalTokens: 60 } };
+      },
+      listCodexModelsFn: async () => ({ available: false, path: '', version: '', source: '', fromPath: false, hasCodexHome: false, defaultModel: '', defaultEffort: '', defaultContextWindow: null, models: [] })
+    });
+    const mcp = createExternalAgentMcpServer({ service, dataDir });
+
+    const mcpPrompt = `${'End-to-end MCP background worker prompt for Issue 325.\n'.repeat(70)}MCP_E2E_325`;
+    writeTranscriptPair(
+      'conv-run-b',
+      [{
+        step_index: 20,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: JSON.stringify('agy-powertools_external'),
+            ToolName: JSON.stringify('external_worker_run'),
+            Arguments: compactTruncate(JSON.stringify({ prompt: mcpPrompt, role: 'B Runner', cwd: wsShared }), 1400)
+          }
+        }]
+      }],
+      [{
+        step_index: 20,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: 'agy-powertools_external',
+            ToolName: 'external_worker_run',
+            Arguments: JSON.stringify({ prompt: mcpPrompt, role: 'B Runner', cwd: wsShared })
+          }
+        }]
+      }],
+      { ageMs: 50 }
+    );
+
+    const yieldRes = await mcp.handleToolCall({
+      name: 'external_worker_run',
+      arguments: { prompt: mcpPrompt, role: 'B Runner', cwd: wsShared, async: true }
+    });
+    const yieldPayload = JSON.parse(yieldRes.content[0].text);
+    assert.equal(yieldPayload.stillRunning, true);
+
+    // Wait briefly for live-status registration while worker is still running
+    await delay(30);
+    const liveB = service.getWorkerStatus({ conversationId: 'conv-run-b' });
+    const liveA = service.getWorkerStatus({ conversationId: 'conv-run-a' });
+    assert.deepEqual(liveB.active.map(w => w.sessionId), [yieldPayload.sessionId]);
+    assert.equal(liveB.active[0].parentConversationId, 'conv-run-b');
+    assert.deepEqual(liveA.active, []);
+
+    releaseTurn();
+    const waitRes = await mcp.handleToolCall({
+      name: 'external_worker_run',
+      arguments: { sessionId: yieldPayload.sessionId, waitOnly: true, waitMs: 5000 }
+    });
+    const waitPayload = JSON.parse(waitRes.content[0].text);
+    assert.equal(waitPayload.ok, true);
+    assert.equal(service.getSessionDetail({ sessionId: yieldPayload.sessionId }).session.parentConversationId, 'conv-run-b');
+    assert.deepEqual(service.getWorkerStatus({ conversationId: 'conv-run-b' }).recent.map(w => w.sessionId), [yieldPayload.sessionId]);
+    assert.deepEqual(service.getWorkerStatus({ conversationId: 'conv-run-a' }).recent, []);
+  } finally {
+    tmp.clean();
+  }
+});
+
+test('Issue #325: progressive byte-window boundaries, UTF-8 seam safety, step identity verification, lazy gating, and missing/corrupt transcript_full.jsonl fallback', () => {
+  const tmp = makeTempDir('agy-ext-issue325-bounds-');
+  try {
+    const appDataDir = join(tmp.dir, 'app');
+    const dataDir = join(appDataDir, 'plugin_data', 'agy-powertools');
+    const wsShared = join(tmp.dir, 'repo-bounds');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(wsShared, { recursive: true });
+
+    const nowMs = Date.now();
+    const compactTruncate = (value, keepChars = 1200) => {
+      const encoded = JSON.stringify(value);
+      return `${encoded.slice(0, keepChars)}\n<truncated 2500 bytes>`;
+    };
+
+    const setAmbiguousRunning = () => {
+      writeActiveConversationContext(dataDir, {
+        activeConversationId: 'conv-ambig-a',
+        runningConversationIds: ['conv-ambig-a', 'conv-ambig-b'],
+        windows: [{ targetId: 'w1', conversationId: 'conv-ambig-a', focused: true, cwd: '', updatedAt: nowMs }],
+        updatedAt: nowMs
+      });
+    };
+    setAmbiguousRunning();
+
+    const writeLogs = (convId, compactText, fullContent = undefined) => {
+      const logDir = join(appDataDir, 'brain', convId, '.system_generated', 'logs');
+      rmSync(logDir, { recursive: true, force: true });
+      mkdirSync(logDir, { recursive: true });
+      writeFileSync(join(logDir, 'transcript.jsonl'), compactText, 'utf8');
+      if (fullContent === 'DIR') {
+        mkdirSync(join(logDir, 'transcript_full.jsonl'), { recursive: true });
+      } else if (typeof fullContent === 'string' || Buffer.isBuffer(fullContent)) {
+        writeFileSync(join(logDir, 'transcript_full.jsonl'), fullContent);
+      }
+    };
+
+    // 1. Non-contiguous step_index (step 121 at line 1), mismatched tool-name / timestamp rejection, and indexless created_at join
+    const gapPrompt = `${'Gap step_index verification payload.\n'.repeat(90)}GAP_121`;
+    writeLogs(
+      'conv-ambig-b',
+      [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Start' }),
+        JSON.stringify({
+          step_index: 121,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T04:00:10Z',
+          truncated_fields: ['tool_calls'],
+          tool_calls: [{ name: 'external_worker_run', args: { prompt: compactTruncate(gapPrompt) } }]
+        })
+      ].join('\n') + '\n',
+      [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Start' }),
+        JSON.stringify({
+          step_index: 121,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T04:00:10Z',
+          tool_calls: [{ name: 'external_worker_run', args: { prompt: gapPrompt } }]
+        })
+      ].join('\n') + '\n'
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: gapPrompt, dataDir, appDataDir, now: () => nowMs }),
+      'conv-ambig-b'
+    );
+
+    // Mismatched tool name at same step_index must be rejected
+    writeLogs(
+      'conv-ambig-b',
+      JSON.stringify({
+        step_index: 121,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-04T04:00:10Z',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: compactTruncate(gapPrompt) } }]
+      }) + '\n',
+      JSON.stringify({
+        step_index: 121,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-04T04:00:10Z',
+        tool_calls: [{ name: 'write_file', args: { prompt: gapPrompt } }]
+      }) + '\n'
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: gapPrompt, dataDir, appDataDir, now: () => nowMs }),
+      ''
+    );
+
+    // Contradicting created_at at same step_index must be rejected
+    writeLogs(
+      'conv-ambig-b',
+      JSON.stringify({
+        step_index: 121,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-04T04:00:10Z',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: compactTruncate(gapPrompt) } }]
+      }) + '\n',
+      JSON.stringify({
+        step_index: 121,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-04T04:00:99Z',
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: gapPrompt } }]
+      }) + '\n'
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: gapPrompt, dataDir, appDataDir, now: () => nowMs }),
+      ''
+    );
+
+    // Indexless created_at fallback: unique match succeeds, duplicate same-second match is rejected
+    const indexlessPrompt = `${'Indexless created_at fallback test.\n'.repeat(95)}INDEXLESS_OK`;
+    writeLogs(
+      'conv-ambig-b',
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-04T04:01:00Z',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: compactTruncate(indexlessPrompt) } }]
+      }) + '\n',
+      [
+        JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-04T04:00:58Z', content: 'Go' }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T04:01:00Z',
+          tool_calls: [{ name: 'external_worker_run', args: { prompt: indexlessPrompt } }]
+        })
+      ].join('\n') + '\n'
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: indexlessPrompt, dataDir, appDataDir, now: () => nowMs }),
+      'conv-ambig-b'
+    );
+
+    writeLogs(
+      'conv-ambig-b',
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-04T04:01:00Z',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: compactTruncate(indexlessPrompt) } }]
+      }) + '\n',
+      [
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T04:01:00Z',
+          tool_calls: [{ name: 'external_worker_run', args: { prompt: `${indexlessPrompt}_OTHER` } }]
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T04:01:00Z',
+          tool_calls: [{ name: 'external_worker_run', args: { prompt: indexlessPrompt } }]
+        })
+      ].join('\n') + '\n'
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: indexlessPrompt, dataDir, appDataDir, now: () => nowMs }),
+      '',
+      'Ambiguous same-second indexless steps must not guess'
+    );
+
+    // Cross-512-KiB-window duplicate indexless steps: place the interleaved timestamp INSIDE the first 512 KiB window
+    // and the 530 KiB padding BEFORE it so Window 0 sees [targetCreated, interleavedCreatedAt] while the duplicate hides in Window 1
+    for (const interleavedCreatedAt of ['2026-12-04T04:01:05Z', '2026-12-04T04:00:59Z']) {
+      const earlyDupRecord = JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-04T04:01:00Z',
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: `${indexlessPrompt}_EARLIER_WINDOW_DUP` } }]
+      });
+      const seamPaddingRecord = JSON.stringify({
+        type: 'GENERIC',
+        content: 'W'.repeat(530 * 1024)
+      });
+      const inWindowInterleavedRecord = JSON.stringify({
+        type: 'USER_INPUT',
+        created_at: interleavedCreatedAt,
+        content: 'Interleaved inside first 512 KiB tail window'
+      });
+      const latestTargetRecord = JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-04T04:01:00Z',
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: indexlessPrompt } }]
+      });
+      assert.ok(Buffer.byteLength(`${inWindowInterleavedRecord}\n${latestTargetRecord}\n`, 'utf8') < 32 * 1024);
+      const crossWindowFull = [
+        earlyDupRecord,
+        seamPaddingRecord,
+        inWindowInterleavedRecord,
+        latestTargetRecord
+      ].join('\n') + '\n';
+      assert.ok(Buffer.byteLength(crossWindowFull, 'utf8') - Buffer.byteLength(earlyDupRecord, 'utf8') > 512 * 1024);
+
+      writeLogs(
+        'conv-ambig-b',
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-04T04:01:00Z',
+          truncated_fields: ['tool_calls'],
+          tool_calls: [{ name: 'external_worker_run', args: { prompt: compactTruncate(indexlessPrompt) } }]
+        }) + '\n',
+        crossWindowFull
+      );
+      assert.equal(
+        resolveParentConversationId({ prompt: indexlessPrompt, dataDir, appDataDir, now: () => nowMs }),
+        '',
+        `Cross-window duplicate indexless created_at with interleaved ${interleavedCreatedAt} inside Window 0 must be rejected`
+      );
+    }
+
+    // Out-of-order lower step_index inside Window 0 (>512 KiB after target step_index: 60) must still expand to Window 1 and find step 60
+    const outOfOrderIdxPrompt = `${'Out-of-order lower step_index expansion test.\n'.repeat(85)}OUT_OF_ORDER_STEP_60`;
+    const step60FullRecord = JSON.stringify({
+      step_index: 60,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [
+        { name: 'read_file', args: { Path: '/tmp/ooo' } },
+        { name: 'external_worker_run', args: { prompt: outOfOrderIdxPrompt } }
+      ]
+    });
+    const outOfOrderPadRecord = JSON.stringify({
+      type: 'GENERIC',
+      content: 'Q'.repeat(530 * 1024)
+    });
+    const trailingLowerStep59 = JSON.stringify({
+      step_index: 59,
+      type: 'GENERIC',
+      content: 'Out-of-order lower step_index completely inside first 512 KiB tail window'
+    });
+    const outOfOrderFull = [step60FullRecord, outOfOrderPadRecord, trailingLowerStep59].join('\n') + '\n';
+    assert.ok(Buffer.byteLength(outOfOrderFull, 'utf8') - Buffer.byteLength(step60FullRecord, 'utf8') > 512 * 1024);
+    writeLogs(
+      'conv-ambig-b',
+      [
+        JSON.stringify({
+          step_index: 60,
+          type: 'PLANNER_RESPONSE',
+          truncated_fields: ['tool_calls'],
+          tool_calls: [
+            { name: 'read_file', args: { Path: '"/tmp/ooo"' } },
+            { name: 'external_worker_run', args: { prompt: compactTruncate(outOfOrderIdxPrompt, 900) } }
+          ]
+        }),
+        JSON.stringify({ step_index: 59, type: 'GENERIC', content: 'first call done' })
+      ].join('\n') + '\n',
+      outOfOrderFull
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: outOfOrderIdxPrompt, dataDir, appDataDir, now: () => nowMs }),
+      'conv-ambig-b',
+      'Indexed lookup must continue past an out-of-order lower step_index in Window 0 to find step 60 in Window 1'
+    );
+
+    // 2. Multi-byte UTF-8 CJK/emoji split right across the 512 KiB progressive window seam + CRLF + no trailing LF
+    const utf8Unit = '中文🚀审计验证_';
+    const bigUtf8Prompt = `${utf8Unit.repeat(400)}UTF8_SEAM_TARGET`;
+    const targetFullRecord = JSON.stringify({
+      step_index: 50,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-04T04:02:00Z',
+      tool_calls: [
+        { name: 'read_file', args: { Path: '/tmp/a' } },
+        { name: 'external_worker_run', args: { prompt: bigUtf8Prompt } }
+      ]
+    });
+    // Craft trailing GENERIC output so fileSize - 512 KiB lands mid-character inside targetFullRecord's multibyte UTF-8 prompt
+    const desiredTailAfterSeam = 512 * 1024 - 900;
+    const fillerGeneric = JSON.stringify({
+      step_index: 51,
+      type: 'GENERIC',
+      created_at: '2026-12-04T04:02:01Z',
+      content: 'Z'.repeat(desiredTailAfterSeam)
+    });
+    const fullCrlfNoEofLf = [
+      JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'Prefix' }),
+      targetFullRecord,
+      fillerGeneric
+    ].join('\r\n');
+    const compactCrlf = [
+      JSON.stringify({
+        step_index: 50,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-04T04:02:00Z',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [
+          { name: 'read_file', args: { Path: '"/tmp/a"' } },
+          { name: 'external_worker_run', args: { prompt: compactTruncate(bigUtf8Prompt, 900) } }
+        ]
+      }),
+      JSON.stringify({ step_index: 51, type: 'GENERIC', content: 'ok' })
+    ].join('\r\n');
+    writeLogs('conv-ambig-b', compactCrlf, fullCrlfNoEofLf);
+    assert.equal(
+      resolveParentConversationId({ prompt: bigUtf8Prompt, dataDir, appDataDir, now: () => nowMs }),
+      'conv-ambig-b',
+      '512 KiB -> 2 MiB window expansion must reassemble multibyte UTF-8 seams, CRLF, and EOF without LF'
+    );
+
+    // Exact LF boundary at fileSize - 512 KiB (byte[newStart - 1] === 0x0A)
+    const exactBoundaryPrompt = `${'Exact 512KiB LF boundary prompt.\n'.repeat(100)}EXACT_BOUNDARY_OK`;
+    const exactTargetLine = JSON.stringify({
+      step_index: 60,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [
+        { name: 'read_file', args: { Path: '/tmp/b' } },
+        { name: 'external_worker_run', args: { prompt: exactBoundaryPrompt } }
+      ]
+    }) + '\n';
+    const exactTargetBytes = Buffer.byteLength(exactTargetLine, 'utf8');
+    const padBytesNeeded = (512 * 1024) - exactTargetBytes;
+    const exactPadPrefix = '{"step_index":59,"type":"USER_INPUT","content":"';
+    const exactPadSuffix = '"}\n';
+    const exactTailLine = exactPadPrefix + 'P'.repeat(padBytesNeeded - Buffer.byteLength(exactPadPrefix + exactPadSuffix, 'utf8')) + exactPadSuffix;
+    assert.equal(Buffer.byteLength(exactTargetLine + exactTailLine, 'utf8'), 512 * 1024);
+    const exactFullText = JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'Head' }) + '\n' + exactTargetLine + exactTailLine;
+    const exactCompactText = [
+      JSON.stringify({
+        step_index: 60,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [
+          { name: 'read_file', args: { Path: '"/tmp/b"' } },
+          { name: 'external_worker_run', args: { prompt: compactTruncate(exactBoundaryPrompt, 900) } }
+        ]
+      }),
+      JSON.stringify({ step_index: 61, type: 'GENERIC', content: 'done-1' })
+    ].join('\n') + '\n';
+    writeLogs('conv-ambig-b', exactCompactText, exactFullText);
+    assert.equal(
+      resolveParentConversationId({ prompt: exactBoundaryPrompt, dataDir, appDataDir, now: () => nowMs }),
+      'conv-ambig-b',
+      'Record starting at exact fileSize - 512 KiB boundary must survive first window read'
+    );
+
+    // Expansion past 2 MiB into the 8 MiB window, and graceful degradation when target sits beyond the 8 MiB tail cap
+    const over2MbPrompt = `${'Over 2MiB progressive window expansion check.\n'.repeat(80)}OVER_2MB_OK`;
+    const over2MbCompact = [
+      JSON.stringify({
+        step_index: 62,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [
+          { name: 'read_file', args: { Path: '"/tmp/d"' } },
+          { name: 'external_worker_run', args: { prompt: compactTruncate(over2MbPrompt, 900) } }
+        ]
+      }),
+      JSON.stringify({ step_index: 63, type: 'GENERIC', content: 'short compact result' })
+    ].join('\n') + '\n';
+    const over2MbFull = [
+      JSON.stringify({
+        step_index: 62,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { name: 'read_file', args: { Path: '/tmp/d' } },
+          { name: 'external_worker_run', args: { prompt: over2MbPrompt } }
+        ]
+      }),
+      JSON.stringify({ step_index: 63, type: 'GENERIC', content: 'M'.repeat(2_300_000) })
+    ].join('\n') + '\n';
+    writeLogs('conv-ambig-b', over2MbCompact, over2MbFull);
+    assert.equal(
+      resolveParentConversationId({ prompt: over2MbPrompt, dataDir, appDataDir, now: () => nowMs }),
+      'conv-ambig-b',
+      'Target step between 2 MiB and 8 MiB from EOF must resolve via third progressive window'
+    );
+
+    const over8MbFull = [
+      JSON.stringify({
+        step_index: 62,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { name: 'read_file', args: { Path: '/tmp/d' } },
+          { name: 'external_worker_run', args: { prompt: over2MbPrompt } }
+        ]
+      }),
+      JSON.stringify({ step_index: 63, type: 'GENERIC', content: 'M'.repeat(8_500_000) })
+    ].join('\n') + '\n';
+    writeLogs('conv-ambig-b', over2MbCompact, over8MbFull);
+    assert.equal(
+      resolveParentConversationId({ prompt: over2MbPrompt, dataDir, appDataDir, now: () => nowMs }),
+      '',
+      'Target step beyond 8 MiB tail cap must degrade safely without throwing'
+    );
+
+    // 3. Lazy I/O gating: thinking-only truncation or truncated non-external tool calls never open transcript_full.jsonl
+    const shortUntruncatedPrompt = 'Short untruncated prompt with truncated thinking';
+    writeLogs(
+      'conv-ambig-a',
+      JSON.stringify({
+        step_index: 69,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{ name: 'write_file', args: { Path: '"/tmp/out.py"', Content: compactTruncate('print(1)\n'.repeat(400), 900) } }]
+      }) + '\n',
+      null
+    );
+    const nonExtFullSentinel = join(appDataDir, 'brain', 'conv-ambig-a', '.system_generated', 'logs', 'transcript_full.jsonl');
+    symlinkSync(join(tmp.dir, 'nonexistent-sentinel-target'), nonExtFullSentinel);
+    writeLogs(
+      'conv-ambig-b',
+      JSON.stringify({
+        step_index: 70,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['thinking'],
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: JSON.stringify(shortUntruncatedPrompt) } }]
+      }) + '\n',
+      'DIR'
+    );
+    assert.equal(
+      resolveParentConversationId({ prompt: shortUntruncatedPrompt, dataDir, appDataDir, now: () => nowMs }),
+      'conv-ambig-b'
+    );
+
+    // 4. Missing, directory, corrupt, lagging, and half-written trailing line in transcript_full.jsonl
+    const missingFullPrompt = `${'Missing or corrupt full transcript prompt.\n'.repeat(90)}FALLBACK_CHECK`;
+    const compactTruncStep = JSON.stringify({
+      step_index: 80,
+      type: 'PLANNER_RESPONSE',
+      truncated_fields: ['tool_calls'],
+      tool_calls: [{
+        name: 'call_mcp_tool',
+        args: {
+          ServerName: JSON.stringify('agy-powertools_external'),
+          ToolName: JSON.stringify('external_worker_run'),
+          Arguments: compactTruncate(JSON.stringify({ prompt: missingFullPrompt }), 900)
+        }
+      }]
+    }) + '\n';
+
+    // 4a. Missing / DIR / corrupt / lagging full file under ambiguous concurrency returns '' safely (never throws or misattributes)
+    for (const badFull of [
+      undefined,
+      'DIR',
+      '{corrupt json line\n',
+      JSON.stringify({ step_index: 79, type: 'USER_INPUT', content: 'Lagging behind step 80' }) + '\n'
+    ]) {
+      writeLogs('conv-ambig-b', compactTruncStep, badFull);
+      assert.equal(
+        resolveParentConversationId({ prompt: missingFullPrompt, dataDir, appDataDir, now: () => nowMs }),
+        ''
+      );
+    }
+
+    // Even without active-context.json, a truncated zero-prompt fallback must NOT match a non-empty targetPrompt
+    rmSync(join(dataDir, 'external-workers', 'active-context.json'), { force: true });
+    writeLogs('conv-ambig-a', JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Recent other' }) + '\n');
+    writeLogs('conv-ambig-b', compactTruncStep, undefined);
+    assert.equal(
+      resolveParentConversationId({ prompt: missingFullPrompt, dataDir, appDataDir, env: {}, now: () => nowMs }),
+      ''
+    );
+
+    // 4b. Single running conversation in active-context still resolves via Layer 3 when transcript_full.jsonl is missing
+    writeActiveConversationContext(dataDir, {
+      activeConversationId: 'conv-ambig-b',
+      runningConversationIds: ['conv-ambig-b'],
+      windows: [{ targetId: 'w1', conversationId: 'conv-ambig-b', focused: true, cwd: wsShared, updatedAt: nowMs }],
+      updatedAt: nowMs
+    });
+    assert.equal(
+      resolveParentConversationId({ prompt: missingFullPrompt, dataDir, appDataDir, now: () => nowMs }),
+      'conv-ambig-b'
+    );
+
+    // 4c. Positive control: when conv-ambig-a's visible intact args (role or cwd) explicitly rule out the request,
+    // conv-ambig-a's missing/DIR transcript_full.jsonl does NOT block conv-ambig-b's valid full transcript (even with a half-written trailing line)
+    setAmbiguousRunning();
+    writeLogs(
+      'conv-ambig-a',
+      JSON.stringify({
+        step_index: 80,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [{
+          name: 'external_worker_run',
+          args: {
+            prompt: compactTruncate(missingFullPrompt, 900),
+            role: JSON.stringify('Unrelated Frontend Role'),
+            cwd: JSON.stringify(join(tmp.dir, 'unrelated-repo'))
+          }
+        }]
+      }) + '\n',
+      'DIR'
+    );
+    const twoCallCompact = [
+      JSON.stringify({
+        step_index: 80,
+        type: 'PLANNER_RESPONSE',
+        truncated_fields: ['tool_calls'],
+        tool_calls: [
+          { name: 'read_file', args: { Path: '"/tmp/c"' } },
+          {
+            name: 'call_mcp_tool',
+            args: {
+              ServerName: JSON.stringify('agy-powertools_external'),
+              ToolName: JSON.stringify('external_worker_run'),
+              Arguments: compactTruncate(JSON.stringify({ prompt: missingFullPrompt, role: 'Target Backend Role', cwd: wsShared }), 900)
+            }
+          }
+        ]
+      }),
+      JSON.stringify({ step_index: 81, type: 'GENERIC', content: 'first tool done' })
+    ].join('\n') + '\n';
+    const fullWithHalfWrittenTail = [
+      '{broken_earlier_line',
+      JSON.stringify({
+        step_index: 80,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { name: 'read_file', args: { Path: '/tmp/c' } },
+          {
+            name: 'call_mcp_tool',
+            args: {
+              ServerName: 'agy-powertools_external',
+              ToolName: 'external_worker_run',
+              Arguments: JSON.stringify({ prompt: missingFullPrompt, role: 'Target Backend Role', cwd: wsShared })
+            }
+          }
+        ]
+      }),
+      '{"step_index":81,"type":"GENERIC","content":"half-flushed'
+    ].join('\n');
+    writeLogs('conv-ambig-b', twoCallCompact, fullWithHalfWrittenTail);
+    assert.equal(
+      resolveParentConversationId({ prompt: missingFullPrompt, role: 'Target Backend Role', cwd: wsShared, dataDir, appDataDir, now: () => nowMs }),
+      'conv-ambig-b',
+      'Valid target step in conv-ambig-b must resolve when conv-ambig-a is ruled out by visible intact role/cwd args'
+    );
+
+    // Conversely, when concurrent A and B both invoke the SAME long truncated prompt without distinguishing intact args,
+    // A's readable full file (pScore=100) must NOT steal B's worker while B's full file is missing or lagging -> return ''
+    writeLogs(
+      'conv-ambig-a',
+      compactTruncStep,
+      JSON.stringify({
+        step_index: 80,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: 'agy-powertools_external',
+            ToolName: 'external_worker_run',
+            Arguments: JSON.stringify({ prompt: missingFullPrompt })
+          }
+        }]
+      }) + '\n'
+    );
+    for (const laggingSamePromptB of [
+      undefined,
+      'DIR',
+      JSON.stringify({ step_index: 79, type: 'USER_INPUT', content: 'Lagging behind step 80' }) + '\n'
+    ]) {
+      setAmbiguousRunning();
+      writeLogs('conv-ambig-b', compactTruncStep, laggingSamePromptB);
+      assert.equal(
+        resolveParentConversationId({ prompt: missingFullPrompt, dataDir, appDataDir, now: () => nowMs }),
+        '',
+        'Exact pScore=100 match in conv-ambig-a must return unscoped when concurrent conv-ambig-b has a compatible unresolved truncated call'
+      );
+      rmSync(join(dataDir, 'external-workers', 'active-context.json'), { force: true });
+      assert.equal(
+        resolveParentConversationId({ prompt: missingFullPrompt, dataDir, appDataDir, env: {}, now: () => nowMs }),
+        '',
+        'Offline path must also return unscoped on exact pScore=100 when concurrent conv-ambig-b has a compatible unresolved truncated call'
+      );
+    }
+
+    // 4d. Prefix misattribution guard: when A's known prompt equals the first 200 chars of B's request (pScore=80)
+    // and B's in-flight truncated step is missing/lagging in transcript_full.jsonl, must return unscoped '' instead of A
+    const prefix200OfB = missingFullPrompt.slice(0, 200);
+    assert.equal(prefix200OfB.length, 200);
+    writeLogs(
+      'conv-ambig-a',
+      JSON.stringify({
+        step_index: 90,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: JSON.stringify(prefix200OfB) } }]
+      }) + '\n',
+      JSON.stringify({
+        step_index: 90,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ name: 'external_worker_run', args: { prompt: prefix200OfB } }]
+      }) + '\n'
+    );
+    // Positive control: without B's competing truncated call, A's 200-char prefix DOES win strongInFlight -> 'conv-ambig-a'
+    setAmbiguousRunning();
+    writeLogs('conv-ambig-b', JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'Idle B' }) + '\n');
+    assert.equal(
+      resolveParentConversationId({ prompt: missingFullPrompt, dataDir, appDataDir, now: () => nowMs }),
+      'conv-ambig-a'
+    );
+
+    for (const laggingBFull of [
+      undefined,
+      JSON.stringify({ step_index: 79, type: 'USER_INPUT', content: 'Full file lagging behind step 80' }) + '\n'
+    ]) {
+      setAmbiguousRunning();
+      writeLogs('conv-ambig-b', compactTruncStep, laggingBFull);
+      assert.equal(
+        resolveParentConversationId({ prompt: missingFullPrompt, dataDir, appDataDir, now: () => nowMs }),
+        '',
+        'Prefix-only match in conv-ambig-a must not steal worker when conv-ambig-b has an unresolved truncated in-flight call'
+      );
+
+      // Also verify without active-context.json (Layer 5 fallback path)
+      rmSync(join(dataDir, 'external-workers', 'active-context.json'), { force: true });
+      assert.equal(
+        resolveParentConversationId({ prompt: missingFullPrompt, dataDir, appDataDir, env: {}, now: () => nowMs }),
+        '',
+        'Offline Layer 5 fallback must also return unscoped when another in-flight root has an unresolved truncated call'
+      );
+    }
+  } finally {
+    tmp.clean();
+  }
+});
+
 test('cleanup invariants: deleted files gone, zero-hook hooks.json, clean mcp_config key, zero middle dots, zero shell-true, zero local paths', () => {
   for (const deleted of [
     'lib/chatgpt-siwc.mjs',
