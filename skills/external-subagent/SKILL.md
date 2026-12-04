@@ -21,7 +21,7 @@ Use this skill to delegate local-codebase subtasks or second-opinion reviews dir
 Call these 3 tools directly with `call_mcp_tool`:
 
 1. `external_list_workers`
-   - Checks whether external subagents are enabled (`enabled: true/false`), inspects the user's configured default target and permission ceiling, reports local OpenAI Codex availability plus its dynamic `codex.models` catalog (with exact case-sensitive slugs and per-model `supportedReasoningEfforts`), lists Direct-API providers, and returns live `activeWorkers` (marked with `stillRunning: true`) and `recentWorkers` (with context window occupancy and output speed telemetry).
+   - Checks whether external subagents are enabled (`enabled: true/false`), inspects the user's configured default target and permission ceiling, reports local OpenAI Codex availability plus its dynamic `codex.models` catalog (with exact case-sensitive slugs and per-model `supportedReasoningEfforts`), reports local Qoder availability plus its dynamic `qoder.models` catalog (with exact case-sensitive slugs), lists Direct-API providers, and returns live `activeWorkers` (marked with `stillRunning: true`) and `recentWorkers` (with context window occupancy and output speed telemetry).
    - Optional argument: `forceCodexCatalog` (boolean, bypasses the 60s Codex catalog cache).
 2. `external_ask`
    - Fast single-turn question, architecture check, or second-opinion request across Direct-API or Native Codex targets.
@@ -39,6 +39,9 @@ Call these 3 tools directly with `call_mcp_tool`:
   - `codex::<exact_slug>` targets a specific Codex model. Always preserve the **exact case-sensitive slug** returned by `external_list_workers` (for example `codex::cpa/gpt-6.2-astra` or `codex::cpa/GPT-6.2-Astra`); never lowercase or rewrite model IDs.
   - Pass `reasoningEffort` only with an effort value listed in that model's `supportedReasoningEfforts` (for example `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`). Omit it to use the user's configured `externalCodexEffort` or the model default.
   - Pass `serviceTier` when overriding the Codex speed tier (for example `default`, `priority`, `fast`, `flex`, `ultrafast`). Omit it to use the user's configured `externalCodexServiceTier` or `~/.codex/config.toml`.
+- **Native Qoder targets**:
+  - `qoder::default` uses the local Qoder CLI default (`Auto` model).
+  - `qoder::<exact_slug>` targets a specific Qoder model. Always preserve the **exact case-sensitive slug** returned by `external_list_workers` (for example `qoder::Auto`, `qoder::Efficient`, `qoder::Qwen4-Max`); never lowercase or rewrite model IDs.
 
 ## 4. Long-Running Tasks and Non-Aborting Background Wait
 
@@ -54,7 +57,7 @@ Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. To pre
 
 - **Fresh task**: call `external_worker_run({ prompt, cwd, role, permission })` (omit `target` to use the user's configured default target).
 - **Parallel tasks**: launch each independent worker with `external_worker_run({ prompt, cwd, waitMs: 0 })`. You can use `async: true` in place of `waitMs: 0`. This lets workers run concurrently even when Antigravity dispatches MCP calls serially. Launch all workers first, then call `external_worker_run({ sessionId, waitOnly: true })` for each active session to collect its result.
-- **Follow-up on a finished session**: call `external_worker_run({ sessionId, prompt, cwd })` with a new prompt and the absolute workspace path. Direct-API replays persisted messages. Native Codex runs `codex exec resume` on the stored thread ID.
+- **Follow-up on a finished session**: call `external_worker_run({ sessionId, prompt, cwd })` with a new prompt and the absolute workspace path. Direct-API replays persisted messages. Native Codex runs `codex exec resume` on the stored thread ID, and Native Qoder resumes the stored session with `qodercli -r`.
 
 ## 6. Permission Ceiling and Disabled State
 

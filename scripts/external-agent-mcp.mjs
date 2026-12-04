@@ -57,7 +57,8 @@ function normalizeWorkerTimeoutMs(raw) {
 }
 
 function fallbackAllocateSessionId(target = '') {
-  const prefix = typeof target === 'string' && target.trim().startsWith('codex::') ? 'codex' : 'ext';
+  const trimmed = typeof target === 'string' ? target.trim() : '';
+  const prefix = trimmed.startsWith('codex::') ? 'codex' : (trimmed.startsWith('qoder::') ? 'qoder' : 'ext');
   return `${prefix}_${randomBytes(8).toString('hex')}`;
 }
 
@@ -69,13 +70,17 @@ export const SERVER_INFO = {
 export const TOOLS = [
   {
     name: 'external_list_workers',
-    description: 'Inspect whether Powertools external subagents (子智能体 (Powertools)) are enabled in Settings, view the user configured default target and permission ceiling, inspect local OpenAI Codex binary and dynamic model catalog, list Direct-API providers, and check active/recent subagent sessions. Active workers include stillRunning: true and can be awaited with external_worker_run({ sessionId, waitOnly: true }).',
+    description: 'Inspect whether Powertools external subagents (子智能体 (Powertools)) are enabled in Settings, view the user configured default target and permission ceiling, inspect local OpenAI Codex and Qoder CLI binaries and dynamic model catalogs, list Direct-API providers, and check active/recent subagent sessions. Active workers include stillRunning: true and can be awaited with external_worker_run({ sessionId, waitOnly: true }).',
     inputSchema: {
       type: 'object',
       properties: {
         forceCodexCatalog: {
           type: 'boolean',
           description: 'Optional flag to bypass the 60s cache and force-refresh local OpenAI Codex binary detection and model discovery.'
+        },
+        forceQoderCatalog: {
+          type: 'boolean',
+          description: 'Optional flag to bypass the cache and force-refresh local Qoder CLI binary detection and model discovery.'
         },
         conversationId: {
           type: 'string',
@@ -87,13 +92,13 @@ export const TOOLS = [
   },
   {
     name: 'external_ask',
-    description: 'Send a fast single-turn question, code explanation, or second-opinion request to the user configured Direct-API model or Native OpenAI Codex target (子智能体 (Powertools)). Returns a disabled notice when external subagents are turned off in Settings.',
+    description: 'Send a fast single-turn question, code explanation, or second-opinion request to the user configured Direct-API model, Native OpenAI Codex target, or Qoder CLI target (子智能体 (Powertools)). Returns a disabled notice when external subagents are turned off in Settings.',
     inputSchema: {
       type: 'object',
       properties: {
         target: {
           type: 'string',
-          description: 'Optional target reference in <providerId>::<model>, codex::default, or codex::<exact_slug> format. Defaults to the user configured externalWorkerTarget.'
+          description: 'Optional target reference in <providerId>::<model>, codex::default, codex::<exact_slug>, qoder::default, or qoder::<exact_slug> format. Defaults to the user configured externalWorkerTarget.'
         },
         prompt: {
           type: 'string',
@@ -131,13 +136,13 @@ export const TOOLS = [
   },
   {
     name: 'external_worker_run',
-    description: 'Delegate a local-codebase task to a Direct-API or Native OpenAI Codex external subagent (子智能体 (Powertools)). Always pass the absolute project cwd on launch or follow-up. For parallel workers, launch each with waitMs: 0 (or async: true) so workers start even when Antigravity dispatches MCP calls serially. After launching them all, pass each returned sessionId with waitOnly: true to await its result, or add waitMs: 0 for a status check. Ordinary calls default to a 120s wait (max 150s). Background workers have a 30-minute default execution timeout (max 60 min). Codex checks stdout, stderr, and rollout-file activity with a 15-minute inactivity watchdog by default. Use idleTimeoutMs to override it. Pass sessionId with a new prompt after completion to continue the session with full history. Permissions respect the user configured ceiling.',
+    description: 'Delegate a local-codebase task to a Direct-API, Native OpenAI Codex, or Qoder CLI external subagent (子智能体 (Powertools)). Always pass the absolute project cwd on launch or follow-up. For parallel workers, launch each with waitMs: 0 (or async: true) so workers start even when Antigravity dispatches MCP calls serially. After launching them all, pass each returned sessionId with waitOnly: true to await its result, or add waitMs: 0 for a status check. Ordinary calls default to a 120s wait (max 150s). Background workers have a 30-minute default execution timeout (max 60 min). Codex and Qoder check stdout, stderr, and rollout-file activity with a 15-minute inactivity watchdog by default. Use idleTimeoutMs to override it. Pass sessionId with a new prompt after completion to continue the session with full history. Permissions respect the user configured ceiling.',
     inputSchema: {
       type: 'object',
       properties: {
         target: {
           type: 'string',
-          description: 'Optional target reference in <providerId>::<model>, codex::default, or codex::<exact_slug> format. Defaults to the user configured externalWorkerTarget.'
+          description: 'Optional target reference in <providerId>::<model>, codex::default, codex::<exact_slug>, qoder::default, or qoder::<exact_slug> format. Defaults to the user configured externalWorkerTarget.'
         },
         prompt: {
           type: 'string',
@@ -241,7 +246,9 @@ function buildStillRunningPayload(sessionId, worker = null, job = null) {
   const durationMs = Math.max(Number(worker?.durationMs) || 0, elapsedMs);
   const target = worker?.target || job?.target || '';
   const backend = worker?.backend
-    || (String(target).startsWith('codex::') || String(sessionId).startsWith('codex_') ? 'codex' : 'api');
+    || (String(target).startsWith('codex::') || String(sessionId).startsWith('codex_')
+      ? 'codex'
+      : ((String(target).startsWith('qoder::') || String(sessionId).startsWith('qoder_')) ? 'qoder' : 'api'));
 
   const parentConversationId = normalizeConversationId(worker?.parentConversationId || job?.parentConversationId || '');
 
@@ -268,6 +275,8 @@ function buildStillRunningPayload(sessionId, worker = null, job = null) {
     ...(Number.isFinite(worker?.totalAdded) ? { totalAdded: worker.totalAdded } : {}),
     ...(Number.isFinite(worker?.totalRemoved) ? { totalRemoved: worker.totalRemoved } : {}),
     ...(worker?.codexThreadId ? { codexThreadId: worker.codexThreadId } : {}),
+    ...(worker?.qoderSource ? { qoderSource: worker.qoderSource } : {}),
+    ...(worker?.qoderSessionId ? { qoderSessionId: worker.qoderSessionId } : {}),
     ...(worker?.reasoningEffort ? { reasoningEffort: worker.reasoningEffort } : {}),
     ...(serviceTier ? { serviceTier } : {}),
     resumeCommand: worker?.resumeCommand || '',
@@ -282,7 +291,11 @@ function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
   const ok = status === 'completed';
   const backend = session?.backend
     || worker?.backend
-    || (String(session?.target || worker?.target || '').startsWith('codex::') || String(sessionId).startsWith('codex_') ? 'codex' : 'api');
+    || (String(session?.target || worker?.target || '').startsWith('codex::') || String(sessionId).startsWith('codex_')
+      ? 'codex'
+      : ((String(session?.target || worker?.target || '').startsWith('qoder::') || String(sessionId).startsWith('qoder_'))
+        ? 'qoder'
+        : 'api'));
   const finalText = (typeof lastTurn?.finalText === 'string' && lastTurn.finalText)
     ? lastTurn.finalText
     : (typeof worker?.summary === 'string' ? worker.summary : '');
@@ -331,7 +344,12 @@ function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
       serviceTier: normalizeOptionalServiceTier(session?.serviceTier)
         || normalizeOptionalServiceTier(worker?.serviceTier) || '',
       resumeCommand: session?.resumeCommand || worker?.resumeCommand || ''
-    } : {}),
+    } : (backend === 'qoder' ? {
+      qoderSource: session?.qoderSource || worker?.qoderSource || '',
+      qoderSessionId: session?.qoderSessionId || worker?.qoderSessionId || '',
+      reasoningEffort: session?.reasoningEffort || worker?.reasoningEffort || '',
+      resumeCommand: session?.resumeCommand || worker?.resumeCommand || ''
+    } : {})),
     target: session?.target || worker?.target || '',
     providerName: session?.providerName || worker?.providerName || '',
     model: session?.model || worker?.model || '',
@@ -732,6 +750,7 @@ export function createExternalAgentMcpServer({
     const filterConvId = normalizeConversationId(args.conversationId || '');
     const rawList = await service.listWorkers({
       forceCodexCatalog: Boolean(args.forceCodexCatalog),
+      forceQoderCatalog: Boolean(args.forceQoderCatalog),
       ...(filterConvId ? { conversationId: filterConvId } : {})
     });
     const activeWorkers = Array.isArray(rawList?.activeWorkers)
@@ -750,7 +769,9 @@ export function createExternalAgentMcpServer({
         ...(job.parentConversationId ? { parentConversationId: job.parentConversationId } : {}),
         role: job.role,
         target: job.target,
-        backend: job.target.startsWith('codex::') || sid.startsWith('codex_') ? 'codex' : 'api',
+        backend: job.target.startsWith('codex::') || sid.startsWith('codex_')
+          ? 'codex'
+          : (job.target.startsWith('qoder::') || sid.startsWith('qoder_') ? 'qoder' : 'api'),
         status: 'running',
         phase: 'running',
         startedAt: job.startedAt,
