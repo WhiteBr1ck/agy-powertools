@@ -797,7 +797,7 @@ test('scripts/external-agent-mcp.mjs exposes exact 3 clean Direct-API tools and 
 
       const listToolsRes = await sendRpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
       const toolNames = listToolsRes.result.tools.map(t => t.name);
-      assert.deepEqual(toolNames, ['external_list_workers', 'external_ask', 'external_worker_run']);
+      assert.deepEqual(toolNames, ['external_list_workers', 'external_ask', 'external_worker_run', 'external_swarm']);
       const listTool = listToolsRes.result.tools.find(t => t.name === 'external_list_workers');
       const askTool = listToolsRes.result.tools.find(t => t.name === 'external_ask');
       const runTool = listToolsRes.result.tools.find(t => t.name === 'external_worker_run');
@@ -1845,12 +1845,13 @@ test('scripts/external-agent-mcp.mjs real stdio JSON-RPC supports fast 1-call co
         params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } }
       });
 
-      // 1. Verify exact 3 tools
+      // 1. Verify exact 4 tools (including external_swarm)
       const listTools = await sendRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
       assert.deepEqual(listTools.result.tools.map(t => t.name), [
         'external_list_workers',
         'external_ask',
-        'external_worker_run'
+        'external_worker_run',
+        'external_swarm'
       ]);
 
       // 2. Fast worker completes in 1 call before waitMs
@@ -2107,11 +2108,12 @@ test('createExternalAgentMcpServer handles timeout decoupling, request cancellat
   }), 'utf8');
 
   try {
-    // Verify exported TOOLS has exact 3 entries
+    // Verify exported TOOLS has exact 4 entries (including external_swarm)
     assert.deepEqual(EXTERNAL_MCP_TOOLS.map(t => t.name), [
       'external_list_workers',
       'external_ask',
-      'external_worker_run'
+      'external_worker_run',
+      'external_swarm'
     ]);
 
     // 1. Mock service tests: timeout defaults/clamping, detached signal, duplicate call coalescing, progress scoping, pruning

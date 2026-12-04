@@ -18,7 +18,7 @@ Use this skill to delegate local-codebase subtasks or second-opinion reviews dir
 
 ## 2. Available MCP Tools (`agy-powertools_external`)
 
-Call these 3 tools directly with `call_mcp_tool`:
+Call these 4 tools directly with `call_mcp_tool`:
 
 1. `external_list_workers`
    - Checks whether external subagents are enabled (`enabled: true/false`), inspects the user's configured default target and permission ceiling, reports local OpenAI Codex availability plus its dynamic `codex.models` catalog (with exact case-sensitive slugs and per-model `supportedReasoningEfforts`), lists Direct-API providers, and returns live `activeWorkers` (marked with `stillRunning: true`) and `recentWorkers` (with context window occupancy and output speed telemetry).
@@ -30,6 +30,9 @@ Call these 3 tools directly with `call_mcp_tool`:
    - Full autonomous workspace subagent with background execution, live session persistence, diff tracking, and context window / tok/s telemetry.
    - Always pass `prompt` and the absolute project `cwd` when starting a worker or following up on a finished session. For `waitOnly: true`, pass the `sessionId` and omit `prompt` and `cwd`.
    - Optional arguments include `target`, `sessionId`, `role`, `permission`, `reasoningEffort` (for Codex targets), `serviceTier` (for Codex targets), `images` (local image paths for Codex `--image`), `ephemeral` (boolean for Codex `--ephemeral`, disables resume), `maxSteps`, `timeoutMs` (total background execution time), `waitMs` (per-call wait), and `async` (boolean, uses `waitMs: 0` unless a positive `waitMs` is supplied).
+4. `external_swarm`
+   - Manages external Direct-API or Codex members directly on the native Antigravity `/swarm` board (or creates a standalone external swarm even when `/swarm` has not been started yet).
+   - Supports `action`: `add`, `post`, `read`, `status`, `model`, `kill`, `title`.
 
 ## 3. Target Formats and Exact Model Slugs
 
@@ -61,3 +64,13 @@ Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. To pre
 - External subagents run only when enabled in Powertools Settings (`externalSubagents: true`). When turned off, `external_ask` and `external_worker_run` return `{ ok: false, code: "disabled", error: "Powertools external subagents are disabled in Settings." }`.
 - Request the minimum permission needed. A local Codex worker starts with `full-access` only if Settings allows it and the call explicitly requests `permission: "full-access"`. With that ceiling, omitted permission defaults to `workspace-write`. Codex uses `danger-full-access` for explicitly granted full access and applies the current ceiling on resume. Direct API workers reject `full-access`.
 - Pass `parentConversationId` when you know the owning Antigravity conversation ID, especially if several conversations are running in the same workspace. Leave it unset when unknown. If ownership is ambiguous, the worker appears under Unattributed.
+
+## 7. External Swarm Collaboration (`external_swarm`)
+
+Use `external_swarm` to add external Direct-API or Codex workers into the shared native `/swarm` board, or to initialize a standalone external swarm even when native `/swarm` has not been started yet (the Swarm UI will detect and render it automatically).
+
+- **`add`**: Register one worker (`name`, `brief`) or shard across `tasks` / `n` copies (`<name>-1`..`<name>-k`), with optional `target` (`<providerId>::<model>`, `codex::default`, `codex::<exact_slug>`, or `codex`), `cwd`, `permission`, `reasoningEffort`, `serviceTier`, and `title`. The brief is posted to the shared `board.jsonl` with `@<name>`, waking the worker automatically.
+- **`post` & `read`**: Post a message (`text` with `@<name>` or `@all` mentions) to the shared board or read recent/new entries (`since`, `limit`, `seqs`). External Direct-API workers can also call `swarm_read_board` and `swarm_post_message` directly during their run, and any `@coordinator` or `@all` mention wakes the parent coordinator session.
+- **`status`**: Inspect current swarm title, head seq, and member states (`working`, `waiting`, `killed`) alongside live model, `tok/s`, and context occupancy.
+- **`model`**: Switch an external member's `target` (plus optional `reasoningEffort` / `serviceTier`) without losing its session history.
+- **`kill` & `title`**: Permanently retire an external member (`kill` aborts any active run and marks it `killed`) or update the swarm `title`.

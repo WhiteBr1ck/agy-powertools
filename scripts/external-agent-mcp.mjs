@@ -15,6 +15,10 @@ import {
   normalizeConversationId,
   resolveParentConversationId
 } from '../lib/external-agent.mjs';
+import {
+  EXTERNAL_SWARM_TOOL_DEFINITION,
+  createExternalSwarmService
+} from '../lib/external-swarm.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -209,7 +213,8 @@ export const TOOLS = [
       },
       additionalProperties: false
     }
-  }
+  },
+  EXTERNAL_SWARM_TOOL_DEFINITION
 ];
 
 function sleepWithAbort(ms, signal) {
@@ -410,11 +415,21 @@ export function createExternalAgentMcpServer({
   service: injectedService,
   dataDir = resolveDataDir(),
   writeMessage: writeMessageFn,
-  maxFinishedJobs = MAX_FINISHED_BACKGROUND_JOBS
+  maxFinishedJobs = MAX_FINISHED_BACKGROUND_JOBS,
+  externalSwarm: injectedExternalSwarm
 } = {}) {
   const service = injectedService || createExternalAgentService({ dataDir });
   const backgroundJobs = new Map();
   const inFlightRequests = new Map();
+  const externalSwarmService = injectedExternalSwarm || createExternalSwarmService({
+    dataDir,
+    externalAgent: {
+      runWorker: opts => service.runWorker(opts),
+      continueWorker: opts => service.continueWorker(opts),
+      listWorkers: opts => service.listWorkers(opts),
+      abortWorker: opts => service.abortWorker?.(opts)
+    }
+  });
 
   const writeMessage = typeof writeMessageFn === 'function'
     ? writeMessageFn
@@ -766,6 +781,41 @@ export function createExternalAgentMcpServer({
     };
   }
 
+  // 解析蜂群所属父会话：先尝试严格校验，全局单例 MCP 下若为空则仅在本分支回退宽松解析
+  function resolveSwarmParentConversationId(args, meta) {
+    const explicitId = args?.parentConversationId || args?.conversationId || args?.swarmId || '';
+    const cwd = typeof args?.cwd === 'string' ? args.cwd.trim() : '';
+    const baseOpts = {
+      explicitId,
+      meta,
+      toolName: 'external_swarm',
+      prompt: typeof args?.brief === 'string' ? args.brief : (typeof args?.text === 'string' ? args.text : ''),
+      role: typeof args?.name === 'string' ? args.name : '',
+      cwd,
+      dataDir
+    };
+    const verified = normalizeConversationId(resolveParentConversationId({
+      ...baseOpts,
+      allowActiveIdFallback: false,
+      verifiedOnly: true
+    }));
+    if (verified) return verified;
+    return normalizeConversationId(resolveParentConversationId({
+      ...baseOpts,
+      allowActiveIdFallback: true,
+      verifiedOnly: false
+    }));
+  }
+
+  async function handleExternalSwarm(args, { meta = null } = {}) {
+    const cwd = typeof args?.cwd === 'string' ? args.cwd.trim() : '';
+    const parentConversationId = resolveSwarmParentConversationId(args, meta);
+    return await externalSwarmService.handleAction(args, {
+      parentConversationId,
+      cwd
+    });
+  }
+
   async function handleToolCall(params, signal) {
     const name = typeof params?.name === 'string' ? params.name : '';
     const args = (params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments))
@@ -816,6 +866,10 @@ export function createExternalAgentMcpServer({
           meta: (params?._meta && typeof params._meta === 'object') ? params._meta : null,
           onProgress: (progressToken !== undefined && progressToken !== null) ? onProgress : null
         });
+      } else if (name === 'external_swarm') {
+        payload = await handleExternalSwarm(args, {
+          meta: (params?._meta && typeof params._meta === 'object') ? params._meta : null
+        });
       } else {
         return {
           isError: true,
@@ -823,9 +877,13 @@ export function createExternalAgentMcpServer({
         };
       }
 
+      const jsonText = JSON.stringify(payload, null, 2);
+      const openBoardSuffix = name === 'external_swarm' && typeof payload?.open_board === 'string' && payload.open_board.trim()
+        ? `\n\n${payload.open_board.trim()}`
+        : '';
       return {
         isError: payload?.ok === false,
-        content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }]
+        content: [{ type: 'text', text: `${jsonText}${openBoardSuffix}` }]
       };
     } catch (err) {
       return {
@@ -909,6 +967,7 @@ export function createExternalAgentMcpServer({
   }
 
   async function shutdown({ abortActive = true, graceMs = 150, settleTimeoutMs = 500 } = {}) {
+    try { externalSwarmService.dispose?.(); } catch {}
     for (const controller of inFlightRequests.values()) {
       try { controller.abort(new Error('Server shutting down')); } catch {}
     }
