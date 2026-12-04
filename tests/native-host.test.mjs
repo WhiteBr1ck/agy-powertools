@@ -339,3 +339,99 @@ test('Issue #264: pricedSession computes cacheSavingsUsd and multi-model breakdo
   assert.deepEqual(singlePriced.modelBreakdown, []);
   assert.equal(singlePriced.cacheSavingsUsd, 0);
 });
+
+test('accounts.importRefreshToken RPC forwards local imports with refreshToken fallback and blocks SSH remote windows', async t => {
+  const received = [];
+  const fakeAccounts = {
+    list: () => ({ activeId: '', accounts: [], vaultSupported: true }),
+    async importRefreshToken(opts) {
+      received.push(opts);
+      return {
+        ok: true,
+        created: true,
+        updated: false,
+        switched: opts.switchNow,
+        relaunching: opts.switchNow && opts.triggerRelaunch,
+        manualRestartRequired: false,
+        activeNeedsRelaunch: false,
+        scopeChecked: false,
+        missingAiCodeScope: null,
+        account: { id: 'acct-rt-rpc', email: opts.email || 'rpc@example.com', alias: opts.alias },
+        activeId: opts.switchNow ? 'acct-rt-rpc' : '',
+        accounts: []
+      };
+    }
+  };
+
+  // 1. Local window dispatches credentialInput and refreshToken fallback cleanly
+  const localHost = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    settings: { multiAccount: true },
+    options: { accountsStore: fakeAccounts }
+  });
+  const res1 = await localHost.rpc('accounts.importRefreshToken', undefined, {
+    credentialInput: '1//0gRPC_CREDENTIAL_INPUT',
+    email: 'rpc@example.com',
+    alias: '本地测试号',
+    switchNow: true,
+    relaunch: false
+  });
+  assert.equal(res1.ok, true);
+  assert.equal(res1.created, true);
+  assert.equal(res1.switched, true);
+  assert.equal(res1.relaunching, false);
+
+  const res2 = await localHost.rpc('accounts.importRefreshToken', undefined, {
+    refreshToken: '1//0gRPC_FALLBACK_RT',
+    email: 'fallback@example.com'
+  });
+  assert.equal(res2.ok, true);
+  assert.deepEqual(received, [
+    {
+      credentialInput: '1//0gRPC_CREDENTIAL_INPUT',
+      email: 'rpc@example.com',
+      alias: '本地测试号',
+      switchNow: true,
+      triggerRelaunch: false
+    },
+    {
+      credentialInput: '1//0gRPC_FALLBACK_RT',
+      email: 'fallback@example.com',
+      alias: '',
+      switchNow: false,
+      triggerRelaunch: true
+    }
+  ]);
+
+  // 2. Managed SSH window rejects accounts.importRefreshToken
+  const managedSsh = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh', sshHost: 'remote-dev' } } }),
+    settings: { multiAccount: true },
+    options: {
+      accountsStore: fakeAccounts,
+      sshHostAccountsStore: { list: () => ({ accounts: [] }) },
+      remoteTelemetry: {
+        resolveConnection: host => ({ host, configFile: '' }),
+        async close() {}
+      }
+    }
+  });
+  const sshErr1 = await managedSsh.rpc('accounts.importRefreshToken', undefined, {
+    credentialInput: '1//0gSHOULD_BLOCK',
+    email: 'ssh@example.com'
+  });
+  assert.match(sshErr1.error, /SSH 远端窗口暂不支持直接导入 RT/);
+
+  // 3. Unmanaged SSH window also rejects accounts.importRefreshToken
+  const unmanagedSsh = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh', sshHost: '' } } }),
+    settings: { multiAccount: true },
+    options: { accountsStore: fakeAccounts }
+  });
+  const sshErr2 = await unmanagedSsh.rpc('accounts.importRefreshToken', undefined, {
+    credentialInput: '1//0gSHOULD_BLOCK_2',
+    email: 'ssh2@example.com'
+  });
+  assert.match(sshErr2.error, /SSH 远端窗口暂不支持直接导入 RT/);
+  assert.equal(received.length, 2);
+});

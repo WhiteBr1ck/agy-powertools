@@ -17,7 +17,7 @@ import {
   accountInitials,
   selectAutoSwitchCandidate
 } from '../lib/account-helpers.mjs';
-import { createAccountsStore } from '../lib/accounts.mjs';
+import { createAccountsStore, parseRefreshTokenInput } from '../lib/accounts.mjs';
 import { createQuotaTracker } from '../lib/quota.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 
@@ -7283,6 +7283,360 @@ test('async account sync reuses a matching slot and passes identity and hash gua
     vault.slots.set(active, 'tok-alpha');
     assert.equal((await store.syncActiveAsync({ email: 'alpha@example.com' })).canRecordQuota, true);
     assert.deepEqual(copies, [{ id: accountId, opts: { expectedEmail: 'alpha@example.com', expectedHash: 'H_tok-alpha' } }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseRefreshTokenInput parses bare RT, keyring JSON, WSL envelope, backup JSON, flat OAuth JSON, and rejects invalid inputs', () => {
+  // 1. Bare RT with outer quotes and whitespace
+  const bare = parseRefreshTokenInput('  "1//0gBARE_TOKEN_ABCDEF12345"  ');
+  assert.equal(bare.refreshToken, '1//0gBARE_TOKEN_ABCDEF12345');
+  assert.equal(bare.email, '');
+  assert.equal(bare.accessToken, '');
+
+  // 2. Native keyring JSON and go-keyring-base64 wrapper
+  const keyringJson = JSON.stringify({
+    token: {
+      access_token: 'ya29.real_access_token_value',
+      refresh_token: '1//0gKEYRING_RT_001',
+      expiry: '2099-01-01T00:00:00Z'
+    },
+    auth_method: 'consumer',
+    id_token_email: 'Keyring@Example.com'
+  });
+  const parsedKeyring = parseRefreshTokenInput(keyringJson);
+  assert.equal(parsedKeyring.refreshToken, '1//0gKEYRING_RT_001');
+  assert.equal(parsedKeyring.accessToken, 'ya29.real_access_token_value');
+  assert.equal(parsedKeyring.email, 'keyring@example.com');
+  assert.equal(parsedKeyring.expiry, '2099-01-01T00:00:00Z');
+
+  const b64Keyring = parseRefreshTokenInput(`go-keyring-base64:${Buffer.from(keyringJson, 'utf8').toString('base64')}`);
+  assert.equal(b64Keyring.refreshToken, '1//0gKEYRING_RT_001');
+  assert.equal(b64Keyring.email, 'keyring@example.com');
+
+  // 3. WSL single-layer base64 envelope
+  const wslEnv = JSON.stringify({
+    v: 1,
+    token: Buffer.from(keyringJson, 'utf8').toString('base64'),
+    scope: null
+  });
+  const parsedWsl = parseRefreshTokenInput(wslEnv);
+  assert.equal(parsedWsl.refreshToken, '1//0gKEYRING_RT_001');
+  assert.equal(parsedWsl.email, 'keyring@example.com');
+
+  // 4. Backup export JSON ({ account, credentials, envelope })
+  const backupJson = JSON.stringify({
+    account: { email: 'Backup@Example.com', alias: '主力备胎', name: 'Backup User' },
+    credentials: { refresh_token: '1//0gBACKUP_RT_002', scope: 'openid email https://www.googleapis.com/auth/aicode' }
+  });
+  const parsedBackup = parseRefreshTokenInput(backupJson);
+  assert.equal(parsedBackup.refreshToken, '1//0gBACKUP_RT_002');
+  assert.equal(parsedBackup.email, 'backup@example.com');
+  assert.equal(parsedBackup.alias, '主力备胎');
+  assert.equal(parsedBackup.name, 'Backup User');
+  assert.deepEqual(parsedBackup.grantedScopes, ['openid', 'email', 'https://www.googleapis.com/auth/aicode']);
+
+  // 5. Flat OAuth JSON
+  const flatJson = JSON.stringify({
+    refresh_token: '1//0gFLAT_RT_003',
+    access_token: 'ya29.flat_token',
+    email: 'Flat@Example.com',
+    grantedScopes: ['email', 'profile']
+  });
+  const parsedFlat = parseRefreshTokenInput(flatJson);
+  assert.equal(parsedFlat.refreshToken, '1//0gFLAT_RT_003');
+  assert.equal(parsedFlat.email, 'flat@example.com');
+  assert.deepEqual(parsedFlat.grantedScopes, ['email', 'profile']);
+
+  // 6. Invalid inputs throw clear errors
+  assert.throws(() => parseRefreshTokenInput(''), /请输入/);
+  assert.throws(() => parseRefreshTokenInput('{bad json'), /JSON/);
+  assert.throws(() => parseRefreshTokenInput(JSON.stringify({ email: 'no-rt@example.com' })), /refresh_token/);
+  assert.throws(() => parseRefreshTokenInput('short'), /格式无效/);
+  assert.throws(() => parseRefreshTokenInput('1//0gHAS SPACE TOKEN'), /格式无效/);
+});
+
+test('importRefreshToken writes anti-logout envelopes, probes scopes, prevents cross-account collision, protects active slot from overwrite, and supports switchNow', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-accounts-import-rt-'));
+  let clock = 1_700_000_000_000;
+  const active = 'gemini:antigravity';
+  const slots = new Map();
+  const shortHashOf = raw => createHash('sha256').update(Buffer.from(raw, 'utf8')).digest('hex').slice(0, 12).toUpperCase();
+  const metaOf = raw => {
+    const obj = JSON.parse(raw);
+    const rt = obj?.token?.refresh_token || '';
+    return {
+      email: String(obj.id_token_email || '').trim().toLowerCase(),
+      refreshHash: rt ? createHash('sha256').update(rt).digest('hex').slice(0, 12) : ''
+    };
+  };
+  let failNextWrite = false;
+  const vault = {
+    supported: true,
+    backend: 'linux-secret-service',
+    probe: () => ({ supported: true, backend: 'linux-secret-service', reason: '' }),
+    targetFor: id => `agy-powertools:account:${id}`,
+    hasSaved: id => slots.has(`agy-powertools:account:${id}`),
+    inspectActive: () => {
+      const raw = slots.get(active);
+      if (!raw) return { exists: false, hash: '', email: '', refreshHash: '' };
+      return { exists: true, hash: shortHashOf(raw), ...metaOf(raw) };
+    },
+    inspectSaved: id => {
+      const raw = slots.get(`agy-powertools:account:${id}`);
+      if (!raw) return { exists: false, hash: '', email: '', refreshHash: '' };
+      return { exists: true, hash: shortHashOf(raw), ...metaOf(raw) };
+    },
+    saveActiveTo: id => {
+      const raw = slots.get(active);
+      if (!raw) return { ok: false, error: 'missing active' };
+      slots.set(`agy-powertools:account:${id}`, raw);
+      return { ok: true, hash: shortHashOf(raw), ...metaOf(raw) };
+    },
+    restoreToActive: id => {
+      const raw = slots.get(`agy-powertools:account:${id}`);
+      if (!raw) return { ok: false, error: 'missing saved' };
+      slots.set(active, raw);
+      return { ok: true, hash: shortHashOf(raw), ...metaOf(raw) };
+    },
+    writeSavedEnvelope: (id, rawJson, { expectedEmail = '' } = {}) => {
+      if (failNextWrite) {
+        failNextWrite = false;
+        return { ok: false, error: 'mock write failure' };
+      }
+      const meta = metaOf(rawJson);
+      if (expectedEmail && meta.email !== expectedEmail.toLowerCase()) {
+        return { ok: false, mismatch: true, actualEmail: meta.email, expectedEmail };
+      }
+      slots.set(`agy-powertools:account:${id}`, rawJson);
+      return { ok: true, bytes: Buffer.byteLength(rawJson, 'utf8'), hash: shortHashOf(rawJson), ...meta };
+    }
+  };
+
+  const relaunches = [];
+  const probeCalls = [];
+  let nextProbeResult = { email: 'probed@example.com', scope: 'openid email https://www.googleapis.com/auth/cloud-platform' };
+  const store = createAccountsStore(dir, {
+    vault,
+    platform: 'linux',
+    now: () => clock,
+    relaunch: async opts => { relaunches.push(opts); return { scheduled: true }; },
+    tokenInfoFetcher: async at => {
+      probeCalls.push(at);
+      if (nextProbeResult instanceof Error) throw nextProbeResult;
+      return nextProbeResult;
+    }
+  });
+
+  try {
+    // 1. Bare RT import creates account with non-empty placeholder AT & historical expiry
+    const res1 = await store.importRefreshToken({
+      credentialInput: '1//0gIMPORT_ALPHA_RT_0001',
+      email: 'Alpha@Example.com',
+      alias: '导入主号',
+      switchNow: false
+    });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.created, true);
+    assert.equal(res1.updated, false);
+    assert.equal(res1.switched, false);
+    assert.equal(res1.activeNeedsRelaunch, false);
+    assert.equal(res1.scopeChecked, false);
+    assert.equal(res1.missingAiCodeScope, null);
+    assert.equal(res1.account.email, 'alpha@example.com');
+    assert.equal(res1.account.alias, '导入主号');
+    assert.equal(res1.account.hasCredential, true);
+    assert.equal(res1.account.onboardingAccepted, true);
+    assert.equal(res1.account.isGcpTos, false);
+    assert.equal(res1.account.loginMethod, 'rt');
+
+    const alphaEnv = JSON.parse(slots.get(`agy-powertools:account:${res1.account.id}`));
+    assert.equal(alphaEnv.token.access_token, `ya29.a0expired_placeholder_token_for_rt_refresh_${res1.account.id}`);
+    assert.equal(alphaEnv.token.expiry, '2020-01-01T00:00:00Z');
+    assert.equal(alphaEnv.token.token_type, 'Bearer');
+    assert.equal(alphaEnv.token.refresh_token, '1//0gIMPORT_ALPHA_RT_0001');
+    assert.equal(alphaEnv.auth_method, 'consumer');
+    assert.equal(alphaEnv.id_token_email, 'alpha@example.com');
+
+    // 2. Real future AT preserves real AT/expiry and auto-fills email & missingAiCodeScope via tokenInfoFetcher
+    const futureIso = new Date(clock + 3600_000).toISOString();
+    const realAt = 'ya29.a0REAL_FUTURE_ACCESS_TOKEN_12345678901234567890';
+    const res2 = await store.importRefreshToken({
+      credentialInput: JSON.stringify({
+        token: { access_token: realAt, refresh_token: '1//0gIMPORT_PROBED_RT_0002', expiry: futureIso }
+      })
+    });
+    assert.equal(res2.ok, true);
+    assert.equal(res2.created, true);
+    assert.equal(res2.account.email, 'probed@example.com');
+    assert.equal(res2.scopeChecked, true);
+    assert.equal(res2.missingAiCodeScope, true);
+    assert.equal(res2.account.missingAiCodeScope, true);
+    assert.equal(probeCalls.length, 1);
+    const probedEnv = JSON.parse(slots.get(`agy-powertools:account:${res2.account.id}`));
+    assert.equal(probedEnv.token.access_token, realAt);
+    assert.equal(probedEnv.token.expiry, futureIso);
+
+    // Silent fallback when tokenInfoFetcher throws does not block import when email is provided
+    nextProbeResult = new Error('network timeout');
+    const res3 = await store.importRefreshToken({
+      credentialInput: JSON.stringify({
+        token: { access_token: realAt, refresh_token: '1//0gIMPORT_FALLBACK_RT_0003', expiry: futureIso },
+        id_token_email: 'fallback@example.com'
+      })
+    });
+    assert.equal(res3.ok, true);
+    assert.equal(res3.account.email, 'fallback@example.com');
+    assert.equal(res3.scopeChecked, false);
+
+    // 3. Reject email conflict & cross-account RT collision & vault write failure without mutating state
+    await assert.rejects(
+      store.importRefreshToken({
+        credentialInput: JSON.stringify({ id_token_email: 'json@example.com', token: { refresh_token: '1//0gCONFLICT_RT' } }),
+        email: 'typed@example.com'
+      }),
+      /不一致/
+    );
+    await assert.rejects(
+      store.importRefreshToken({
+        credentialInput: '1//0gIMPORT_ALPHA_RT_0001',
+        email: 'other-person@example.com'
+      }),
+      /已绑定到账号 alpha@example\.com/
+    );
+    const countBeforeFail = store.list().accounts.length;
+    failNextWrite = true;
+    await assert.rejects(
+      store.importRefreshToken({ credentialInput: '1//0gFAIL_WRITE_RT_0004', email: 'failwrite@example.com' }),
+      /mock write failure/
+    );
+    assert.equal(store.list().accounts.length, countBeforeFail);
+
+    // 4. Same-email update of active account with switchNow: false protects slot from overwrite and enables reapply switch
+    slots.set(active, JSON.stringify({
+      token: { access_token: 'ya29.active_old', refresh_token: '1//0gIMPORT_ALPHA_RT_0001' },
+      id_token_email: 'alpha@example.com'
+    }));
+    store.syncActive({ email: 'alpha@example.com', name: 'Alpha' });
+    assert.equal(store.list().activeId, res1.account.id);
+
+    const updatedActive = await store.importRefreshToken({
+      credentialInput: JSON.stringify({
+        refresh_token: '1//0gIMPORT_ALPHA_RT_ROTATED',
+        email: 'alpha@example.com',
+        scope: 'openid email https://www.googleapis.com/auth/aicode'
+      }),
+      alias: '更新后的主号',
+      switchNow: false
+    });
+    assert.equal(updatedActive.ok, true);
+    assert.equal(updatedActive.created, false);
+    assert.equal(updatedActive.updated, true);
+    assert.equal(updatedActive.switched, false);
+    assert.equal(updatedActive.activeNeedsRelaunch, true);
+    assert.equal(updatedActive.scopeChecked, true);
+    assert.equal(updatedActive.missingAiCodeScope, false);
+    assert.equal(updatedActive.account.id, res1.account.id);
+    assert.equal(updatedActive.account.alias, '更新后的主号');
+
+    const rotatedSlotRaw = slots.get(`agy-powertools:account:${res1.account.id}`);
+    assert.equal(JSON.parse(rotatedSlotRaw).token.refresh_token, '1//0gIMPORT_ALPHA_RT_ROTATED');
+
+    // Background syncActive must NOT overwrite the newly imported slot with the old active credential
+    const syncWhileStale = store.syncActive({ email: 'alpha@example.com', name: 'Alpha' });
+    assert.equal(syncWhileStale.canRecordQuota, false);
+    assert.equal(slots.get(`agy-powertools:account:${res1.account.id}`), rotatedSlotRaw);
+
+    // refreshCredentials must keep hasCredential = true pointing to the newly imported slot
+    const refreshed = store.refreshCredentials();
+    assert.equal(refreshed.ok, true);
+    assert.equal(refreshed.accounts.find(a => a.id === res1.account.id).hasCredential, true);
+    assert.equal(slots.get(`agy-powertools:account:${res1.account.id}`), rotatedSlotRaw);
+
+    // Calling switchAccount(activeId) must NOT short-circuit to unchanged: true; it restores the new slot & relaunches
+    const reapplied = await store.switchAccount(res1.account.id, { triggerRelaunch: true });
+    assert.equal(reapplied.ok, true);
+    assert.equal(reapplied.unchanged, undefined);
+    assert.equal(reapplied.relaunching, true);
+    assert.equal(JSON.parse(slots.get(active)).token.refresh_token, '1//0gIMPORT_ALPHA_RT_ROTATED');
+    assert.equal(relaunches.length, 1);
+
+    // 5. Same-RT re-import with new AT on active account must not invalidate its own refreshHash
+    clock += 10_000;
+    store.syncActive({ email: 'alpha@example.com', name: 'Alpha' });
+    const sameRtUpdate = await store.importRefreshToken({
+      credentialInput: JSON.stringify({
+        token: { access_token: 'ya29.a0NEW_AT_SAME_RT_123456789012345678901234', refresh_token: '1//0gIMPORT_ALPHA_RT_ROTATED', expiry: new Date(clock + 7200_000).toISOString() },
+        id_token_email: 'alpha@example.com'
+      }),
+      switchNow: false
+    });
+    assert.equal(sameRtUpdate.activeNeedsRelaunch, true);
+    const reapplySameRt = await store.switchAccount(res1.account.id, { triggerRelaunch: true });
+    assert.equal(reapplySameRt.ok, true);
+    assert.equal(reapplySameRt.relaunching, true);
+
+    // 6. switchNow: true creates/updates and immediately triggers switchAccount
+    const switchNowRes = await store.importRefreshToken({
+      credentialInput: JSON.stringify({
+        refresh_token: '1//0gIMPORT_GAMMA_SWITCH_NOW',
+        email: 'gamma@example.com',
+        grantedScopes: ['openid', 'email', 'https://www.googleapis.com/auth/aicode']
+      }),
+      alias: '秒切号',
+      switchNow: true,
+      triggerRelaunch: true
+    });
+    assert.equal(switchNowRes.ok, true);
+    assert.equal(switchNowRes.created, true);
+    assert.equal(switchNowRes.updated, false);
+    assert.equal(switchNowRes.switched, true);
+    assert.equal(switchNowRes.relaunching, true);
+    assert.equal(switchNowRes.activeNeedsRelaunch, false);
+    assert.equal(switchNowRes.scopeChecked, true);
+    assert.equal(switchNowRes.missingAiCodeScope, false);
+    assert.equal(switchNowRes.account.loginMethod, 'rt');
+    assert.equal(JSON.parse(slots.get(active)).id_token_email, 'gamma@example.com');
+
+    // 7. loginMethod persists as 'rt' across syncActive quota polling, and updates to 'oauth' after browser completeAdd
+    clock += 10_000;
+    const syncedGamma = store.syncActive({
+      email: 'gamma@example.com',
+      name: 'Gamma User',
+      groups: [{ displayName: 'Gemini', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.9, resetTimeMs: clock + 3600_000 }] }]
+    });
+    const gammaAfterSync = syncedGamma.accounts.find(a => a.email === 'gamma@example.com');
+    assert.equal(gammaAfterSync.loginMethod, 'rt');
+
+    const prepOauth = store.prepareAdd();
+    slots.set(active, JSON.stringify({
+      token: { access_token: 'ya29.oauth_relogin_gamma', refresh_token: '1//0gGAMMA_OAUTH_NEW_RT' },
+      auth_method: 'consumer',
+      id_token_email: 'gamma@example.com'
+    }));
+    const oauthUpgraded = await store.completeAdd({
+      email: 'gamma@example.com',
+      prevEmail: 'gamma@example.com',
+      prevCredHash: prepOauth.prevCredHash,
+      prevRefreshHash: prepOauth.prevRefreshHash,
+      grantedScopes: ['openid', 'email', 'https://www.googleapis.com/auth/aicode'],
+      triggerRelaunch: false
+    });
+    assert.equal(oauthUpgraded.ok, true);
+    assert.equal(oauthUpgraded.account.loginMethod, 'oauth');
+    // Confirm switch cleared on next syncActive and verify 'oauth' persists
+    const gammaConfirmed = store.syncActive({ email: 'gamma@example.com', name: 'Gamma User' });
+    assert.equal(gammaConfirmed.accounts.find(a => a.email === 'gamma@example.com').loginMethod, 'oauth');
+
+    // Brand-new account discovered by syncActive defaults to loginMethod: 'oauth'
+    slots.set(active, JSON.stringify({
+      token: { access_token: 'ya29.oauth_delta', refresh_token: '1//0gDELTA_OAUTH_RT' },
+      auth_method: 'consumer',
+      id_token_email: 'delta@example.com'
+    }));
+    const syncedDelta = store.syncActive({ email: 'delta@example.com', name: 'Delta' });
+    assert.equal(syncedDelta.accounts.find(a => a.email === 'delta@example.com').loginMethod, 'oauth');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

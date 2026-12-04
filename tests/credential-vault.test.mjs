@@ -1324,3 +1324,183 @@ test('Windows PowerShell batch inspection leaves the Node event loop responsive'
   for (const target of targets) assert.deepEqual(result.get(target), { exists: false, hash: '' });
   assert.deepEqual((await vault.inspectManyAsync([targets[0]])).get(targets[0]), { exists: false, hash: '' });
 });
+
+test('writeSavedEnvelope writes verified credentials across Windows, macOS, Linux, and WSL2 with encoding alignment and readback guards', () => {
+  const shortHashOf = text => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex').slice(0, 12).toUpperCase();
+  const sampleRaw = JSON.stringify({
+    token: {
+      access_token: 'ya29.a0expired_placeholder_token_for_rt_refresh_acct-rt1',
+      token_type: 'Bearer',
+      refresh_token: '1//0gTEST_REFRESH_TOKEN_001',
+      expiry: '2020-01-01T00:00:00Z',
+      expires_in: 3599
+    },
+    auth_method: 'consumer',
+    id_token_email: 'rt-user@example.com'
+  });
+  const expectedRfHash = createHash('sha256').update('1//0gTEST_REFRESH_TOKEN_001').digest('hex').slice(0, 12);
+
+  // 1. Windows: raw JSON default + go-keyring-base64 alignment when ACTIVE_TARGET carries prefix
+  for (const activeUsesB64 of [false, true]) {
+    const store = new Map();
+    if (activeUsesB64) {
+      const activeRaw = JSON.stringify({ id_token_email: 'other@example.com', token: { refresh_token: '1//0gACTIVE_B64' } });
+      store.set(ACTIVE_TARGET, `go-keyring-base64:${Buffer.from(activeRaw, 'utf8').toString('base64')}`);
+    }
+    const winVault = createCredentialVault({
+      platform: 'win32',
+      wsl: false,
+      runSpawn(_cmd, _args, opts) {
+        const op = opts.env.AGY_CRED_OP;
+        if (op === 'probe') return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+        if (op === 'read') {
+          const val = store.get(opts.env.AGY_CRED_SRC);
+          if (val === undefined) return { status: 0, stdout: '{"ok":true,"exists":false}\n', stderr: '' };
+          return { status: 0, stdout: JSON.stringify({ ok: true, exists: true, data: Buffer.from(val, 'utf8').toString('base64') }) + '\n', stderr: '' };
+        }
+        if (op === 'write') {
+          const decoded = Buffer.from(String(opts.input || ''), 'base64').toString('utf8');
+          store.set(opts.env.AGY_CRED_DST, decoded);
+          return { status: 0, stdout: JSON.stringify({ ok: true, bytes: Buffer.byteLength(decoded, 'utf8'), hash: shortHashOf(decoded) }) + '\n', stderr: '' };
+        }
+        if (op === 'inspect') {
+          const val = store.get(opts.env.AGY_CRED_SRC);
+          if (val === undefined) return { status: 0, stdout: '{"ok":true,"exists":false,"hash":""}\n', stderr: '' };
+          const meta = extractCredentialMeta(Buffer.from(val, 'utf8'));
+          return { status: 0, stdout: JSON.stringify({ ok: true, exists: true, hash: shortHashOf(val), email: meta.email, refreshHash: meta.refreshHash }) + '\n', stderr: '' };
+        }
+        return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+      }
+    });
+    const res = winVault.writeSavedEnvelope('acct-rt1', sampleRaw, { expectedEmail: 'RT-User@Example.com' });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.email, 'rt-user@example.com');
+    assert.equal(res.refreshHash, expectedRfHash);
+    const stored = store.get(vaultTargetFor('acct-rt1'));
+    assert.equal(stored.startsWith('go-keyring-base64:'), activeUsesB64);
+    assert.equal(res.hash, shortHashOf(stored));
+
+    // Rejects mismatched expectedEmail and missing refresh_token without touching store
+    const mismatch = winVault.writeSavedEnvelope('acct-rt2', sampleRaw, { expectedEmail: 'wrong@example.com' });
+    assert.equal(mismatch.ok, false);
+    assert.equal(mismatch.mismatch, true);
+    assert.equal(store.has(vaultTargetFor('acct-rt2')), false);
+
+    const noRt = winVault.writeSavedEnvelope('acct-rt3', JSON.stringify({ id_token_email: 'rt-user@example.com', token: { access_token: 'ya29.only' } }));
+    assert.equal(noRt.ok, false);
+    assert.match(noRt.error, /刷新令牌/);
+  }
+
+  // 2. macOS: defaults to go-keyring-base64 and writes via stdin without secrets in argv
+  const macStore = new Map();
+  const macCalls = [];
+  const macVault = createCredentialVault({
+    platform: 'darwin',
+    runSpawn(cmd, args, opts) {
+      macCalls.push({ cmd, args, input: opts?.input ? String(opts.input) : '' });
+      if (cmd === '/usr/bin/osascript') return { status: 1, stdout: '', stderr: '' };
+      if (args.includes('-w')) {
+        const s = args[args.indexOf('-s') + 1];
+        const a = args[args.indexOf('-a') + 1];
+        const val = macStore.get(`${s}::${a}`);
+        if (val === undefined) return { status: 44, stdout: '', stderr: 'not found' };
+        return { status: 0, stdout: Buffer.from(`${val}\n`, 'utf8'), stderr: '' };
+      }
+      if (args[0] === '-i') {
+        const input = String(opts?.input || '');
+        const sMatch = input.match(/-s "([^"]+)"/);
+        const aMatch = input.match(/-a "([^"]+)"/);
+        const xMatch = input.match(/-X\s+([0-9a-fA-F]+)/);
+        const wMatch = input.match(/-w\s+'([^']+)'/);
+        if (sMatch && aMatch && (wMatch || xMatch)) {
+          const val = xMatch ? Buffer.from(xMatch[1], 'hex').toString('utf8') : wMatch[1];
+          macStore.set(`${sMatch[1]}::${aMatch[1]}`, val);
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    }
+  });
+  const macRes = macVault.writeSavedEnvelope('acct-mac-rt', sampleRaw, { expectedEmail: 'rt-user@example.com' });
+  assert.equal(macRes.ok, true, macRes.error);
+  assert.equal(macRes.email, 'rt-user@example.com');
+  assert.equal(macRes.refreshHash, expectedRfHash);
+  const macStored = macStore.get(`${VAULT_SERVICE}::acct-mac-rt`);
+  assert.ok(macStored && macStored.startsWith('go-keyring-base64:'));
+  assert.equal(macCalls.some(c => c.args.join(' ').includes('1//0gTEST_REFRESH_TOKEN_001')), false);
+
+  // 3. Linux (non-WSL): defaults to raw UTF-8 JSON via secret-tool stdin
+  const linuxStore = new Map();
+  const linuxVault = createCredentialVault({
+    platform: 'linux',
+    wsl: false,
+    runSpawn(cmd, args, opts) {
+      assert.equal(cmd, 'secret-tool');
+      const key = `${args[args.indexOf('service') + 1]}::${args[args.indexOf('username') + 1]}`;
+      if (args[0] === 'store') {
+        linuxStore.set(key, Buffer.from(opts.input).toString('utf8'));
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'lookup') {
+        const val = linuxStore.get(key);
+        if (val === undefined) return { status: 1, stdout: '', stderr: '' };
+        return { status: 0, stdout: Buffer.from(val, 'utf8'), stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    }
+  });
+  const linuxRes = linuxVault.writeSavedEnvelope('acct-lin-rt', sampleRaw, { expectedEmail: 'rt-user@example.com' });
+  assert.equal(linuxRes.ok, true, linuxRes.error);
+  assert.equal(linuxRes.email, 'rt-user@example.com');
+  assert.equal(linuxRes.refreshHash, expectedRfHash);
+  const linuxStored = linuxStore.get(`${VAULT_SERVICE}::acct-lin-rt`);
+  assert.equal(linuxStored, sampleRaw);
+
+  // 4. WSL2: wraps raw JSON in { v: 1, token: <b64>, scope: null } and restores cleanly to jetski-standalone-oauth-token
+  const wslHome = mkdtempSync(join(tmpdir(), 'agy-vault-wsl-rt-'));
+  try {
+    const wslStore = new Map();
+    const wslVault = createCredentialVault({
+      platform: 'linux',
+      wsl: true,
+      home: wslHome,
+      env: { WSL_DISTRO_NAME: 'Ubuntu' },
+      runSpawn(_cmd, _args, opts) {
+        const op = opts.env.AGY_CRED_OP;
+        if (op === 'probe') return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+        if (op === 'write') {
+          const decoded = Buffer.from(String(opts.input || ''), 'base64').toString('utf8');
+          wslStore.set(opts.env.AGY_CRED_DST, decoded);
+          return { status: 0, stdout: JSON.stringify({ ok: true, bytes: Buffer.byteLength(decoded, 'utf8'), hash: shortHashOf(decoded) }) + '\n', stderr: '' };
+        }
+        if (op === 'read') {
+          const val = wslStore.get(opts.env.AGY_CRED_SRC);
+          if (val === undefined) return { status: 0, stdout: '{"ok":true,"exists":false}\n', stderr: '' };
+          return { status: 0, stdout: JSON.stringify({ ok: true, exists: true, data: Buffer.from(val, 'utf8').toString('base64') }) + '\n', stderr: '' };
+        }
+        if (op === 'inspect') {
+          const val = wslStore.get(opts.env.AGY_CRED_SRC);
+          if (val === undefined) return { status: 0, stdout: '{"ok":true,"exists":false,"hash":""}\n', stderr: '' };
+          const meta = extractCredentialMeta(Buffer.from(val, 'utf8'));
+          return { status: 0, stdout: JSON.stringify({ ok: true, exists: true, hash: shortHashOf(val), email: meta.email, refreshHash: meta.refreshHash }) + '\n', stderr: '' };
+        }
+        return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+      }
+    });
+    const wslRes = wslVault.writeSavedEnvelope('acct-wsl-rt', sampleRaw, { expectedEmail: 'rt-user@example.com' });
+    assert.equal(wslRes.ok, true, wslRes.error);
+    assert.equal(wslRes.email, 'rt-user@example.com');
+    assert.equal(wslRes.refreshHash, expectedRfHash);
+    const wrapped = JSON.parse(wslStore.get(wslVault.targetFor('acct-wsl-rt')));
+    assert.equal(wrapped.v, 1);
+    assert.equal(wrapped.scope, null);
+    assert.equal(Buffer.from(wrapped.token, 'base64').toString('utf8'), sampleRaw);
+
+    const restored = wslVault.restoreToActive('acct-wsl-rt', { expectedEmail: 'rt-user@example.com' });
+    assert.equal(restored.ok, true, restored.error);
+    const restoredFile = readFileSync(join(wslHome, '.gemini', 'jetski-standalone-oauth-token'), 'utf8');
+    assert.equal(restoredFile, sampleRaw);
+  } finally {
+    rmSync(wslHome, { recursive: true, force: true });
+  }
+});

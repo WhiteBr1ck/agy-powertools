@@ -14747,3 +14747,305 @@ test('Overview renders the Codex row only with both options and keeps the collap
   quota = null;
   assert.equal(panels.OverviewQuota(), null);
 });
+
+test('AddAccountModal switches to RT import tab, shows voice scope notice, auto-fills email/alias from JSON, and handles save vs save-and-switch', async () => {
+  const states = new Map();
+  const calls = [];
+  let importResult = {
+    ok: true,
+    created: false,
+    updated: true,
+    switched: false,
+    relaunching: false,
+    manualRestartRequired: false,
+    activeNeedsRelaunch: true,
+    scopeChecked: true,
+    missingAiCodeScope: true,
+    account: { id: 'acc-1', email: 'rt-user@example.com', name: 'Work RT' }
+  };
+  let isRemoteSsh = false;
+  let accountViewMode = 'list';
+  let hookPath = '';
+  let hookIdx = 0;
+  const sampleAccounts = [
+    { id: 'acc-1', email: 'rt-user@example.com', name: 'Work RT', hasCredential: true, loginMethod: 'rt' },
+    { id: 'acc-2', email: 'oauth-user@example.com', name: 'Main OAuth', hasCredential: true, loginMethod: 'oauth' },
+    { id: 'acc-3', email: 'legacy-user@example.com', name: 'Legacy Cred', hasCredential: true }
+  ];
+  const ctx = vm.createContext({
+    React: {
+      Fragment: Symbol.for('react.fragment'),
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false) }),
+      useState(init) {
+        const key = `${hookPath}:${hookIdx++}`;
+        if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init);
+        const set = next => {
+          const prev = states.get(key);
+          states.set(key, typeof next === 'function' ? next(prev) : next);
+        };
+        return [states.get(key), set];
+      },
+      useEffect(fn, deps) {
+        const key = `${hookPath}:eff:${hookIdx++}`;
+        const prev = states.get(key);
+        const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, i) => !Object.is(d, prev.deps[i]));
+        if (changed) {
+          prev?.cleanup?.();
+          const cleanup = fn();
+          states.set(key, { deps, cleanup: typeof cleanup === 'function' ? cleanup : null });
+        }
+      },
+      useRef(init) {
+        const key = `${hookPath}:ref:${hookIdx++}`;
+        if (!states.has(key)) states.set(key, { current: init });
+        return states.get(key);
+      }
+    },
+    ReactDOM: { createPortal: el => el },
+    document: { body: {}, head: { append() {} }, createElement: () => ({ dataset: {}, remove() {} }) },
+    window: { addEventListener() {}, removeEventListener() {} },
+    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    dq: 'icon',
+    Uy: ({ children, ...props }) => ({ type: 'button', props, children: Array.isArray(children) ? children : [children] }),
+    TP: ({ children, ...props }) => ({ type: 'div', props, children: Array.isArray(children) ? children : [children] }),
+    UP: ({ children, ...props }) => ({ type: 'div', props, children: Array.isArray(children) ? children : [children] }),
+    VP: ({ children, ...props }) => ({ type: 'section', props, children: Array.isArray(children) ? children : [children] }),
+    XP: props => ({ type: 'switch', props, children: [] }),
+    __agyAccounts: {
+      resolveCurrentAccount: () => sampleAccounts[0],
+      summarizeAccountQuota: () => ({ groups: [] }),
+      formatRelativeTime: () => '1m ago',
+      formatCompactCountdown: () => '',
+      formatResetCountdown: () => '',
+      accountInitials: acct => String(acct?.name || acct?.email || 'A').slice(0, 1).toUpperCase(),
+      planInfo: () => ({ family: 'free', style: 'free', label: 'Free', multiplier: null }),
+      quotaGroupMeta: () => ({ key: 'gemini', shortName: 'Gemini', compactName: 'Gemini' })
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), ctx);
+  const panels = ctx.__agyPanels({
+    options: () => ({ language: 'zh-CN', multiAccount: true, accountViewMode, accountQuotaWindow: '5h', autoSwitchAccount: false }),
+    accounts: () => ({ accounts: sampleAccounts, activeId: 'acc-1', isRemoteSsh }),
+    account: () => ({ groups: [] }),
+    capabilities: () => ({ email: 'rt-user@example.com', name: 'Work RT' }),
+    estimates: () => [],
+    isRemoteSsh: () => isRemoteSsh,
+    isTurnRunning: () => false,
+    importAccountRefreshToken: async payload => { calls.push(payload); return importResult; },
+    startAddAccount: async () => ({ ok: true }),
+    t: s => s,
+    subscribe: () => () => {},
+    revision: () => 1
+  });
+
+  const renderNode = (node, path = 'root') => {
+    if (!node || typeof node !== 'object') return node;
+    if (typeof node.type === 'function') {
+      const prevPath = hookPath;
+      const prevIdx = hookIdx;
+      hookPath = path;
+      hookIdx = 0;
+      const out = node.type({ ...node.props, children: node.children });
+      hookPath = prevPath;
+      hookIdx = prevIdx;
+      return renderNode(out, `${path}/fn`);
+    }
+    return {
+      ...node,
+      children: (node.children || []).map((child, idx) => renderNode(child, `${path}/${idx}`))
+    };
+  };
+  const findAll = (node, pred, acc = []) => {
+    if (!node || typeof node !== 'object') return acc;
+    if (pred(node)) acc.push(node);
+    for (const c of node.children || []) findAll(c, pred, acc);
+    return acc;
+  };
+  const findById = (tree, id) => findAll(tree, n => n.props?.['data-testid'] === id)[0] || null;
+  const textOf = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (!node || typeof node !== 'object') return '';
+    return (node.children || []).map(textOf).join('');
+  };
+
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const renderQuotas = () => renderNode(ctx.React.createElement(panels.Quotas, {}));
+  let tree = renderQuotas();
+
+  // Verify LoginMethodBadge in Quotas list view (RT vs OAuth)
+  const listBadges = findAll(tree, n => n.props?.['data-testid'] === 'agy-account-login-method');
+  assert.equal(listBadges.length, 3);
+  assert.equal(listBadges[0].props['data-method'], 'rt');
+  assert.equal(textOf(listBadges[0]), 'RT');
+  assert.match(listBadges[0].props['data-pt-tip'], /Refresh Token/);
+  assert.equal(listBadges[1].props['data-method'], 'oauth');
+  assert.equal(textOf(listBadges[1]), 'OAuth');
+  assert.equal(listBadges[2].props['data-method'], 'oauth');
+  assert.equal(textOf(listBadges[2]), 'OAuth');
+
+  // Verify LoginMethodBadge in Quotas card view
+  accountViewMode = 'card';
+  const cardTree = renderQuotas();
+  const cardBadges = findAll(cardTree, n => n.props?.['data-testid'] === 'agy-account-login-method');
+  assert.equal(cardBadges.length, 3);
+  assert.equal(cardBadges[0].props['data-method'], 'rt');
+  assert.equal(cardBadges[1].props['data-method'], 'oauth');
+  accountViewMode = 'list';
+
+  // Verify LoginMethodBadge in AccountSwitcher popover rows
+  const renderSwitcher = () => renderNode(ctx.React.createElement(panels.AccountSwitcher, {}), 'switcher');
+  let swTree = renderSwitcher();
+  findById(swTree, 'agy-account-switcher-trigger').props.onClick();
+  swTree = renderSwitcher();
+  const swBadges = findAll(swTree, n => n.props?.['data-testid'] === 'agy-account-login-method');
+  assert.equal(swBadges.length, 3);
+  assert.equal(swBadges[0].props['data-method'], 'rt');
+  assert.equal(textOf(swBadges[0]), 'RT');
+  assert.equal(swBadges[1].props['data-method'], 'oauth');
+  assert.equal(textOf(swBadges[1]), 'OAuth');
+
+  tree = renderQuotas();
+  findById(tree, 'agy-add-account').props.onClick();
+  tree = renderQuotas();
+
+  // Default OAuth tab active, RT tab available on local host
+  assert.equal(findById(tree, 'agy-add-account-tab-oauth').props['aria-selected'], true);
+  assert.equal(findById(tree, 'agy-add-account-tab-rt').props['aria-selected'], false);
+  assert.equal(findById(tree, 'agy-add-account-rt-panel'), null);
+
+  // Switch to RT import tab
+  findById(tree, 'agy-add-account-tab-rt').props.onClick();
+  tree = renderQuotas();
+  assert.ok(findById(tree, 'agy-add-account-rt-panel'));
+  const voiceNotice = findById(tree, 'agy-add-account-rt-voice-notice');
+  assert.ok(voiceNotice);
+  assert.match(textOf(voiceNotice), /aicode/);
+
+  // Paste JSON envelope and verify email + alias auto-fill
+  const sampleJson = JSON.stringify({
+    token: { refresh_token: '1//test-rt-1234567890' },
+    id_token_email: 'rt-user@example.com',
+    account: { alias: 'Work RT' }
+  });
+  findById(tree, 'agy-add-account-rt-input').props.onChange({ target: { value: sampleJson } });
+  tree = renderQuotas();
+  assert.equal(findById(tree, 'agy-add-account-rt-email').props.value, 'rt-user@example.com');
+  assert.equal(findById(tree, 'agy-add-account-alias').props.value, 'Work RT');
+
+  // Submit silent save (switchNow: false) via form submit
+  const form = findAll(tree, n => n.type === 'form')[0];
+  form.props.onSubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(calls.length, 1);
+  assert.deepEqual({ ...calls[0] }, {
+    credentialInput: sampleJson,
+    email: 'rt-user@example.com',
+    alias: 'Work RT',
+    switchNow: false
+  });
+  tree = renderQuotas();
+  const noticeBanner = findById(tree, 'agy-switch-manual-restart');
+  assert.ok(noticeBanner);
+  assert.match(textOf(noticeBanner), /重新应用/);
+  assert.match(textOf(noticeBanner), /aicode/);
+
+  // Reopen modal, switch to RT tab, enter raw RT + email, click Save & switch now
+  findById(tree, 'agy-add-account').props.onClick();
+  tree = renderQuotas();
+  findById(tree, 'agy-add-account-tab-rt').props.onClick();
+  tree = renderQuotas();
+  findById(tree, 'agy-add-account-rt-input').props.onChange({ target: { value: '1//raw-token-999999' } });
+  findById(tree, 'agy-add-account-rt-email').props.onChange({ target: { value: 'raw@example.com' } });
+  tree = renderQuotas();
+  importResult = { ok: true, created: true, updated: false, switched: true, relaunching: true, manualRestartRequired: false, activeNeedsRelaunch: false, scopeChecked: false, missingAiCodeScope: null, account: { id: 'acc-2', email: 'raw@example.com' } };
+  findById(tree, 'agy-add-account-rt-save-switch').props.onClick();
+  await settle();
+  assert.equal(calls.length, 2);
+  assert.deepEqual({ ...calls[1] }, {
+    credentialInput: '1//raw-token-999999',
+    email: 'raw@example.com',
+    alias: '',
+    switchNow: true
+  });
+
+  // Remote SSH must hide RT mode tabs
+  isRemoteSsh = true;
+  findById(tree, 'agy-add-account').props.onClick();
+  tree = renderQuotas();
+  assert.equal(findById(tree, 'agy-add-account-mode-tabs'), null);
+  assert.equal(findById(tree, 'agy-add-account-rt-panel'), null);
+});
+
+test('native-ui importAccountRefreshToken uses 90s timeout and separates silent save from switchNow flow', async () => {
+  const p = page(true);
+  let capturedEnv = null;
+  const sent = [];
+  const timeoutValues = [];
+  const origSetTimeout = p.context.setTimeout;
+  p.context.setTimeout = (fn, ms) => {
+    timeoutValues.push(ms);
+    return origSetTimeout(fn, ms);
+  };
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => {
+    capturedEnv = env;
+    return { Page: () => null, Sidebar: () => null, dispose() {} };
+  };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    sent.push(req);
+    if (req.method === 'accounts.importRefreshToken') {
+      const switchNow = Boolean(req.switchNow);
+      queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, {
+        ok: true,
+        created: !switchNow,
+        updated: switchNow,
+        switched: switchNow,
+        relaunching: switchNow,
+        manualRestartRequired: false,
+        activeNeedsRelaunch: false,
+        scopeChecked: true,
+        missingAiCodeScope: !switchNow,
+        account: { id: 'acc-rt', email: req.email, name: req.alias || 'RT User' },
+        accounts: [{ id: 'acc-rt', email: req.email, name: req.alias || 'RT User', hasCredential: true }],
+        activeId: switchNow ? 'acc-rt' : ''
+      }));
+      return;
+    }
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, req.method.startsWith('settings.') ? { enabled: true, multiAccount: true } : {}));
+  };
+  p.context.__agyInitialSettings = { enabled: true, multiAccount: true };
+  vm.runInContext(source, p.context);
+  assert.equal(typeof capturedEnv?.importAccountRefreshToken, 'function');
+
+  // 1. Silent save (switchNow: false) must use 90s timeout and NOT activate switching overlay
+  timeoutValues.length = 0;
+  const silentRes = await capturedEnv.importAccountRefreshToken({
+    credentialInput: '1//silent-rt-token',
+    email: 'silent@example.com',
+    alias: 'Silent',
+    switchNow: false
+  });
+  assert.equal(silentRes.ok, true);
+  assert.ok(timeoutValues.includes(90000), 'accounts.importRefreshToken 应使用 90000ms 超时');
+  const silentRtReq = sent.filter(r => r.method === 'accounts.importRefreshToken').at(-1);
+  assert.ok(silentRtReq);
+  assert.equal(silentRtReq.switchNow, false);
+  assert.equal(capturedEnv.accounts().accounts.length, 1);
+  assert.equal(p.document.body.querySelector?.('[data-agy-switch-overlay]'), undefined);
+
+  // 2. Save & switch now (switchNow: true) sends switchNow: true
+  const switchRes = await capturedEnv.importAccountRefreshToken({
+    credentialInput: '1//switch-rt-token',
+    email: 'switch@example.com',
+    alias: 'Switch',
+    switchNow: true
+  });
+  assert.equal(switchRes.relaunching, true);
+  const switchRtReq = sent.filter(r => r.method === 'accounts.importRefreshToken').at(-1);
+  assert.ok(switchRtReq);
+  assert.equal(switchRtReq.switchNow, true);
+
+  p.context.__agyPowertools.dispose();
+});
