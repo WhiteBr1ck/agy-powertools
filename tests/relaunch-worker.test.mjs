@@ -1687,7 +1687,8 @@ test('relaunch-worker lives in lib/ with zero static relative imports and script
 });
 
 test('relaunch-worker validates and clears stale jetski-standalone-oauth-token only after verified keyring restore on native Windows', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'agy-standalone-tok-'));
+  const rawRoot = mkdtempSync(join(tmpdir(), 'agy-standalone-tok-'));
+  const root = verifiedSwitchProfileDir(rawRoot);
   try {
     const profileDir = join(root, 'Profile');
     const geminiDir = join(root, '.gemini');
@@ -1696,12 +1697,14 @@ test('relaunch-worker validates and clears stale jetski-standalone-oauth-token o
     mkdirSync(geminiDir, { recursive: true });
     mkdirSync(otherDir, { recursive: true });
     const standaloneTok = join(geminiDir, 'jetski-standalone-oauth-token');
+    const rawStandaloneTok = join(rawRoot, '.gemini', 'jetski-standalone-oauth-token');
     writeFileSync(standaloneTok, '{"id_token_email":"stale@example.com"}');
     const wrongParentTok = join(otherDir, 'jetski-standalone-oauth-token');
     const wrongNameTok = join(geminiDir, 'other-file');
 
-    // 1. resolveSwitchStandaloneTokenPath strict allowlist & ENOENT handling
-    assert.ok(resolveSwitchStandaloneTokenPath(standaloneTok).endsWith('jetski-standalone-oauth-token'));
+    // 1. resolveSwitchStandaloneTokenPath strict allowlist, canonicalization & ENOENT handling
+    assert.equal(resolveSwitchStandaloneTokenPath(standaloneTok), standaloneTok);
+    assert.equal(resolveSwitchStandaloneTokenPath(rawStandaloneTok), standaloneTok);
     assert.throws(() => resolveSwitchStandaloneTokenPath(wrongParentTok), /invalid-standalone-token-path/);
     assert.throws(() => resolveSwitchStandaloneTokenPath(wrongNameTok), /invalid-standalone-token-path/);
     assert.equal(resolveSwitchStandaloneTokenPath(join(root, 'missing-home', '.gemini', 'jetski-standalone-oauth-token')), '');
@@ -1773,7 +1776,7 @@ test('relaunch-worker validates and clears stale jetski-standalone-oauth-token o
 
     // 4. When restoreToActive + readback verify succeed, stale jetski-standalone-oauth-token is cleared cleanly
     writeFileSync(failJobPath, JSON.stringify({ ...credJob, requestedAt: Date.now() }));
-    await runRelaunchJob(failJobPath, {
+    const okRes = await runRelaunchJob(failJobPath, {
       ...mockProcDeps,
       vault: {
         backend: 'win32-credman',
@@ -1781,6 +1784,7 @@ test('relaunch-worker validates and clears stale jetski-standalone-oauth-token o
         inspectActive: () => ({ exists: true, email: 'new@example.com', hash: expectedHash })
       }
     });
+    assert.equal(okRes.ok, true, okRes.reason);
     assert.equal(existsSync(standaloneTok), false, 'verified keyring restore must clear stale jetski-standalone-oauth-token');
   } finally {
     rmSync(root, { recursive: true, force: true });
