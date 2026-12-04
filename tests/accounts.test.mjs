@@ -4800,7 +4800,7 @@ test('External browser settings start collapsed and show a live driver and permi
   assert.equal(ui.find(row, 'agy-setting-externalBrowserEnabled'), null);
   assert.equal(ui.find(tree, 'agy-external-browser-options'), null);
 
-  configure.props.onClick();
+  ui.find(tree, 'agy-external-browser-row-trigger').props.onClick({ target: { closest: () => null } });
   tree = ui.renderSettings();
   assert.equal(ui.find(tree, 'agy-external-browser-summary'), null);
   const drawer = ui.find(tree, 'agy-external-browser-options');
