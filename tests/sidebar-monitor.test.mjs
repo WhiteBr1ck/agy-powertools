@@ -867,6 +867,78 @@ test('nativeSource bundles native-sidebar-monitor.js before native-ui.js and nat
   assert.equal(documentElement.getAttribute('data-agy-sb-style'), null);
 });
 
+test('native-ui mounts Powertools nav and RunningGroup directly under sidebar-navigation-items or outside flex-row wrapper (Antigravity 2.38.0)', () => {
+  // Case 1: Antigravity 2.38.0 wraps a[href="/customizations"] inside a horizontal plugin-row div under sidebar-navigation-items
+  {
+    const { document, makeEl, body } = createMiniDom();
+    const navContainer = makeEl('DIV', { attrs: { 'data-testid': 'sidebar-navigation-items' }, className: 'flex flex-col' });
+    const pluginRow = makeEl('DIV', { className: 'group/plugin-row relative flex w-full items-center' });
+    const customizations = makeEl('A', { attrs: { href: '/customizations', 'data-testid': 'plugins-button' } });
+    const trailingItem = makeEl('DIV', { attrs: { 'data-testid': 'trailing-nav-item' } });
+    pluginRow.append(customizations);
+    navContainer.append(pluginRow);
+    navContainer.append(trailingItem);
+    body.append(navContainer);
+
+    const context = vm.createContext({
+      document,
+      location: { pathname: '/' },
+      AbortController,
+      __agyInitialSettings: { enabled: true, sidebarRunningGroup: true },
+      React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useSyncExternalStore: (_, g) => g(), useState: v => [typeof v === 'function' ? v() : v, () => {}] },
+      ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+      HC() {},
+      __agyNativeAdapter: { wrap: el => el, installPage: () => true, runningConversations: () => [], conversationDirectory: () => ({ byId: {} }) },
+      __agyPanels: () => ({ Page: () => null, Sidebar: () => null, dispose() {} }),
+      MutationObserver: class { observe() {} disconnect() {} },
+      setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}
+    });
+    vm.runInContext(monitorSrc, context);
+    vm.runInContext(uiSrc, context);
+
+    assert.equal(pluginRow.children.length, 1, 'pluginRow must keep only the native plugins link');
+    assert.deepEqual(
+      navContainer.children.map(el => el.dataset?.agyPowertoolsRoot || el.getAttribute?.('data-testid') || el.className),
+      ['group/plugin-row relative flex w-full items-center', 'management', 'sidebar-running-group', 'trailing-nav-item']
+    );
+    context.__agyPowertools.dispose();
+  }
+
+  // Case 2: Fallback without [data-testid="sidebar-navigation-items"] escapes horizontal flex-row wrapper
+  {
+    const { document, makeEl, body } = createMiniDom();
+    const outerNav = makeEl('DIV', { className: 'flex flex-col' });
+    const pluginRow = makeEl('DIV', { className: 'relative flex items-center w-full' });
+    const customizations = makeEl('A', { attrs: { href: '/customizations' } });
+    pluginRow.append(customizations);
+    outerNav.append(pluginRow);
+    body.append(outerNav);
+
+    const context = vm.createContext({
+      document,
+      location: { pathname: '/' },
+      AbortController,
+      __agyInitialSettings: { enabled: true, sidebarRunningGroup: true },
+      React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useSyncExternalStore: (_, g) => g(), useState: v => [typeof v === 'function' ? v() : v, () => {}] },
+      ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+      HC() {},
+      __agyNativeAdapter: { wrap: el => el, installPage: () => true, runningConversations: () => [], conversationDirectory: () => ({ byId: {} }) },
+      __agyPanels: () => ({ Page: () => null, Sidebar: () => null, dispose() {} }),
+      MutationObserver: class { observe() {} disconnect() {} },
+      setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}
+    });
+    vm.runInContext(monitorSrc, context);
+    vm.runInContext(uiSrc, context);
+
+    assert.equal(pluginRow.children.length, 1);
+    assert.deepEqual(
+      outerNav.children.map(el => el.dataset?.agyPowertoolsRoot || el.className),
+      ['relative flex items-center w-full', 'management', 'sidebar-running-group']
+    );
+    context.__agyPowertools.dispose();
+  }
+});
+
 test('Settings panel renders sidebar running beam palette, hide-spinner toggle, preview button, and running group toggle without middle dots', () => {
   const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
   const { document } = createMiniDom();
