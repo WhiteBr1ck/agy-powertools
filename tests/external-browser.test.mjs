@@ -377,3 +377,22 @@ test('Ego Lite driver parses AGY_BROWSER_RESULT written to stderr by ego-browser
   const closed = await service.closeSpace({ space: 'stderr-test' });
   assert.equal(closed.ok, true, closed.error);
 });
+
+test('browser CLI reports explicit timeout error instead of opaque failure when killed silently', async t => {
+  if (process.platform === 'win32') return;
+  const dataDir = tempData(t);
+  const fakeBin = join(dataDir, 'fake-slow-ego');
+  writeFileSync(fakeBin, '#!/usr/bin/env node\nsetTimeout(() => {}, 10000);\n', { mode: 0o755 });
+  const service = createExternalBrowserService({
+    dataDir,
+    readSettings: () => ({ ...EXTERNAL_BROWSER_DEFAULTS, externalBrowserEnabled: true, externalBrowserDriver: 'ego-browser' }),
+    detect: () => ({
+      'ego-browser': { available: true, installed: true, executable: fakeBin },
+      'chrome-use': { available: false, installed: false, executable: null },
+      'chromium-cdp': { available: false, installed: false, executable: null }
+    })
+  });
+  const res = await service.open({ url: 'https://example.com', space: 'slow-test' }, { signal: AbortSignal.timeout(150) });
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'Browser CLI command timed out');
+});
