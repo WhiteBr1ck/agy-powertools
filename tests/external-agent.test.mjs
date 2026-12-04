@@ -3889,3 +3889,38 @@ test('execution profiles inherit model options selectively and enforce the origi
   assert.equal(direct.permissionCeiling, 'workspace-exec');
   assert.equal((await launch('deep', { permission: 'full-access' })).code, 'unsupported-permission');
 });
+
+test('Antigravity profiles are routed back to the host and Auto profiles explain how to choose a target', async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const settingsPath = join(tmp.dir, 'settings.json');
+  const save = settings => writeFileSync(settingsPath, JSON.stringify({ externalSubagents: true, ...settings }));
+  save({ externalWorkerTarget: 'codex::default', externalFastWorkerTarget: 'antigravity::default' });
+  const calls = [];
+  const service = createExternalAgentService({
+    dataDir: tmp.dir,
+    listCodexModelsFn: async () => ({ available: true, path: 'codex', defaultModel: 'main-model', models: [] }),
+    runCodexExecFn: async options => {
+      calls.push(options);
+      return { text: 'Done', threadId: 'antigravity_thread', durationMs: 1 };
+    }
+  });
+  assert.equal(parseExternalTarget('antigravity::default').kind, 'antigravity');
+  assert.equal(parseExternalTarget('antigravity::other').kind, 'invalid');
+  const listed = await service.listWorkers();
+  assert.equal(listed.profiles.default.backend, 'codex');
+  assert.equal(listed.profiles.fast.backend, 'antigravity');
+  assert.equal(listed.profiles.fast.providerName, 'Antigravity');
+  assert.equal((await service.ask({ tier: 'fast', prompt: 'Review' })).code, 'antigravity-subagent');
+  assert.equal((await service.runWorker({ tier: 'fast', prompt: 'Review', cwd: tmp.dir })).code, 'antigravity-subagent');
+  assert.equal((await service.ask({ prompt: 'Review', target: 'antigravity::default' })).code, 'antigravity-subagent');
+  assert.equal(calls.length, 0);
+
+  save({ externalWorkerTarget: '' });
+  const unset = await service.ask({ prompt: 'Review' });
+  assert.equal(unset.code, 'target-required');
+  assert.match(unset.error, /external_list_workers/);
+  const explicit = await service.ask({ prompt: 'Review', target: 'codex::default' });
+  assert.equal(explicit.ok, true, explicit.error);
+  assert.equal(calls.length, 1);
+});

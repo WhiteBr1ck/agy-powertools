@@ -42,6 +42,8 @@ Call these 3 tools directly with `call_mcp_tool`:
 
 Choose `tier: "fast"` for lightweight or batch work, omit it or pass `"default"` for routine work, and choose `"deep"` for complex debugging, cross-module architecture, or high-risk review. Explicit target and Codex option overrides take precedence. Fast and deep profiles can follow the default model. Model-specific options from the default profile are inherited only for the same target. Worker failures surface directly without an automatic tier or agent switch.
 
+- **Auto and Antigravity profiles**: a tier whose target is unset (Auto) has no fixed agent. Read `profiles` and the agents from `external_list_workers`, then pass the `target` that best fits the task. A tier set to Antigravity shows `backend: "antigravity"`; the external tools return `antigravity-subagent` for it, so use the host subagent tool (`invoke_subagent`) instead.
+
 ## 4. Long-Running Tasks and Non-Aborting Background Wait
 
 Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. To prevent long-running tasks (such as deep `GPT-6.2-Astra (high)` coding or refactoring runs) from being killed mid-work:

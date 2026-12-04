@@ -2402,7 +2402,8 @@ test('external execution profile controls have translations in all supported lan
     ['跟随默认上限', 'Follow default ceiling'],
     ['已自定义', 'Customized'],
     ['搜索模型…', 'Search models…'],
-    ['其他档位允许完全访问，显式请求时可关闭沙箱。', 'Other profiles allow full access and can disable the sandbox when explicitly requested.']
+    ['其他档位允许完全访问，显式请求时可关闭沙箱。', 'Other profiles allow full access and can disable the sandbox when explicitly requested.'],
+    ['由 Antigravity 自带的子智能体工具执行，不经过外部 MCP。', 'Runs through the subagent tool built into Antigravity, not the external MCP.']
   ];
   assert.equal(SUPPORTED_LANGUAGES.length, 13);
   for (const language of SUPPORTED_LANGUAGES) {

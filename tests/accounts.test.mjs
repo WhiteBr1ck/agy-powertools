@@ -4852,6 +4852,40 @@ test('Powertools Subagents Context Ring, Context/Speed popovers, Codex terminal 
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(settingsTree)), false);
 });
 
+test('ExternalSubagentsSection routes a profile to Antigravity without model or permission controls', async () => {
+  const changes = [];
+  const catalog = { available: true, version: '0.173.0', source: 'codex-cli', path: 'codex', defaultModel: 'main-model', defaultEffort: 'high', models: [] };
+  const ui = createPanelHarness(
+    null,
+    { enabled: true, language: 'zh-CN', externalSubagents: true, externalWorkerTarget: 'codex::default', externalPermission: 'workspace-write' },
+    {
+      onChange: patch => changes.push({ ...patch }),
+      betaProviders: () => [],
+      externalWorkers: () => ({ codex: catalog, providers: [], active: [], recent: [] }),
+      listExternalWorkers: async () => ({ ok: true, enabled: true, codex: catalog, providers: [], activeWorkers: [], recentWorkers: [] })
+    }
+  );
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-external-subagents-row-trigger').props.onClick({ target: { closest: () => null } });
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-ext-tier-tab-fast').props.onClick();
+  tree = ui.renderSettings();
+  assert.ok(ui.find(tree, 'agy-setting-row-externalFastPermission'));
+  ui.find(tree, 'agy-setting-externalWorkerAgent-antigravity').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalFastWorkerTarget: 'antigravity::default' });
+  tree = ui.renderSettings();
+  assert.match(ui.collectText(ui.find(tree, 'agy-setting-externalWorkerAgent')), /Antigravity/);
+  assert.equal(ui.find(tree, 'agy-setting-externalFastWorkerTarget'), null);
+  assert.equal(ui.find(tree, 'agy-setting-row-externalFastPermission'), null);
+  assert.equal(ui.find(tree, 'agy-setting-row-externalFastCodexEffort'), null);
+  assert.match(ui.collectText(ui.find(tree, 'agy-ext-antigravity-hint')), /Antigravity/);
+  ui.find(tree, 'agy-ext-tier-tab-default').props.onClick();
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-ext-antigravity-hint'), null);
+  assert.ok(ui.find(tree, 'agy-setting-row-externalPermission'));
+});
+
 test('ExternalSubagentsSection shows Codex service tier selector with discovered tiers + presets, updates setting, and clears on switching away from Codex', async () => {
   const changes = [];
   const codexCatalog = {
