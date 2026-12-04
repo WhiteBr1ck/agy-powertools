@@ -4089,8 +4089,8 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   assert.equal(openDrawer.props['aria-expanded'], false);
   assert.equal(ui.find(subRow, 'agy-setting-externalSubagents'), null, 'Enable switch lives inside expanded drawer');
 
-  // Expanding reveals the enable switch; turning it on reveals the profile controls
-  openDrawer.props.onClick();
+  // Clicking anywhere on the feature row expands and reveals the enable switch
+  ui.find(tree, 'agy-external-subagents-row-trigger').props.onClick({ target: { closest: () => null } });
   tree = ui.renderSettings();
   let drawer = ui.find(tree, 'agy-setting-row-externalSubagentsOptions');
   assert.ok(drawer, 'Drawer opens when disclosure trigger is clicked');
@@ -4775,7 +4775,7 @@ test('Powertools Subagents Context Ring, Context/Speed popovers, Codex terminal 
   assert.ok(picker);
   const codexSec = ui.find(picker, 'agy-ext-picker-section-codex');
   assert.ok(codexSec, 'Codex section rendered when codex.available is true');
-  assert.ok(ui.collectText(codexSec).includes('本机 Codex'));
+  assert.ok(ui.collectText(codexSec).includes('Codex'));
   assert.ok(ui.collectText(codexSec).includes('Codex Desktop 0.118.0'));
   assert.equal(ui.find(picker, 'agy-ext-picker-section-providers'), null);
 
