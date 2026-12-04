@@ -469,6 +469,66 @@ test('Powertools sidebar entry repositions after /customizations once /customiza
   assert.equal(children.find(c => c.dataset?.agyPowertoolsRoot === 'management')?.isConnected, false);
 });
 
+test('Powertools sidebar entry and running group mount into sidebar-navigation-items when /customizations is wrapped in a plugin row (Issue #338)', () => {
+  const p = page(true);
+  const children = [];
+  const rowChildren = [];
+  const syncSiblings = list => {
+    for (let i = 0; i < list.length; i++) list[i].nextSibling = list[i + 1] || null;
+  };
+  let rowInsertCount = 0;
+  const navContainer = {
+    id: 'sidebar-nav',
+    isConnected: true,
+    insertBefore(node, before) {
+      const idx = children.indexOf(node);
+      if (idx >= 0) children.splice(idx, 1);
+      node.isConnected = true;
+      node.parentElement = navContainer;
+      if (before && children.includes(before)) children.splice(children.indexOf(before), 0, node);
+      else children.push(node);
+      syncSiblings(children);
+    }
+  };
+  const pluginRow = {
+    id: 'plugin-row',
+    isConnected: true,
+    parentElement: navContainer,
+    nextSibling: null,
+    closest(sel) { return sel === '[data-testid="sidebar-navigation-items"]' ? navContainer : null; },
+    insertBefore(node) {
+      rowInsertCount++;
+      rowChildren.push(node);
+    }
+  };
+  const custLink = {
+    id: 'cust',
+    isConnected: true,
+    parentElement: pluginRow,
+    nextSibling: null,
+    closest(sel) { return sel === '[data-testid="sidebar-navigation-items"]' ? navContainer : null; }
+  };
+  rowChildren.push(custLink);
+  children.push(pluginRow);
+  syncSiblings(children);
+
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  p.context.__agySidebarMonitor = () => ({ RunningGroup: () => null, sync() {}, dispose() {} });
+  p.document.querySelector = sel => {
+    if (sel === 'a[href="/customizations"]') return custLink;
+    if (sel === '[data-testid="sidebar-navigation-items"]') return navContainer;
+    return null;
+  };
+  p.context.__agyInitialSettings = { enabled: true, sidebarRunningGroup: true };
+  vm.runInContext(source, p.context);
+
+  assert.equal(rowInsertCount, 0);
+  assert.deepEqual(children.map(c => c.id || c.dataset?.agyPowertoolsRoot), ['plugin-row', 'management', 'sidebar-running-group']);
+  p.context.__agyPowertools.dispose();
+});
+
 test('cold-start proxy prompt banner appears on mismatch, handles unreachable port, dismisses, and cleans up on dispose', async () => {
   const p = page(true);
   const bodyChildren = [];
