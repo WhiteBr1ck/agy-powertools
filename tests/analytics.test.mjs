@@ -1454,3 +1454,82 @@ test('usageDashboard auto-discovers T3 Code Antigravity ACP profiles, merges con
   assert.deepEqual(usageDashboard(appDir, { env: { T3CODE_HOME: '' } }).requests.map(r => r.id), ['req-cli', 'req-app']);
   assert.deepEqual(usageDashboard(appDir, { env: { T3CODE_HOME: '   ' } }).requests.map(r => r.id), ['req-cli', 'req-app']);
 });
+
+test('usageDashboard reads WAL-mode T3 Code databases without creating sidecar files and preserves uncheckpointed WAL rows', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-wal-ro-'));
+  const chmodDirs = [];
+  let walWriter = null;
+  t.after(() => {
+    try { walWriter?.close(); } catch {}
+    for (const dir of chmodDirs) {
+      try { chmodSync(dir, 0o700); } catch {}
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const appDir = join(root, '.gemini', 'antigravity');
+  const t3Acp = join(root, '.t3', 'userdata', 'providers', 'antigravity', 'profile-wal', 'antigravity-acp');
+  const t3ConvDir = join(t3Acp, 'conversations');
+  mkdirSync(appDir, { recursive: true });
+  mkdirSync(t3ConvDir, { recursive: true });
+
+  const sec = Math.floor(Date.now() / 1000) - 90;
+  const dbPath = writeSyntheticConversationDb(t3Acp, 'wal-conv', { requestId: 'req-wal-base', inTok: 150, cacheTok: 0, outTok: 25, sec });
+  // Switch DB into WAL journal mode and close cleanly so no -wal/-shm sidecars remain
+  const initWriter = new DatabaseSync(dbPath);
+  try {
+    initWriter.exec('PRAGMA journal_mode=WAL;');
+  } finally {
+    initWriter.close();
+  }
+  assert.deepEqual(readdirSync(t3ConvDir).sort(), ['wal-conv.db']);
+
+  // Lock down conversations/ itself to 0o555 and scan
+  if (process.platform !== 'win32') {
+    chmodDirs.push(t3ConvDir, t3Acp);
+    chmodSync(t3ConvDir, 0o555);
+    chmodSync(t3Acp, 0o555);
+  }
+  const closedWalDash = usageDashboard(appDir, { force: true, env: {} });
+  assert.deepEqual(closedWalDash.requests.map(r => r.id), ['req-wal-base']);
+  assert.deepEqual(readdirSync(t3ConvDir).sort(), ['wal-conv.db']);
+  assert.equal(existsSync(join(t3Acp, 'plugin_data')), false);
+
+  // Now create uncheckpointed WAL data (updating gen_metadata in WAL without checkpointing)
+  if (process.platform !== 'win32') {
+    chmodSync(t3Acp, 0o700);
+    chmodSync(t3ConvDir, 0o700);
+  }
+  const updatedSource = writeSyntheticConversationDb(join(root, 'staging-src'), 'wal-conv', { requestId: 'req-wal-uncheckpointed', inTok: 333, cacheTok: 0, outTok: 44, sec: sec + 15 });
+  const srcDb = new DatabaseSync(updatedSource, { readOnly: true });
+  let updatedBlob;
+  try {
+    updatedBlob = srcDb.prepare('SELECT data FROM gen_metadata WHERE idx=0').get().data;
+  } finally {
+    srcDb.close();
+  }
+  walWriter = new DatabaseSync(dbPath);
+  walWriter.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;');
+  walWriter.prepare('UPDATE gen_metadata SET data=? WHERE idx=0').run(updatedBlob);
+  assert.ok(statSync(`${dbPath}-wal`).size > 0);
+
+  // Verify uncheckpointed WAL update is read while keeping conversations/ free of any new sidecars
+  const entriesBeforeScan = readdirSync(t3ConvDir).sort();
+  if (process.platform !== 'win32') {
+    chmodSync(t3ConvDir, 0o555);
+    chmodSync(t3Acp, 0o555);
+  }
+  const openWalDash = usageDashboard(appDir, { force: true, env: {} });
+  assert.equal(openWalDash.requests.length, 1);
+  assert.equal(openWalDash.requests[0].id, 'req-wal-uncheckpointed');
+  assert.equal(openWalDash.requests[0].inputTokens, 333);
+  assert.deepEqual(readdirSync(t3ConvDir).sort(), entriesBeforeScan);
+  assert.equal(existsSync(join(t3Acp, 'plugin_data')), false);
+
+  if (process.platform !== 'win32') {
+    chmodSync(t3Acp, 0o700);
+    chmodSync(t3ConvDir, 0o700);
+  }
+  walWriter.close();
+  walWriter = null;
+});
