@@ -219,6 +219,7 @@ Every option applies live across the 6 categorized tabs in **Powertools -> Setti
 | Subagent stats / Turn duration / Footer | On / On / Off | Per-subagent telemetry, turn duration headers (click for tools), and optional reply footer stats |
 | Stage updates / Parallel search & read | On / Off | Short progress updates folded on completion; optional guidance to batch file searches and reads |
 | Full-text search in native picker | On | Searches message bodies, code blocks, and terminal commands inside the native search modal |
+| Copy and export conversation as Markdown | On | Adds title bar and menu actions to copy conversations as Markdown (clean or full with thinking & tools) or export `.md` files |
 | Branching / Edit / File menu / SSH paste | On | Native fork, inline edit, dynamic Open With file menu (`#L:C`), and `ssh` command paste parsing |
 | Auto-attach long pasted text | Off | Converts plain-text pastes above threshold (`1K-8K` chars) into private `.txt` attachments |
 | Drop folders onto sidebar | On | Drag local folders onto the sidebar to create or open projects (optional auto-pin) |
