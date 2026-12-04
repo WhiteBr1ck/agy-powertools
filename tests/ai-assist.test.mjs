@@ -9,11 +9,15 @@ import {
   AI_PROTOCOLS,
   AI_PROVIDERS,
   DEFAULT_BASE_URLS,
+  buildCompletionRequest,
   clearProviderWebSearchCache,
   completeAgentTurn,
   completeText,
   isLoopbackHost,
+  lightweightReasoningEffort,
   listModels,
+  normalizeAiReasoningEffort,
+  resolveProtocolReasoningParams,
   streamText,
   testConnection,
   validateAiEndpoint
@@ -4697,4 +4701,198 @@ test('Issue #306: Intent predictor preserves both head and tail of long assistan
   assert.equal(res.ok, true);
   assert.equal(res.suggestion, 'Go with Plan A');
   assert.ok(/never invent unmentioned errors/i.test(capturedSystem));
+});
+
+test('lightweightReasoningEffort selects none/low for default-medium GPT-5.5/5.6/6.x and Gemini 2.5 Flash models without changing other models', () => {
+  for (const model of ['gpt-5.5', 'gpt-5.5-2026-04-23', 'gpt-5.6', 'gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-5.6-sol', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-terra', 'openai/gpt-6.1-terra']) {
+    assert.equal(lightweightReasoningEffort({ protocol: 'openai-responses' }, model), 'none', `expected none for ${model}`);
+    assert.equal(lightweightReasoningEffort({ protocol: 'openai' }, model), 'none', `expected none on chat/completions for ${model}`);
+  }
+  for (const model of ['gpt-6-astra', 'gpt-6-astra-healthcare', 'gpt-6.1-sol', 'gpt-6.1-sol-healthcare', 'gpt-6.2-sol', 'gpt-6.2-astra', 'openai/gpt-6.1-sol']) {
+    assert.equal(lightweightReasoningEffort({ protocol: 'openai-responses' }, model), 'low', `expected low for ${model}`);
+  }
+  assert.equal(lightweightReasoningEffort({ protocol: 'gemini' }, 'gemini-2.5-flash'), 'none');
+  assert.equal(lightweightReasoningEffort({ protocol: 'gemini' }, 'models/gemini-2.5-flash-preview'), 'none');
+  for (const model of ['gpt-5.4-mini', 'gpt-5.4', 'gpt-5.5-pro', 'gpt-4o-mini', 'o3', 'deepseek-r1']) {
+    assert.equal(lightweightReasoningEffort({ protocol: 'openai-responses' }, model), undefined, `expected undefined for ${model}`);
+  }
+  assert.equal(normalizeAiReasoningEffort(' LOW '), 'low');
+  assert.equal(normalizeAiReasoningEffort('invalid'), '');
+  assert.deepEqual(resolveProtocolReasoningParams('openai-responses', 'gpt-6.1-terra', 'none'), { reasoning: { effort: 'none' } });
+  assert.deepEqual(resolveProtocolReasoningParams('openai', 'gpt-6.1-sol', 'low'), { reasoning_effort: 'low' });
+  assert.deepEqual(resolveProtocolReasoningParams('anthropic', 'claude-sonnet-4-6', 'none'), { thinking: { type: 'disabled' } });
+  assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-2.5-flash', 'none'), { thinkingConfig: { thinkingBudget: 0 } });
+  const req = buildCompletionRequest({
+    endpoint: { protocol: 'openai-responses', baseUrl: 'https://api.openai.com/v1' },
+    model: 'gpt-6.1-sol',
+    prompt: 'Hi',
+    temperature: 0.25,
+    reasoningEffort: 'low'
+  });
+  const body = JSON.parse(req.init.body);
+  assert.deepEqual(body.reasoning, { effort: 'low' });
+  assert.equal(Object.hasOwn(body, 'temperature'), false);
+});
+
+test('createIntentPredictor configures lightweight reasoning for GPT-6 models and handles reasoning/max_completion_tokens fallbacks', async () => {
+  const predictor = createIntentPredictor();
+  const turns = [{ user: 'Run tests', assistant: 'One test failed. Should I fix it?' }];
+
+  // 1. gpt-6.1-terra uses reasoning.effort=none, keeps temperature, uses 256 token cap in one call
+  const terraPayloads = [];
+  const terraRes = await predictor.predict({
+    conversationId: 'conv-gpt6-terra',
+    turnId: 't1',
+    turns,
+    language: 'en',
+    aiConfig: {
+      provider: 'openai-responses',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-6.1-terra',
+      apiKey: 'sk-test',
+      fetcher: async (_url, init) => {
+        terraPayloads.push(JSON.parse(init.body));
+        return makeJsonResponse({ output_text: 'Yes, please fix the failing test.' });
+      }
+    }
+  });
+  assert.equal(terraRes.ok, true);
+  assert.equal(terraRes.suggestion, 'Yes, please fix the failing test.');
+  assert.equal(terraPayloads.length, 1);
+  assert.deepEqual(terraPayloads[0].reasoning, { effort: 'none' });
+  assert.equal(terraPayloads[0].max_output_tokens, 256);
+  assert.equal(terraPayloads[0].temperature, 0.25);
+
+  // 2. gpt-6.1-sol uses reasoning.effort=low, omits temperature upfront, bumps max_output_tokens to 1024
+  const solPayloads = [];
+  const solRes = await predictor.predict({
+    conversationId: 'conv-gpt6-sol',
+    turnId: 't1',
+    turns,
+    language: 'en',
+    aiConfig: {
+      provider: 'openai-responses',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-6.1-sol',
+      apiKey: 'sk-test',
+      fetcher: async (_url, init) => {
+        solPayloads.push(JSON.parse(init.body));
+        return makeJsonResponse({ output_text: 'Fix the failing test and re-run.' });
+      }
+    }
+  });
+  assert.equal(solRes.ok, true);
+  assert.equal(solPayloads.length, 1);
+  assert.deepEqual(solPayloads[0].reasoning, { effort: 'low' });
+  assert.equal(solPayloads[0].max_output_tokens, 1024);
+  assert.equal(Object.hasOwn(solPayloads[0], 'temperature'), false);
+
+  // 3. Downgrade reasoning.effort none -> low when upstream rejects none, and drop reasoning when proxy rejects param
+  const downgradePayloads = [];
+  const downgradeRes = await completeText({
+    protocol: 'openai-responses',
+    baseUrl: 'https://relay.example.test/v1',
+    model: 'gpt-6-luna',
+    prompt: 'Hello',
+    temperature: 0.25,
+    reasoningEffort: 'none',
+    apiKey: 'sk-test',
+    fetcher: async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      downgradePayloads.push(payload);
+      if (downgradePayloads.length === 1) {
+        return makeJsonResponse({ error: { message: 'reasoning.effort value none is not supported', param: 'reasoning.effort' } }, { status: 400 });
+      }
+      if (downgradePayloads.length === 2) {
+        return makeJsonResponse({ error: { message: 'Unknown parameter: reasoning', param: 'reasoning' } }, { status: 400 });
+      }
+      return makeJsonResponse({ output_text: 'OK' });
+    }
+  });
+  assert.equal(downgradeRes, 'OK');
+  assert.equal(downgradePayloads.length, 3);
+  assert.deepEqual(downgradePayloads[0].reasoning, { effort: 'none' });
+  assert.equal(downgradePayloads[0].temperature, 0.25);
+  assert.deepEqual(downgradePayloads[1].reasoning, { effort: 'low' });
+  assert.equal(Object.hasOwn(downgradePayloads[1], 'temperature'), false);
+  assert.equal(Object.hasOwn(downgradePayloads[2], 'reasoning'), false);
+
+  // 4. OpenAI chat/completions retries max_tokens -> max_completion_tokens on HTTP 400
+  const chatPayloads = [];
+  const chatRes = await completeText({
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-6-luna',
+    prompt: 'Hello',
+    maxTokens: 256,
+    temperature: 0.25,
+    reasoningEffort: 'none',
+    apiKey: 'sk-test',
+    fetcher: async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      chatPayloads.push(payload);
+      if (chatPayloads.length === 1) {
+        return makeJsonResponse({ error: { message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.", param: 'max_tokens' } }, { status: 400 });
+      }
+      return makeJsonResponse({ choices: [{ message: { content: 'OK' } }] });
+    }
+  });
+  assert.equal(chatRes, 'OK');
+  assert.equal(chatPayloads.length, 2);
+  assert.equal(chatPayloads[0].max_tokens, 256);
+  assert.equal(chatPayloads[1].max_completion_tokens, 256);
+  assert.equal(Object.hasOwn(chatPayloads[1], 'max_tokens'), false);
+  assert.equal(chatPayloads[1].reasoning_effort, 'none');
+});
+
+test('createThinkingTranslator forwards lightweightReasoningEffort for GPT-6 title and batch translation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-translate-gpt6-'));
+  try {
+    const translator = createThinkingTranslator({ dataDir: dir });
+    const titlePayloads = [];
+    const titleRes = await translator.translate({
+      text: 'Fix login timeout issue',
+      targetLang: 'zh-CN',
+      engine: 'ai',
+      kind: 'title',
+      stream: false,
+      aiConfig: {
+        provider: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-6.1-sol',
+        apiKey: 'sk-test',
+        fetcher: async (_url, init) => {
+          titlePayloads.push(JSON.parse(init.body));
+          return makeJsonResponse({ output_text: '修复登录超时问题' });
+        }
+      }
+    });
+    assert.equal(titleRes.ok, true);
+    assert.equal(titleRes.text, '修复登录超时问题');
+    assert.deepEqual(titlePayloads[0].reasoning, { effort: 'low' });
+    assert.equal(titlePayloads[0].max_output_tokens, 2048);
+    assert.equal(Object.hasOwn(titlePayloads[0], 'temperature'), false);
+
+    const batchPayloads = [];
+    const batchRes = await translator.translateBatch({
+      texts: ['Running unit tests'],
+      targetLang: 'zh-CN',
+      engine: 'ai',
+      aiConfig: {
+        provider: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-6-luna',
+        apiKey: 'sk-test',
+        fetcher: async (_url, init) => {
+          batchPayloads.push(JSON.parse(init.body));
+          return makeJsonResponse({ output_text: '正在运行单元测试' });
+        }
+      }
+    });
+    assert.equal(batchRes.ok, true);
+    assert.deepEqual(batchPayloads[0].reasoning, { effort: 'none' });
+    assert.equal(batchPayloads[0].temperature, 0.15);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
