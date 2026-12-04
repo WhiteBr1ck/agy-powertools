@@ -20,6 +20,7 @@ import {
   extractCredentialEmail,
   extractCredentialMeta,
   extractCredentialRefreshHash,
+  extractJwtEmail,
   readSecret,
   secretTargetFor,
   sshHostScope,
@@ -1323,4 +1324,77 @@ test('Windows PowerShell batch inspection leaves the Node event loop responsive'
   const result = await pending;
   for (const target of targets) assert.deepEqual(result.get(target), { exists: false, hash: '' });
   assert.deepEqual((await vault.inspectManyAsync([targets[0]])).get(targets[0]), { exists: false, hash: '' });
+});
+
+test('extractJwtEmail and credential meta extract email from id_token JWT payload in JS and Windows C# fallback without overriding id_token_email', () => {
+  const b64url = obj => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const makeJwt = payload => `${b64url({ alg: 'RS256', typ: 'JWT' })}.${b64url(payload)}.sig_part_abc-123_xyz`;
+
+  const topJwt = makeJwt({ sub: '123456', email: 'JwtTop@Example.com', note: 'base64url-_test??>>' });
+  const nestedJwt = makeJwt({ sub: '789', email: 'JwtNested@Example.com' });
+  const badJwt = makeJwt({ sub: '000', email: 'not-an-email' });
+
+  // 1. Direct extractJwtEmail unit checks
+  assert.equal(extractJwtEmail(topJwt), 'jwttop@example.com');
+  assert.equal(extractJwtEmail(nestedJwt), 'jwtnested@example.com');
+  assert.equal(extractJwtEmail(badJwt), '');
+  assert.equal(extractJwtEmail('only.two'), '');
+  assert.equal(extractJwtEmail('a.' + 'x'.repeat(17000) + '.c'), '');
+  assert.equal(extractJwtEmail('a.!!!.c'), '');
+
+  // 2. extractCredentialMeta falls back to top-level id_token and nested token.id_token, while prioritizing id_token_email
+  const topOnly = JSON.stringify({ token: { refresh_token: '1//0gJWT_TOP' }, auth_method: 'consumer', id_token: topJwt });
+  const nestedOnly = JSON.stringify({ token: { refresh_token: '1//0gJWT_NESTED', id_token: nestedJwt }, auth_method: 'consumer' });
+  const bothPresent = JSON.stringify({ token: { refresh_token: '1//0gBOTH' }, id_token_email: 'Direct@Example.com', id_token: topJwt });
+  const wrappedB64 = `go-keyring-base64:${Buffer.from(topOnly, 'utf8').toString('base64')}`;
+  const wrappedWsl = JSON.stringify({ v: 1, token: Buffer.from(nestedOnly, 'utf8').toString('base64'), scope: null });
+
+  assert.equal(extractCredentialEmail(topOnly), 'jwttop@example.com');
+  assert.equal(extractCredentialEmail(nestedOnly), 'jwtnested@example.com');
+  assert.equal(extractCredentialEmail(bothPresent), 'direct@example.com');
+  assert.equal(extractCredentialEmail(wrappedB64), 'jwttop@example.com');
+  assert.equal(extractCredentialEmail(wrappedWsl), 'jwtnested@example.com');
+
+  // 3. Real Windows PowerShell C# [AgyWinCred]::ExtractEmail verifies identical fallback semantics
+  if (process.platform === 'win32') {
+    let capturedScript = '';
+    const probeVault = createCredentialVault({
+      platform: 'win32',
+      wsl: false,
+      runSpawn(cmd, args, opts) {
+        capturedScript = args[args.indexOf('-Command') + 1];
+        return spawnSync(cmd, args, { ...opts, timeout: 20000 });
+      }
+    });
+    assert.equal(probeVault.probe({ force: true }).supported, true);
+    const endMatch = capturedScript.match(/^"@/m);
+    assert.ok(endMatch && typeof endMatch.index === 'number');
+    const addTypeBlock = capturedScript.slice(0, endMatch.index + endMatch[0].length);
+    const verifyScript = [
+      addTypeBlock,
+      '$cases = @($env:AGY_JWT_C1, $env:AGY_JWT_C2, $env:AGY_JWT_C3, $env:AGY_JWT_C4, $env:AGY_JWT_C5)',
+      '$out = foreach ($c in $cases) { [AgyWinCred]::ExtractEmail([System.Text.Encoding]::UTF8.GetBytes($c)) }',
+      'Write-Output ($out -join "|")'
+    ].join('\n');
+    const res = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', verifyScript],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 20000,
+        env: {
+          ...process.env,
+          AGY_JWT_C1: topOnly,
+          AGY_JWT_C2: nestedOnly,
+          AGY_JWT_C3: bothPresent,
+          AGY_JWT_C4: wrappedWsl,
+          AGY_JWT_C5: JSON.stringify({ id_token: 'invalid.jwt' })
+        }
+      }
+    );
+    assert.equal(res.status, 0, res.stderr || res.error?.message || 'powershell failed');
+    const line = String(res.stdout || '').trim().split(/\r?\n/).filter(Boolean).at(-1) || '';
+    assert.equal(line, 'jwttop@example.com|jwtnested@example.com|direct@example.com|jwtnested@example.com|');
+  }
 });

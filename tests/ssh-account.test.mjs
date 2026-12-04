@@ -922,3 +922,26 @@ test('applyStandaloneOAuthEnvelope recovers cleanly from abrupt mid-commit, clea
   assert.deepEqual(readdirSync(c4TokenDir), ['token']);
   assert.deepEqual(readdirSync(c4ScopeDir), ['scope']);
 });
+
+test('readStandaloneOAuthAccount and readStandaloneOAuthEnvelope fall back to id_token JWT payload when id_token_email is absent', () => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-ssh-jwt-'));
+  try {
+    const b64url = obj => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const jwtTop = `${b64url({ alg: 'RS256' })}.${b64url({ email: 'SshJwt@Example.com' })}.sig_top`;
+    const jwtNested = `${b64url({ alg: 'RS256' })}.${b64url({ email: 'SshNested@Example.com' })}.sig_nested`;
+
+    makeTokenFile(home, { token: { refresh_token: '1//0gSSH_JWT_1' }, auth_method: 'consumer', id_token: jwtTop });
+    const acct1 = readStandaloneOAuthAccount({ home });
+    assert.equal(acct1.email, 'sshjwt@example.com');
+    assert.ok(acct1.refreshHash);
+    const env1 = readStandaloneOAuthEnvelope({ home });
+    assert.equal(env1.ok, true);
+    assert.equal(env1.email, 'sshjwt@example.com');
+
+    makeTokenFile(home, { token: { refresh_token: '1//0gSSH_JWT_2', id_token: jwtNested }, auth_method: 'consumer' });
+    const acct2 = readStandaloneOAuthAccount({ home });
+    assert.equal(acct2.email, 'sshnested@example.com');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

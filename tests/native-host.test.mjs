@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { pricedSession, startNativeIntegration } from '../lib/native-host.mjs';
+import { isHubTarget, pricedSession, startNativeIntegration } from '../lib/native-host.mjs';
 
 const origin = 'https://127.0.0.1:54999';
 const fileMethods = ['open', 'openWithList', 'openWith', 'reveal', 'copy', 'path', 'attach'];
@@ -338,4 +338,39 @@ test('Issue #264: pricedSession computes cacheSavingsUsd and multi-model breakdo
   const singlePriced = pricedSession(singleParsed, rates, { pricingMode: 'standard' });
   assert.deepEqual(singlePriced.modelBreakdown, []);
   assert.equal(singlePriced.cacheSavingsUsd, 0);
+});
+
+test('isHubTarget mounts auth/onboarding routes regardless of title and accounts.switch forwards forceOverridePending', async t => {
+  // 1. Auth/onboarding routes match even without Antigravity in title, while unrelated root/standalone targets stay excluded
+  assert.equal(isHubTarget({ type: 'page', title: 'Sign in', url: 'https://127.0.0.1:1234/onboarding' }), true);
+  assert.equal(isHubTarget({ type: 'page', title: 'Welcome', url: 'https://127.0.0.1:1234/login' }), true);
+  assert.equal(isHubTarget({ type: 'page', title: 'Settings', url: 'https://127.0.0.1:1234/settings' }), true);
+  assert.equal(isHubTarget({ type: 'page', title: 'Antigravity', url: 'https://127.0.0.1:1234/' }), true);
+  assert.equal(isHubTarget({ type: 'page', title: 'Local Dev App', url: 'https://127.0.0.1:1234/' }), false);
+  assert.equal(isHubTarget({ type: 'page', title: 'Terminal', url: 'https://127.0.0.1:1234/terminal-standalone' }), false);
+
+  // 2. accounts.switch forwards forceOverridePending flag to accountsStore.switchAccount
+  const switchCalls = [];
+  const fakeAccounts = {
+    list: () => ({ activeId: '', accounts: [], vaultSupported: true }),
+    async switchAccount(id, opts) {
+      switchCalls.push({ id, opts });
+      return { ok: true, relaunching: true, activeId: id, accounts: [] };
+    }
+  };
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    settings: { multiAccount: true },
+    options: { accountsStore: fakeAccounts }
+  });
+  const res = await rpc('accounts.switch', undefined, {
+    accountId: 'acct-good',
+    forceOverridePending: true,
+    relaunch: true
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(switchCalls, [{
+    id: 'acct-good',
+    opts: { auto: false, triggerRelaunch: true, forceOverridePending: true }
+  }]);
 });

@@ -14747,3 +14747,413 @@ test('Overview renders the Codex row only with both options and keeps the collap
   quota = null;
   assert.equal(panels.OverviewQuota(), null);
 });
+
+test('AuthScreenAccountBar shows attempted expired account, restores previous account with forceOverridePending, switches via picker, and opens AddAccountModal', async () => {
+  const states = new Map();
+  const switchCalls = [];
+  let hookPath = '';
+  let hookIdx = 0;
+  const accountsList = [
+    { id: 'acc-ok', email: 'ok@example.com', name: 'Good Acct', hasCredential: true, lastUsedAtMs: 2000 },
+    { id: 'acc-bad', email: 'bad@example.com', name: 'Bad Acct', hasCredential: true, lastUsedAtMs: 3000 },
+    { id: 'acc-other', email: 'other@example.com', name: 'Backup Acct', hasCredential: true, lastUsedAtMs: 1000 }
+  ];
+  const ctx = vm.createContext({
+    React: {
+      Fragment: Symbol.for('react.fragment'),
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false) }),
+      useState(init) {
+        const key = `${hookPath}:${hookIdx++}`;
+        if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init);
+        const set = next => {
+          const prev = states.get(key);
+          states.set(key, typeof next === 'function' ? next(prev) : next);
+        };
+        return [states.get(key), set];
+      },
+      useEffect(fn, deps) {
+        const key = `${hookPath}:eff:${hookIdx++}`;
+        const prev = states.get(key);
+        const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, i) => !Object.is(d, prev.deps[i]));
+        if (changed) {
+          prev?.cleanup?.();
+          const cleanup = fn();
+          states.set(key, { deps, cleanup: typeof cleanup === 'function' ? cleanup : null });
+        }
+      },
+      useRef(init) {
+        const key = `${hookPath}:ref:${hookIdx++}`;
+        if (!states.has(key)) states.set(key, { current: init });
+        return states.get(key);
+      }
+    },
+    ReactDOM: { createPortal: el => el },
+    document: { body: {}, head: { append() {} }, createElement: () => ({ dataset: {}, remove() {} }) },
+    window: { addEventListener() {}, removeEventListener() {} },
+    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    dq: 'icon',
+    Uy: ({ children, ...props }) => ({ type: 'button', props, children: Array.isArray(children) ? children : [children] }),
+    __agyAccounts: {
+      summarizeAccountQuota: () => ({ groups: [] }),
+      accountInitials: acct => String(acct?.name || acct?.email || 'A').slice(0, 1).toUpperCase(),
+      planInfo: () => ({ family: 'free', style: 'free', label: 'Free', multiplier: null }),
+      quotaGroupMeta: () => ({ key: 'gemini', shortName: 'Gemini', compactName: 'Gemini' })
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), ctx);
+  const panels = ctx.__agyPanels({
+    options: () => ({ enabled: true, language: 'zh-CN', multiAccount: true, accountQuotaWindow: '5h' }),
+    accounts: () => ({
+      accounts: accountsList,
+      activeId: 'acc-bad',
+      activeCredentialEmail: 'bad@example.com',
+      lastSwitch: {
+        fromId: 'acc-ok',
+        fromEmail: 'ok@example.com',
+        targetId: 'acc-bad',
+        targetEmail: 'bad@example.com',
+        atMs: Date.now() - 15000,
+        switchId: 'sw-1',
+        outcome: 'unauthenticated'
+      }
+    }),
+    capabilities: () => ({ email: '' }),
+    switchAccount: async (id, opts) => {
+      switchCalls.push({ id, opts: opts ? { ...opts } : null });
+      return { ok: true, relaunching: true };
+    },
+    startAddAccount: async () => ({ ok: true }),
+    t: s => s,
+    subscribe: () => () => {},
+    revision: () => 1
+  });
+
+  const renderNode = (node, path = 'root') => {
+    if (!node || typeof node !== 'object') return node;
+    if (typeof node.type === 'function') {
+      const prevPath = hookPath;
+      const prevIdx = hookIdx;
+      hookPath = path;
+      hookIdx = 0;
+      const out = node.type({ ...node.props, children: node.children });
+      hookPath = prevPath;
+      hookIdx = prevIdx;
+      return renderNode(out, `${path}/fn`);
+    }
+    return {
+      ...node,
+      children: (node.children || []).map((child, idx) => renderNode(child, `${path}/${idx}`))
+    };
+  };
+  const findAll = (node, pred, acc = []) => {
+    if (!node || typeof node !== 'object') return acc;
+    if (pred(node)) acc.push(node);
+    for (const c of node.children || []) findAll(c, pred, acc);
+    return acc;
+  };
+  const findById = (tree, id) => findAll(tree, n => n.props?.['data-testid'] === id)[0] || null;
+  const textOf = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (!node || typeof node !== 'object') return '';
+    return (node.children || []).map(textOf).join('');
+  };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+
+  const renderBar = () => renderNode(ctx.React.createElement(panels.AuthScreenAccountBar, {}));
+  let tree = renderBar();
+
+  assert.ok(findById(tree, 'agy-auth-screen-recovery'));
+  const statusLine = textOf(findById(tree, 'agy-auth-status-line'));
+  assert.match(statusLine, /Bad Acct \(bad@example\.com\)/);
+  assert.match(statusLine, /未登录或凭据已失效/);
+
+  // 1. Click primary restore button -> calls switchAccount('acc-ok', { forceOverridePending: true })
+  const restoreBtn = findById(tree, 'agy-auth-restore-prev-btn');
+  assert.ok(restoreBtn);
+  assert.match(textOf(restoreBtn), /还原切回 Good Acct/);
+  restoreBtn.props.onClick();
+  await settle();
+  assert.equal(switchCalls.length, 1);
+  assert.deepEqual(switchCalls[0], { id: 'acc-ok', opts: { forceOverridePending: true } });
+
+  // 2. Expand picker list -> verifies expired badge and switches to Backup Acct
+  tree = renderBar();
+  findById(tree, 'agy-auth-pick-account-btn').props.onClick();
+  tree = renderBar();
+  assert.ok(findById(tree, 'agy-auth-account-list'));
+  assert.equal(textOf(findById(tree, 'agy-auth-account-expired-badge')), '当前失效');
+  findById(tree, 'agy-auth-account-item-acc-other').props.onClick();
+  await settle();
+  assert.equal(switchCalls.length, 2);
+  assert.deepEqual(switchCalls[1], { id: 'acc-other', opts: { forceOverridePending: true } });
+
+  // 3. Click Add Account button -> opens standard AddAccountModal
+  tree = renderBar();
+  findById(tree, 'agy-auth-add-account-btn').props.onClick();
+  tree = renderBar();
+  assert.ok(findById(tree, 'agy-add-account-dialog'));
+});
+
+test('native-ui mounts AuthScreenAccountBar on unauthenticated screen, forwards forceOverridePending, and unmounts when main UI appears', async () => {
+  const p = page(true);
+  let capturedEnv = null;
+  let capEmail = '';
+  let hasSettingsBtn = false;
+  const sent = [];
+  const mountedRoots = new Map();
+  p.document.body.isConnected = true;
+  p.document.body.insertBefore = child => { child.isConnected = true; return child; };
+  p.document.querySelector = sel => (sel === '[data-testid="settings-button"]' && hasSettingsBtn ? { isConnected: true, parentElement: p.document.body } : null);
+  p.context.ReactDOM = {
+    createRoot(el) {
+      const key = el.dataset?.agyPowertoolsRoot || 'unknown';
+      return {
+        render() { mountedRoots.set(key, el); },
+        unmount() { mountedRoots.delete(key); }
+      };
+    }
+  };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.capabilities = () => ({ email: capEmail });
+  p.context.__agyPanels = env => {
+    capturedEnv = env;
+    return {
+      Page: () => null,
+      Sidebar: () => null,
+      AccountSwitcher: () => null,
+      AuthScreenAccountBar: () => null,
+      dispose() {}
+    };
+  };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    sent.push(req);
+    if (req.method === 'accounts.list') {
+      queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, {
+        activeId: 'acc-bad',
+        activeCredentialEmail: 'bad@example.com',
+        lastSwitch: { fromId: 'acc-ok', fromEmail: 'ok@example.com', targetId: 'acc-bad', targetEmail: 'bad@example.com', outcome: 'unauthenticated' },
+        accounts: [
+          { id: 'acc-ok', email: 'ok@example.com', hasCredential: true },
+          { id: 'acc-bad', email: 'bad@example.com', hasCredential: true }
+        ]
+      }));
+      return;
+    }
+    if (req.method === 'accounts.switch') {
+      queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, { ok: true, relaunching: false, manualRestartRequired: true, account: { id: req.accountId, email: 'ok@example.com' } }));
+      return;
+    }
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, req.method.startsWith('settings.') ? { enabled: true, multiAccount: true } : {}));
+  };
+  p.context.__agyInitialSettings = { enabled: true, multiAccount: true };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Unauthenticated screen (no settings-button, empty capEmail, saved accounts present) mounts auth-screen-switcher
+  assert.ok(mountedRoots.has('auth-screen-switcher'), '未登录页应自动挂载 auth-screen-switcher 悬浮栏');
+  assert.equal(p.context.__agyPowertools.accounts?.activeCredentialEmail, 'bad@example.com');
+  assert.equal(p.context.__agyPowertools.accounts?.lastSwitch?.fromId, 'acc-ok');
+  assert.equal(p.context.__agyPowertools.accounts?.lastSwitch?.targetEmail, 'bad@example.com');
+
+  // switchAccount forwards forceOverridePending: true (and auto: true when auto failover triggers)
+  await capturedEnv.switchAccount('acc-ok', { forceOverridePending: true });
+  const swReq = sent.filter(r => r.method === 'accounts.switch').at(-1);
+  assert.ok(swReq);
+  assert.equal(swReq.accountId, 'acc-ok');
+  assert.equal(swReq.forceOverridePending, true);
+  assert.equal(swReq.auto, undefined);
+
+  await capturedEnv.switchAccount('acc-other', { auto: true, forceOverridePending: true });
+  const autoSwReq = sent.filter(r => r.method === 'accounts.switch').at(-1);
+  assert.ok(autoSwReq);
+  assert.equal(autoSwReq.accountId, 'acc-other');
+  assert.equal(autoSwReq.auto, true);
+  assert.equal(autoSwReq.forceOverridePending, true);
+
+  // Entering main UI (settings-button appears) automatically unmounts auth-screen-switcher
+  hasSettingsBtn = true;
+  capEmail = 'ok@example.com';
+  await capturedEnv.refreshState();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(mountedRoots.has('auth-screen-switcher'), false, '进入主界面后应立即卸载 auth-screen-switcher');
+
+  p.context.__agyPowertools.dispose();
+});
+
+test('AuthScreenAccountBar auto-switch failover probes healthy candidate, supports pause, immediate switch, countdown, and respects circuit breaker cap', async () => {
+  const runScenario = async ({ autoFailoverCount = 0, candidatePayload }) => {
+    const states = new Map();
+    const switchCalls = [];
+    const requests = [];
+    const intervals = new Map();
+    let nextTimerId = 1;
+    let hookPath = '';
+    let hookIdx = 0;
+    const accountsList = [
+      { id: 'acc-ok', email: 'ok@example.com', name: 'Depleted Acct', hasCredential: true },
+      { id: 'acc-bad', email: 'bad@example.com', name: 'Bad Acct', hasCredential: true, quarantined: true },
+      { id: 'acc-other', email: 'other@example.com', name: 'Healthy Acct', hasCredential: true }
+    ];
+    const ctx = vm.createContext({
+      React: {
+        Fragment: Symbol.for('react.fragment'),
+        createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false) }),
+        useState(init) {
+          const key = `${hookPath}:${hookIdx++}`;
+          if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init);
+          const set = next => {
+            const prev = states.get(key);
+            states.set(key, typeof next === 'function' ? next(prev) : next);
+          };
+          return [states.get(key), set];
+        },
+        useEffect(fn, deps) {
+          const key = `${hookPath}:eff:${hookIdx++}`;
+          const prev = states.get(key);
+          const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, i) => !Object.is(d, prev.deps[i]));
+          if (changed) {
+            prev?.cleanup?.();
+            const cleanup = fn();
+            states.set(key, { deps, cleanup: typeof cleanup === 'function' ? cleanup : null });
+          }
+        },
+        useRef(init) {
+          const key = `${hookPath}:ref:${hookIdx++}`;
+          if (!states.has(key)) states.set(key, { current: init });
+          return states.get(key);
+        }
+      },
+      ReactDOM: { createPortal: el => el },
+      document: { body: {}, head: { append() {} }, createElement: () => ({ dataset: {}, remove() {} }) },
+      window: { addEventListener() {}, removeEventListener() {} },
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval: fn => { const id = nextTimerId++; intervals.set(id, fn); return id; },
+      clearInterval: id => { intervals.delete(id); },
+      dq: 'icon',
+      Uy: ({ children, ...props }) => ({ type: 'button', props, children: Array.isArray(children) ? children : [children] }),
+      __agyAccounts: {
+        summarizeAccountQuota: () => ({ groups: [] }),
+        accountInitials: acct => String(acct?.name || acct?.email || 'A').slice(0, 1).toUpperCase(),
+        planInfo: () => ({ family: 'free', style: 'free', label: 'Free', multiplier: null }),
+        quotaGroupMeta: () => ({ key: 'gemini', shortName: 'Gemini', compactName: 'Gemini' })
+      }
+    });
+    vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), ctx);
+    const switchedAtMs = Date.now() - 15000;
+    const panels = ctx.__agyPanels({
+      options: () => ({ enabled: true, language: 'zh-CN', multiAccount: true, autoSwitchAccount: true, accountQuotaWindow: '5h' }),
+      accounts: () => ({
+        accounts: accountsList,
+        activeId: 'acc-bad',
+        activeCredentialEmail: 'bad@example.com',
+        lastSwitch: {
+          fromId: 'acc-ok',
+          fromEmail: 'ok@example.com',
+          targetId: 'acc-bad',
+          targetEmail: 'bad@example.com',
+          atMs: switchedAtMs,
+          switchId: `sw-auto-${autoFailoverCount}`,
+          auto: true,
+          autoFailoverCount,
+          outcome: 'unauthenticated'
+        }
+      }),
+      capabilities: () => ({ email: '' }),
+      request: async (method, params) => {
+        requests.push({ method, params: params ? { ...params } : null });
+        if (method === 'accounts.autoSwitchCandidate') return candidatePayload;
+        return {};
+      },
+      switchAccount: async (id, opts) => {
+        switchCalls.push({ id, opts: opts ? { ...opts } : null });
+        return { ok: true, relaunching: true };
+      },
+      t: s => s,
+      subscribe: () => () => {},
+      revision: () => 1
+    });
+    const renderNode = (node, path = 'root') => {
+      if (!node || typeof node !== 'object') return node;
+      if (typeof node.type === 'function') {
+        const prevPath = hookPath;
+        const prevIdx = hookIdx;
+        hookPath = path;
+        hookIdx = 0;
+        const out = node.type({ ...node.props, children: node.children });
+        hookPath = prevPath;
+        hookIdx = prevIdx;
+        return renderNode(out, `${path}/fn`);
+      }
+      return { ...node, children: (node.children || []).map((child, idx) => renderNode(child, `${path}/${idx}`)) };
+    };
+    const findAll = (node, pred, acc = []) => {
+      if (!node || typeof node !== 'object') return acc;
+      if (pred(node)) acc.push(node);
+      for (const c of node.children || []) findAll(c, pred, acc);
+      return acc;
+    };
+    const findById = (tree, id) => findAll(tree, n => n.props?.['data-testid'] === id)[0] || null;
+    const textOf = node => (typeof node === 'string' || typeof node === 'number') ? String(node) : (node?.children || []).map(textOf).join('');
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const renderBar = () => renderNode(ctx.React.createElement(panels.AuthScreenAccountBar, {}));
+    return { renderBar, findById, textOf, settle, switchCalls, requests, intervals };
+  };
+
+  // Candidate payload intentionally lists depleted fromId first to verify filtering picks Healthy Acct
+  const payload = {
+    candidate: { id: 'acc-ok', email: 'ok@example.com', name: 'Depleted Acct', hasCredential: true },
+    candidates: [
+      { id: 'acc-ok', email: 'ok@example.com', name: 'Depleted Acct', hasCredential: true },
+      { id: 'acc-bad', email: 'bad@example.com', name: 'Bad Acct', hasCredential: true, quarantined: true },
+      { id: 'acc-other', email: 'other@example.com', name: 'Healthy Acct', hasCredential: true }
+    ]
+  };
+
+  // 1. Pause stops countdown without switching
+  const s1 = await runScenario({ autoFailoverCount: 0, candidatePayload: payload });
+  let tree = s1.renderBar();
+  await s1.settle();
+  tree = s1.renderBar();
+  assert.match(s1.textOf(s1.findById(tree, 'agy-auth-status-line')), /自动切号目标 Bad Acct \(bad@example\.com\) 登录已失效（已自动标记跳过）/);
+  assert.deepEqual(s1.requests, [{ method: 'accounts.autoSwitchCandidate', params: { depletedGroupKey: 'any' } }]);
+  assert.match(s1.textOf(s1.findById(tree, 'agy-auth-auto-failover')), /6 秒后自动改切至可用账号 Healthy Acct/);
+  assert.ok(s1.findById(tree, 'agy-auth-failover-now-btn'));
+  const pauseBtn = s1.findById(tree, 'agy-auth-failover-pause-btn');
+  assert.ok(pauseBtn);
+  pauseBtn.props.onClick();
+  tree = s1.renderBar();
+  assert.equal(s1.findById(tree, 'agy-auth-auto-failover'), null);
+  assert.equal(s1.intervals.size, 0);
+  assert.equal(s1.switchCalls.length, 0);
+
+  // 2. Immediate switch button calls switchAccount(acc-other, { auto: true, forceOverridePending: true })
+  const s2 = await runScenario({ autoFailoverCount: 1, candidatePayload: payload });
+  s2.renderBar();
+  await s2.settle();
+  tree = s2.renderBar();
+  s2.findById(tree, 'agy-auth-failover-now-btn').props.onClick();
+  await s2.settle();
+  assert.deepEqual(s2.switchCalls, [{ id: 'acc-other', opts: { auto: true, forceOverridePending: true } }]);
+
+  // 3. Countdown reaching 0 triggers switchAccount(acc-other, { auto: true, forceOverridePending: true }) once
+  const s3 = await runScenario({ autoFailoverCount: 0, candidatePayload: payload });
+  s3.renderBar();
+  await s3.settle();
+  s3.renderBar();
+  assert.equal(s3.intervals.size, 1);
+  const tick = [...s3.intervals.values()][0];
+  for (let i = 0; i < 6; i++) tick();
+  await s3.settle();
+  assert.deepEqual(s3.switchCalls, [{ id: 'acc-other', opts: { auto: true, forceOverridePending: true } }]);
+
+  // 4. autoFailoverCount >= 2 circuit breaker skips probe and countdown
+  const s4 = await runScenario({ autoFailoverCount: 2, candidatePayload: payload });
+  s4.renderBar();
+  await s4.settle();
+  tree = s4.renderBar();
+  assert.equal(s4.requests.length, 0);
+  assert.equal(s4.findById(tree, 'agy-auth-auto-failover'), null);
+  assert.equal(s4.findById(tree, 'agy-auth-failover-now-btn'), null);
+});

@@ -2383,3 +2383,14 @@ test('project and link menus localize across all packs without changing response
   context.__agyLocalization.dispose();
   assert.equal(linkItems[0].textContent, 'Copy Link');
 });
+
+test('AuthScreenAccountBar recovery strings localize cleanly across all 10 locale packs without forbidden dots', () => {
+  const keys = ['Account recovery', 'Saved local accounts', 'Expired', 'Restoring…', 'Switch now', 'Pause auto-switch'];
+  for (const lang of packLanguages) {
+    const { uiEntries } = getLocalePack(lang);
+    for (const key of keys) {
+      assert.ok(uiEntries[key]?.trim(), `${lang}: missing ${key}`);
+      assert.doesNotMatch(uiEntries[key], /[\u00b7\u2022\u2027\u30fb]/u, `${lang}: forbidden dot in ${key}`);
+    }
+  }
+});

@@ -7287,3 +7287,299 @@ test('async account sync reuses a matching slot and passes identity and hash gua
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('accounts store tracks activeCredentialEmail, lastSwitch, and forceOverridePending recovery', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-accounts-last-switch-'));
+  const profileDir = join(dir, 'Profile');
+  mkdirSync(profileDir, { recursive: true });
+  let clock = 1_700_000_000_000;
+  const active = 'gemini:antigravity';
+  const slots = new Map();
+  const shortHashOf = raw => createHash('sha256').update(Buffer.from(raw, 'utf8')).digest('hex').slice(0, 12).toUpperCase();
+  const metaOf = raw => {
+    const o = JSON.parse(raw);
+    return {
+      email: String(o.id_token_email || '').toLowerCase(),
+      refreshHash: o.token?.refresh_token ? createHash('sha256').update(o.token.refresh_token).digest('hex').slice(0, 12) : ''
+    };
+  };
+  const makeCred = (email, rt) => JSON.stringify({ id_token_email: email, token: { refresh_token: rt } });
+  const vault = {
+    supported: true,
+    backend: 'win32-credman',
+    probe: () => ({ supported: true, backend: 'win32-credman', reason: '' }),
+    probeAsync: async () => ({ supported: true, backend: 'win32-credman', reason: '' }),
+    targetFor: id => `agy-powertools:account:${id}`,
+    hasSaved: id => slots.has(`agy-powertools:account:${id}`),
+    inspectActive: () => {
+      const raw = slots.get(active);
+      return raw ? { exists: true, hash: shortHashOf(raw), ...metaOf(raw) } : { exists: false, hash: '', email: '', refreshHash: '' };
+    },
+    inspectSaved: id => {
+      const raw = slots.get(`agy-powertools:account:${id}`);
+      return raw ? { exists: true, hash: shortHashOf(raw), ...metaOf(raw) } : { exists: false, hash: '', email: '', refreshHash: '' };
+    },
+    inspectManyAsync: async targets => new Map(targets.map(t => [t, t === active ? vault.inspectActive() : vault.inspectSaved(t.replace('agy-powertools:account:', ''))])),
+    saveActiveTo: id => {
+      const raw = slots.get(active);
+      slots.set(`agy-powertools:account:${id}`, raw);
+      return { ok: true, hash: shortHashOf(raw), ...metaOf(raw) };
+    },
+    restoreToActive: id => {
+      const raw = slots.get(`agy-powertools:account:${id}`);
+      slots.set(active, raw);
+      return { ok: true, hash: shortHashOf(raw), ...metaOf(raw) };
+    }
+  };
+
+  try {
+    const relaunches = [];
+    const store = createAccountsStore(dir, {
+      vault,
+      platform: 'win32',
+      userDataDir: profileDir,
+      now: () => clock,
+      relaunch: async opts => { relaunches.push(opts); return { scheduled: true }; }
+    });
+
+    // Seed accounts A, B, C
+    const credA = makeCred('alpha@example.com', '1//0gRT_ALPHA');
+    const credB = makeCred('beta@example.com', '1//0gRT_BETA');
+    const credC = makeCred('gamma@example.com', '1//0gRT_GAMMA');
+    slots.set(active, credA);
+    const idA = store.syncActive({ email: 'alpha@example.com', name: 'Alpha' }).activeId;
+    slots.set(active, credB);
+    const idB = store.syncActive({ email: 'beta@example.com', name: 'Beta' }).activeId;
+    slots.set(active, credC);
+    const idC = store.syncActive({ email: 'gamma@example.com', name: 'Gamma' }).activeId;
+    slots.set(active, credA);
+    store.syncActive({ email: 'alpha@example.com', name: 'Alpha' });
+
+    // snapshotResponse exposes activeCredentialEmail in both list() and listAsync()
+    assert.equal(store.list().activeCredentialEmail, 'alpha@example.com');
+    assert.equal((await store.listAsync()).activeCredentialEmail, 'alpha@example.com');
+
+    // 1. Switch A -> B records lastSwitch { fromId: A, targetId: B, outcome: 'pending' }
+    const swB = await store.switchAccount(idB, { triggerRelaunch: true });
+    assert.equal(swB.ok, true);
+    assert.equal(swB.lastSwitch.fromId, idA);
+    assert.equal(swB.lastSwitch.fromEmail, 'alpha@example.com');
+    assert.equal(swB.lastSwitch.targetId, idB);
+    assert.equal(swB.lastSwitch.targetEmail, 'beta@example.com');
+    assert.equal(swB.lastSwitch.outcome, 'pending');
+    const switchIdB = relaunches[0].credentialSwitch.switchId;
+
+    // Without receipt 'launched' and without forceOverridePending, concurrent switch is still blocked
+    assert.throws(() => store.switchAccount(idC), /正在切换账号，请稍候/);
+
+    // 2. Simulate relaunch-worker launched new window with B in keyring, but client sits unauthenticated past settle window
+    slots.set(active, credB);
+    writeFileSync(join(dir, 'relaunch-ack.json'), JSON.stringify({
+      ok: true,
+      state: 'launched',
+      appliedSwitchId: switchIdB,
+      at: clock + 1000
+    }));
+    clock += 25_000;
+    const unauthSnap = store.syncActive({ email: '' });
+    assert.equal(unauthSnap.activeCredentialEmail, 'beta@example.com');
+    assert.equal(unauthSnap.switchPending, undefined);
+    assert.equal(unauthSnap.lastSwitch.fromId, idA);
+    assert.equal(unauthSnap.lastSwitch.targetId, idB);
+    assert.equal(unauthSnap.lastSwitch.outcome, 'unauthenticated');
+    assert.equal(unauthSnap.lastSwitch.auto, false);
+    assert.equal(unauthSnap.lastSwitch.autoFailoverCount, 0);
+    // Unauthenticated post-apply failure immediately quarantines the expired target so auto-switch skips it
+    assert.equal(unauthSnap.accounts.find(a => a.id === idB).hasCredential, false);
+    assert.throws(() => store.switchAccount(idB), /隔离/);
+
+    // 3. Continuous-switch protection: trying bad C after unconfirmed B preserves fromId = A (last known good!)
+    const swC = await store.switchAccount(idC, { triggerRelaunch: true });
+    assert.equal(swC.lastSwitch.fromId, idA);
+    assert.equal(swC.lastSwitch.fromEmail, 'alpha@example.com');
+    assert.equal(swC.lastSwitch.targetId, idC);
+    assert.equal(swC.lastSwitch.outcome, 'pending');
+    const switchIdC = relaunches[1].credentialSwitch.switchId;
+
+    // 4. Immediate one-click restore back to A with forceOverridePending: true works even while pendingSwitch is live,
+    // and never contaminates A's good vault slot with broken active keyring B
+    const restoreA = await store.switchAccount(idA, { triggerRelaunch: true, forceOverridePending: true });
+    assert.equal(restoreA.ok, true);
+    assert.equal(restoreA.unchanged, undefined);
+    assert.equal(restoreA.lastSwitch.targetId, idA);
+    assert.equal(restoreA.lastSwitch.outcome, 'pending');
+    assert.equal(slots.get(`agy-powertools:account:${idA}`), credA);
+
+    // 5. Confirming restore to A flips lastSwitch.outcome to 'confirmed'
+    const switchIdA = relaunches[2].credentialSwitch.switchId;
+    slots.set(active, credA);
+    writeFileSync(join(dir, 'relaunch-ack.json'), JSON.stringify({
+      ok: true,
+      state: 'launched',
+      appliedSwitchId: switchIdA,
+      at: clock + 1000
+    }));
+    clock += 2000;
+    const confirmed = store.syncActive({ email: 'alpha@example.com', name: 'Alpha' });
+    assert.equal(confirmed.lastSwitch.outcome, 'confirmed');
+    assert.equal(confirmed.lastSwitch.autoFailoverCount, 0);
+    assert.equal(confirmed.activeCredentialEmail, 'alpha@example.com');
+    assert.notEqual(switchIdC, switchIdA);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('auto-switch unauthenticated fallback quarantines expired targets, skips them in candidate ranking, and caps consecutive failovers at 2', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-accounts-auto-failover-'));
+  const profileDir = join(dir, 'Profile');
+  mkdirSync(profileDir, { recursive: true });
+  let clock = 1_700_000_000_000;
+  const active = 'gemini:antigravity';
+  const slots = new Map();
+  const shortHashOf = raw => createHash('sha256').update(Buffer.from(raw, 'utf8')).digest('hex').slice(0, 12).toUpperCase();
+  const metaOf = raw => {
+    const o = JSON.parse(raw);
+    return {
+      email: String(o.id_token_email || '').toLowerCase(),
+      refreshHash: o.token?.refresh_token ? createHash('sha256').update(o.token.refresh_token).digest('hex').slice(0, 12) : ''
+    };
+  };
+  const makeCred = (email, rt) => JSON.stringify({ id_token_email: email, token: { refresh_token: rt } });
+  const vault = {
+    supported: true,
+    backend: 'win32-credman',
+    probe: () => ({ supported: true, backend: 'win32-credman', reason: '' }),
+    probeAsync: async () => ({ supported: true, backend: 'win32-credman', reason: '' }),
+    targetFor: id => `agy-powertools:account:${id}`,
+    hasSaved: id => slots.has(`agy-powertools:account:${id}`),
+    inspectActive: () => {
+      const raw = slots.get(active);
+      return raw ? { exists: true, hash: shortHashOf(raw), ...metaOf(raw) } : { exists: false, hash: '', email: '', refreshHash: '' };
+    },
+    inspectSaved: id => {
+      const raw = slots.get(`agy-powertools:account:${id}`);
+      return raw ? { exists: true, hash: shortHashOf(raw), ...metaOf(raw) } : { exists: false, hash: '', email: '', refreshHash: '' };
+    },
+    inspectManyAsync: async targets => new Map(targets.map(t => [t, t === active ? vault.inspectActive() : vault.inspectSaved(t.replace('agy-powertools:account:', ''))])),
+    saveActiveTo: id => {
+      const raw = slots.get(active);
+      slots.set(`agy-powertools:account:${id}`, raw);
+      return { ok: true, hash: shortHashOf(raw), ...metaOf(raw) };
+    },
+    restoreToActive: id => {
+      const raw = slots.get(`agy-powertools:account:${id}`);
+      slots.set(active, raw);
+      return { ok: true, hash: shortHashOf(raw), ...metaOf(raw) };
+    }
+  };
+
+  try {
+    const relaunches = [];
+    const store = createAccountsStore(dir, {
+      vault,
+      platform: 'win32',
+      userDataDir: profileDir,
+      now: () => clock,
+      relaunch: async opts => { relaunches.push(opts); return { scheduled: true }; }
+    });
+    const fullGroups = (frac = 1) => [{
+      displayName: 'Gemini',
+      buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: frac, resetTimeMs: clock + 3_600_000 }]
+    }];
+
+    const seed = (email, rt, frac) => {
+      slots.set(active, makeCred(email, rt));
+      return store.syncActive({ email, name: email.split('@')[0], groups: fullGroups(frac) }).activeId;
+    };
+    const idA = seed('a@example.com', '1//0gRT_A', 0.01);
+    const idB = seed('b@example.com', '1//0gRT_B', 0.95);
+    const idC = seed('c@example.com', '1//0gRT_C', 0.85);
+    const idD = seed('d@example.com', '1//0gRT_D', 0.75);
+    const idE = seed('e@example.com', '1//0gRT_E', 0.65);
+    slots.set(active, makeCred('a@example.com', '1//0gRT_A'));
+    store.syncActive({ email: 'a@example.com', name: 'a', groups: fullGroups(0.01) });
+
+    // Initial quota-triggered auto-switch selects B (highest remaining fraction)
+    assert.equal(store.pickAutoSwitch('gemini').candidate.id, idB);
+    const sw1 = await store.switchAccount(idB, { auto: true, triggerRelaunch: true });
+    assert.equal(sw1.lastSwitch.auto, true);
+    assert.equal(sw1.lastSwitch.autoFailoverCount, 0);
+    assert.equal(sw1.lastSwitch.fromId, idA);
+    assert.equal(sw1.lastSwitch.targetId, idB);
+
+    const simulateUnauthFail = (credEmail, credRt, swIdx) => {
+      slots.set(active, makeCred(credEmail, credRt));
+      writeFileSync(join(dir, 'relaunch-ack.json'), JSON.stringify({
+        ok: true,
+        state: 'launched',
+        appliedSwitchId: relaunches[swIdx].credentialSwitch.switchId,
+        at: clock + 1000
+      }));
+      clock += 25_000;
+      return store.syncActive({ email: '' });
+    };
+
+    // B fails unauthenticated -> quarantined, skipped by pickAutoSwitch, and refreshCredentials does not resurrect it
+    const failB = simulateUnauthFail('b@example.com', '1//0gRT_B', 0);
+    assert.equal(failB.lastSwitch.outcome, 'unauthenticated');
+    assert.equal(failB.lastSwitch.auto, true);
+    assert.equal(failB.lastSwitch.autoFailoverCount, 0);
+    assert.equal(failB.accounts.find(a => a.id === idB).hasCredential, false);
+    const persistedAfterB = JSON.parse(readFileSync(join(dir, 'accounts.json'), 'utf8'));
+    const rawB = persistedAfterB.accounts.find(a => a.id === idB);
+    assert.equal(rawB.quarantined, true);
+    assert.ok(rawB.invalidCredHash);
+    assert.ok(rawB.invalidRefreshHash);
+    assert.equal(store.refreshCredentials({ accountId: idB }).account.hasCredential, false);
+    assert.equal(store.pickAutoSwitch('gemini').candidate.id, idC);
+
+    // Auto failover #1 -> C succeeds even within 120s cooldown, preserves fromId = A, increments count to 1
+    const sw2 = await store.switchAccount(idC, { auto: true, forceOverridePending: true, triggerRelaunch: true });
+    assert.equal(sw2.lastSwitch.auto, true);
+    assert.equal(sw2.lastSwitch.autoFailoverCount, 1);
+    assert.equal(sw2.lastSwitch.fromId, idA);
+    assert.equal(sw2.lastSwitch.targetId, idC);
+
+    // C fails unauthenticated -> quarantined -> pickAutoSwitch skips B & C and selects D
+    const failC = simulateUnauthFail('c@example.com', '1//0gRT_C', 1);
+    assert.equal(failC.lastSwitch.outcome, 'unauthenticated');
+    assert.equal(failC.lastSwitch.autoFailoverCount, 1);
+    assert.equal(failC.accounts.find(a => a.id === idC).hasCredential, false);
+    assert.equal(store.pickAutoSwitch('gemini').candidate.id, idD);
+
+    // Auto failover #2 -> D succeeds, increments count to 2
+    const sw3 = await store.switchAccount(idD, { auto: true, forceOverridePending: true, triggerRelaunch: true });
+    assert.equal(sw3.lastSwitch.auto, true);
+    assert.equal(sw3.lastSwitch.autoFailoverCount, 2);
+    assert.equal(sw3.lastSwitch.fromId, idA);
+
+    // D fails unauthenticated -> quarantined -> pickAutoSwitch offers E, but 3rd consecutive auto failover is blocked by backend cap (> 2)
+    const failD = simulateUnauthFail('d@example.com', '1//0gRT_D', 2);
+    assert.equal(failD.lastSwitch.outcome, 'unauthenticated');
+    assert.equal(failD.lastSwitch.autoFailoverCount, 2);
+    assert.equal(store.pickAutoSwitch('gemini').candidate.id, idE);
+    assert.throws(
+      () => store.switchAccount(idE, { auto: true, forceOverridePending: true, triggerRelaunch: true }),
+      /连续自动切换失败已达上限/
+    );
+
+    // Manual switch to E still works and resets autoFailoverCount to 0 on confirmation
+    const manualE = await store.switchAccount(idE, { triggerRelaunch: true });
+    assert.equal(manualE.lastSwitch.auto, false);
+    assert.equal(manualE.lastSwitch.autoFailoverCount, 0);
+    slots.set(active, makeCred('e@example.com', '1//0gRT_E'));
+    writeFileSync(join(dir, 'relaunch-ack.json'), JSON.stringify({
+      ok: true,
+      state: 'launched',
+      appliedSwitchId: relaunches[3].credentialSwitch.switchId,
+      at: clock + 1000
+    }));
+    clock += 2000;
+    const confirmedE = store.syncActive({ email: 'e@example.com', name: 'e', groups: fullGroups(0.65) });
+    assert.equal(confirmedE.lastSwitch.outcome, 'confirmed');
+    assert.equal(confirmedE.lastSwitch.autoFailoverCount, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
