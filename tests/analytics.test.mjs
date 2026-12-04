@@ -1445,7 +1445,12 @@ test('usageDashboard auto-discovers T3 Code Antigravity ACP profiles, merges con
   assert.equal(afterWholeProfileDelete.totalRequests, 4);
   assert.deepEqual(afterWholeProfileDelete.requests.map(r => r.id), ['req-t3-b', 'req-t3-a', 'req-cli', 'req-app']);
 
-  // Disabling T3 inclusion excludes both active and orphaned external archives
+  // Disabling T3 inclusion or opting out via t3Home / T3CODE_HOME excludes both active and orphaned external archives
   const withoutT3 = usageDashboard(appDir, { includeT3: false, env: {} });
   assert.deepEqual(withoutT3.requests.map(r => r.id), ['req-cli', 'req-app']);
+  assert.deepEqual(usageDashboard(appDir, { t3Home: false, env: {} }).requests.map(r => r.id), ['req-cli', 'req-app']);
+  assert.deepEqual(usageDashboard(appDir, { t3Home: null, env: {} }).requests.map(r => r.id), ['req-cli', 'req-app']);
+  assert.deepEqual(usageDashboard(appDir, { t3Home: '', env: {} }).requests.map(r => r.id), ['req-cli', 'req-app']);
+  assert.deepEqual(usageDashboard(appDir, { env: { T3CODE_HOME: '' } }).requests.map(r => r.id), ['req-cli', 'req-app']);
+  assert.deepEqual(usageDashboard(appDir, { env: { T3CODE_HOME: '   ' } }).requests.map(r => r.id), ['req-cli', 'req-app']);
 });
