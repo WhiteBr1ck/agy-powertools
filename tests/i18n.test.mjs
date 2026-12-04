@@ -2383,3 +2383,58 @@ test('project and link menus localize across all packs without changing response
   context.__agyLocalization.dispose();
   assert.equal(linkItems[0].textContent, 'Copy Link');
 });
+
+test('Issue #332 safety monitor UI strings localize cleanly across zh-CN, zh-TW, en, and all 10 locale packs without middle dots', () => {
+  const pairs = [
+    ['安全预检监控', '安全預檢監控', 'Safety pre-check monitor'],
+    ['只读本地日志估算，与正常请求分开统计', '唯讀本機日誌估算，與正常請求分開統計', 'Read-only local log estimate, tracked separately from normal requests'],
+    ['部分大日志仅扫描尾部', '部分大日誌僅掃描尾部', 'Large logs tail-sampled'],
+    ['当前按本机全局日志统计，不受项目或模型筛选影响', '目前按本機全局日誌統計，不受專案或模型篩選影響', 'Host-wide log totals; unaffected by project or model filters'],
+    ['Stage 2 预检', 'Stage 2 預檢', 'Stage 2 pre-check'],
+    ['Stage 3 大模型复审', 'Stage 3 大模型復審', 'Stage 3 deep review'],
+    ['预检估算 Token', '預檢估算 Token', 'Est. safety tokens'],
+    ['配额占比估算', '配額佔比估算', 'Est. quota share'],
+    ['输入字符', '輸入字符', 'Input chars'],
+    ['升级复审', '升級復審', 'Escalated'],
+    ['限流 429', '限流 429', '429 rate limits'],
+    ['占 Gemini 用量', '佔 Gemini 用量', 'of Gemini tokens'],
+    ['5 小时配额', '5 小時配額', '5h quota'],
+    ['周配额', '週配額', 'Weekly quota'],
+    ['近 5 小时用量比', '近 5 小時用量比', 'Rolling 5h token share'],
+    ['近 7 天用量比', '近 7 天用量比', 'Rolling 7d token share'],
+    ['触发原因', '觸發原因', 'Trigger reason'],
+    ['输入占比', '輸入佔比', 'Input share'],
+    ['检测到安全预检触发 429 限流，后续工具调用可能回退到大模型复审并加速消耗配额', '檢測到安全預檢觸發 429 限流，後續工具調用可能回退到大模型復審並加速消耗配額', 'Safety pre-check hit 429 rate limits; tool calls may fall back to Stage 3 review and burn quota faster'],
+    ['大模型复审占比偏高，后台安全预检正在显著消耗 Gemini 配额', '大模型復審佔比偏高，背景安全預檢正在顯著消耗 Gemini 配額', 'High Stage 3 review ratio; background safety checks are consuming significant Gemini quota'],
+    ['5 小时预检次数接近限流阈值，触发 429 后将升级为大模型复审', '5 小時預檢次數接近限流閾值，觸發 429 後將升級為大模型復審', '5-hour Stage 2 call count is nearing the rate-limit cliff; 429s escalate calls to Stage 3 review'],
+    ['可将高频只读命令加入允许列表以减少 unknown_command 触发；sticky 表示历史轨迹粘滞复查', '可將高頻唯讀命令加入允許清單以減少 unknown_command 觸發；sticky 表示歷史軌跡粘滯復查', 'Allowlist frequent read-only commands to reduce unknown_command triggers; sticky indicates sticky trajectory re-checks'],
+    ['此时间范围内暂无安全预检调用', '此時間範圍內暫無安全預檢調用', 'No safety pre-check calls in this time range'],
+    ['展开全部原因', '展開全部原因', 'Show all reasons']
+  ];
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const ctx = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), ctx);
+  const uiText = ctx.__agyI18n.uiText;
+  const customLangs = SUPPORTED_LANGUAGES.filter(l => !['zh-CN', 'zh-TW', 'en'].includes(l));
+  assert.equal(customLangs.length, 10);
+
+  for (const [zh, tw, en] of pairs) {
+    assert.equal(toZhTw(zh), tw);
+    assert.equal(uiText(zh, en, 'zh-CN'), zh);
+    assert.equal(uiText(zh, en, 'zh-TW'), tw);
+    assert.equal(uiText(zh, en, 'en'), en);
+    assert.doesNotMatch(zh, forbiddenDot);
+    assert.doesNotMatch(tw, forbiddenDot);
+    assert.doesNotMatch(en, forbiddenDot);
+    for (const lang of customLangs) {
+      const pack = getLocalePack(lang);
+      ctx.__agyLocalePack = pack;
+      assert.ok(Object.hasOwn(pack.uiEntries, en) && pack.uiEntries[en]?.trim(), `${lang}: missing uiEntries[${en}]`);
+      const rendered = uiText(zh, en, lang);
+      assert.equal(rendered, pack.uiEntries[en], `${lang}: uiText mismatch for ${en}`);
+      assert.notEqual(rendered, en, `${lang}: untranslated ${en}`);
+      assert.doesNotMatch(rendered, forbiddenDot, `${lang}: forbidden dot in ${en}`);
+    }
+  }
+});
