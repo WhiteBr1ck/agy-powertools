@@ -1533,3 +1533,88 @@ test('usageDashboard reads WAL-mode T3 Code databases without creating sidecar f
   walWriter.close();
   walWriter = null;
 });
+
+test('readDatabase retries staged WAL snapshot on mid-copy checkpoint and returns null when source stays unstable', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-wal-consistency-'));
+  let walWriter = null;
+  let mockCopy = null;
+  let mockStat = null;
+  t.after(() => {
+    mockCopy?.mock.restore();
+    mockStat?.mock.restore();
+    syncBuiltinESMExports();
+    try { walWriter?.close(); } catch {}
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const appDir = join(root, '.gemini', 'antigravity');
+  const t3Acp = join(root, '.t3', 'userdata', 'providers', 'antigravity', 'profile-race', 'antigravity-acp');
+  mkdirSync(appDir, { recursive: true });
+  mkdirSync(join(t3Acp, 'conversations'), { recursive: true });
+
+  const sec = Math.floor(Date.now() / 1000) - 60;
+  // Create a WAL-mode DB with empty gen_metadata/steps in main DB, then insert 1 committed generation only in WAL
+  const dbPath = join(t3Acp, 'conversations', 'race-conv.db');
+  const seedSrc = writeSyntheticConversationDb(join(root, 'seed-src'), 'race-conv', { requestId: 'req-race-wal', inTok: 512, cacheTok: 0, outTok: 64, sec });
+  const srcDb = new DatabaseSync(seedSrc, { readOnly: true });
+  let genRow, stepRow;
+  try {
+    genRow = srcDb.prepare('SELECT idx, data FROM gen_metadata WHERE idx=0').get();
+    stepRow = srcDb.prepare('SELECT idx, step_type, metadata FROM steps WHERE idx=1').get();
+  } finally {
+    srcDb.close();
+  }
+
+  walWriter = new DatabaseSync(dbPath);
+  walWriter.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);');
+  walWriter.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  // Now insert the generation into WAL without checkpointing: main DB has 0 generations, WAL has 1
+  walWriter.prepare('INSERT INTO gen_metadata(idx, data) VALUES (?, ?)').run(genRow.idx, genRow.data);
+  walWriter.prepare('INSERT INTO steps(idx, step_type, metadata) VALUES (?, ?, ?)').run(stepRow.idx, stepRow.step_type, stepRow.metadata);
+  assert.ok(statSync(`${dbPath}-wal`).size > 0);
+
+  // 1. Mid-copy checkpoint right after main DB is copied -> must detect drift, retry, and return the 1 generation
+  const originalCopy = fs.copyFileSync;
+  let mainCopies = 0;
+  mockCopy = t.mock.method(fs, 'copyFileSync', (src, dest, ...args) => {
+    originalCopy(src, dest, ...args);
+    if (src === dbPath && ++mainCopies === 1) {
+      walWriter.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    }
+  });
+  syncBuiltinESMExports();
+
+  const recovered = readDatabase(t3Acp, 'race-conv', { force: true, noSidecarWrites: true });
+  assert.ok(recovered, 'Mid-copy checkpoint should retry and succeed with consistent post-checkpoint snapshot');
+  assert.equal(recovered.generations.length, 1);
+  assert.equal(recovered.generations[0].requestId, 'req-race-wal');
+  assert.equal(mainCopies, 2);
+
+  mockCopy.mock.restore();
+  mockCopy = null;
+  syncBuiltinESMExports();
+
+  // Seed dashboard archive with the valid event first
+  const initialDash = usageDashboard(appDir, { force: true, env: {} });
+  assert.deepEqual(initialDash.requests.map(r => r.id), ['req-race-wal']);
+
+  // 2. Make source persistently unstable (WAL present and stat signature changes on every check)
+  walWriter.exec('CREATE TABLE IF NOT EXISTS wal_dirty(id INTEGER); INSERT INTO wal_dirty VALUES (1);');
+  assert.ok(statSync(`${dbPath}-wal`).size > 0);
+
+  const originalStat = fs.statSync;
+  let walTick = 0;
+  mockStat = t.mock.method(fs, 'statSync', (file, ...args) => {
+    const s = originalStat(file, ...args);
+    if (file === `${dbPath}-wal`) {
+      walTick++;
+      return Object.assign(Object.create(Object.getPrototypeOf(s)), s, { mtimeMs: s.mtimeMs + walTick });
+    }
+    return s;
+  });
+  syncBuiltinESMExports();
+
+  assert.equal(readDatabase(t3Acp, 'race-conv', { force: true, noSidecarWrites: true }), null);
+  const afterUnstable = usageDashboard(appDir, { force: true, env: {} });
+  assert.deepEqual(afterUnstable.requests.map(r => r.id), ['req-race-wal']);
+});
