@@ -11002,6 +11002,57 @@ test('Requests table formats timestamps as 19-char YYYY-MM-DD HH:mm:ss across lo
   panels.dispose();
 });
 
+test('Requests table time column matches Errors table width (164px) to avoid timestamp truncation', () => {
+  const styles = [];
+  const ts = new Date(2026, 10, 30, 12, 54, 36).getTime();
+  const dashboardData = {
+    requests: [
+      { id: 'req-width-1', conversationId: 'conv-1', model: 'Gemini 4 Neon (High)', timestampMs: ts, inputTokens: 100, cacheReadTokens: 200, outputTokens: 50, cacheHitPercent: 66.7, status: 'success', tps: 80, ttftMs: 500, costUsd: 0.01 }
+    ],
+    errors: [
+      { id: 'err-width-1', conversationId: 'conv-1', model: 'Gemini 4 Neon (High)', timestampMs: ts, error: 'context canceled' }
+    ]
+  };
+  const passThrough = ({ children }) => children;
+  const ctx = vm.createContext({
+    document: { head: { append(el) { styles.push(el); } }, createElement: () => ({ dataset: {}, textContent: '', remove() {} }) },
+    React: {
+      Fragment: Symbol('Fragment'),
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: () => {}
+    },
+    __agyDashboard: {},
+    kT: passThrough, lT: passThrough, mT: passThrough,
+    nT: props => ({ type: 'menu-item', props, children: props.children || [] }),
+    Uy: props => ({ type: 'button', props, children: props.children || [] }),
+    dq: props => ({ type: 'icon', props, children: [] })
+  });
+  vm.runInContext(readFileSync('lib/native-panels.js', 'utf8'), ctx);
+
+  const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type({ ...(node.props || {}), children: node.children })) : { ...node, children: Array.isArray(node.children) ? node.children.map(expand) : node.children };
+  const findByTestId = (node, id) => !node || typeof node !== 'object' ? null : Array.isArray(node) ? node.reduce((hit, n) => hit || findByTestId(n, id), null) : node.props?.['data-testid'] === id ? node : findByTestId(node.children, id);
+  const firstColWidth = table => {
+    const colgroup = (Array.isArray(table?.children) ? table.children : []).find(c => c?.type === 'colgroup');
+    const firstCol = Array.isArray(colgroup?.children) ? colgroup.children[0] : null;
+    return firstCol?.props?.style?.width;
+  };
+
+  const panels = ctx.__agyPanels({ t: s => s, options: () => ({ enabled: true, language: 'ko' }), state: () => ({}), capabilities: () => ({}) });
+  try {
+    const reqTable = findByTestId(expand({ type: panels.EventTable, props: { dashboard: dashboardData }, children: [] }), 'agy-requests-table');
+    const errTable = findByTestId(expand({ type: panels.EventTable, props: { dashboard: dashboardData, errors: true }, children: [] }), 'agy-errors-table');
+    const reqTimeWidth = firstColWidth(reqTable);
+    const errTimeWidth = firstColWidth(errTable);
+
+    assert.equal(reqTimeWidth, 164);
+    assert.equal(errTimeWidth, 164);
+    assert.equal(reqTimeWidth, errTimeWidth);
+  } finally {
+    panels.dispose();
+  }
+});
+
 test('SubagentWorkspaceView user prompt bubble uses crisp self-contained rounded border with parent containment and breathing room (no corner clipping)', () => {
   const panelsSrc = readFileSync('lib/native-panels.js', 'utf8');
 
