@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1330,4 +1330,122 @@ test('unknown WAL stats bypass cached events and omit that database from disk wr
     mock.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+test('usageDashboard auto-discovers T3 Code Antigravity ACP profiles, merges conversations, and keeps T3 directories strictly read-only', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-t3-merge-'));
+  const chmodDirs = [];
+  t.after(() => {
+    for (const dir of chmodDirs) {
+      try { chmodSync(dir, 0o700); } catch {}
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const appDir = join(root, '.gemini', 'antigravity');
+  const cliDir = join(root, '.gemini', 'antigravity-cli');
+  const isolatedDir = join(root, 'custom-profile');
+  const t3ProfilesDir = join(root, '.t3', 'userdata', 'providers', 'antigravity');
+  const t3AcpA = join(t3ProfilesDir, 'profile-a', 'antigravity-acp');
+  const t3AcpB = join(t3ProfilesDir, 'profile-b', 'antigravity-acp');
+  const t3NoConv = join(t3ProfilesDir, 'profile-empty', 'antigravity-acp');
+  const t3ConvFileAcp = join(t3ProfilesDir, 'profile-conv-file', 'antigravity-acp');
+  const overrideHome = join(root, 'custom-t3-home');
+  const overrideAcp = join(overrideHome, 'userdata', 'providers', 'antigravity', 'override', 'antigravity-acp');
+
+  mkdirSync(join(t3AcpA, 'conversations'), { recursive: true });
+  mkdirSync(join(t3AcpB, 'conversations'), { recursive: true });
+  mkdirSync(t3NoConv, { recursive: true });
+  mkdirSync(t3ConvFileAcp, { recursive: true });
+  writeFileSync(join(t3ConvFileAcp, 'conversations'), 'not-a-directory');
+  mkdirSync(join(overrideAcp, 'conversations'), { recursive: true });
+  writeFileSync(join(t3ProfilesDir, 'not-a-directory.txt'), 'ignore');
+
+  const symlinkTarget = join(root, 'symlink-target-profile');
+  mkdirSync(join(symlinkTarget, 'antigravity-acp', 'conversations'), { recursive: true });
+  const innerAcpSymlinkParent = join(t3ProfilesDir, 'profile-inner-acp-symlink');
+  const innerConvSymlinkAcp = join(t3ProfilesDir, 'profile-inner-conv-symlink', 'antigravity-acp');
+  mkdirSync(innerAcpSymlinkParent, { recursive: true });
+  mkdirSync(innerConvSymlinkAcp, { recursive: true });
+  try {
+    symlinkSync(symlinkTarget, join(t3ProfilesDir, 'profile-symlink'), 'dir');
+    symlinkSync(join(symlinkTarget, 'antigravity-acp'), join(innerAcpSymlinkParent, 'antigravity-acp'), 'dir');
+    symlinkSync(join(symlinkTarget, 'antigravity-acp', 'conversations'), join(innerConvSymlinkAcp, 'conversations'), 'dir');
+  } catch { /* Platforms without symlink privileges still cover regular-file skipping. */ }
+
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: {} }), [appDir, cliDir, t3AcpA, t3AcpB]);
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: { T3CODE_HOME: overrideHome } }), [appDir, cliDir, overrideAcp]);
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: { T3CODE_HOME: '' } }), [appDir, cliDir]);
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: { T3CODE_HOME: '   ' } }), [appDir, cliDir]);
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: { T3CODE_HOME: overrideHome }, t3Home: false }), [appDir, cliDir]);
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: { T3CODE_HOME: overrideHome }, t3Home: null }), [appDir, cliDir]);
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: { T3CODE_HOME: overrideHome }, t3Home: '' }), [appDir, cliDir]);
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: {}, includeT3: false }), [appDir, cliDir]);
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: {}, includeCli: false }), [appDir]);
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: {}, includeCli: false, includeT3: true }), [appDir, t3AcpA, t3AcpB]);
+  assert.deepEqual(resolveUsageDataDirs(isolatedDir, { env: {} }), [isolatedDir]);
+  assert.deepEqual(resolveUsageDataDirs(isolatedDir, { env: { T3CODE_HOME: overrideHome } }), [isolatedDir, overrideAcp]);
+
+  // Verify leading ~ expansion in both T3CODE_HOME and options.t3Home
+  const tildeRootAcp = join(root, 'userdata', 'providers', 'antigravity', 'tilde-root', 'antigravity-acp');
+  mkdirSync(join(tildeRootAcp, 'conversations'), { recursive: true });
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  try {
+    process.env.HOME = root;
+    if (process.platform === 'win32') process.env.USERPROFILE = root;
+    assert.deepEqual(resolveUsageDataDirs(isolatedDir, { env: { T3CODE_HOME: '~' } }), [isolatedDir, tildeRootAcp]);
+    assert.deepEqual(resolveUsageDataDirs(isolatedDir, { env: { T3CODE_HOME: '~/custom-t3-home' } }), [isolatedDir, overrideAcp]);
+    assert.deepEqual(resolveUsageDataDirs(isolatedDir, { env: {}, t3Home: '~\\custom-t3-home' }), [isolatedDir, overrideAcp]);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+    if (process.platform === 'win32') {
+      if (prevUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUserProfile;
+    }
+  }
+
+  const sec = Math.floor(Date.now() / 1000) - 120;
+  writeSyntheticConversationDb(appDir, 'app-conv', { requestId: 'req-app', inTok: 100, cacheTok: 0, outTok: 20, sec });
+  writeSyntheticConversationDb(cliDir, 'cli-conv', { requestId: 'req-cli', inTok: 200, cacheTok: 0, outTok: 30, sec: sec + 10 });
+  writeSyntheticConversationDb(t3AcpA, 't3-conv-a', { requestId: 'req-t3-a', inTok: 300, cacheTok: 0, outTok: 40, sec: sec + 20 });
+  writeSyntheticConversationDb(t3AcpB, 't3-conv-b', { requestId: 'req-t3-b', inTok: 400, cacheTok: 0, outTok: 50, sec: sec + 30 });
+  writeSyntheticConversationDb(t3AcpB, 't3-conv-dup', { requestId: 'req-app', inTok: 100, cacheTok: 0, outTok: 20, sec });
+
+  // Enforce 0o555 read-only permissions on T3 ACP directories to verify zero writes into T3 state
+  if (process.platform !== 'win32') {
+    chmodDirs.push(t3AcpA, t3AcpB);
+    chmodSync(t3AcpA, 0o555);
+    chmodSync(t3AcpB, 0o555);
+  }
+
+  const merged = usageDashboard(appDir, { force: true, env: {} });
+  assert.equal(merged.totalRequests, 4);
+  assert.deepEqual(merged.requests.map(r => r.id), ['req-t3-b', 'req-t3-a', 'req-cli', 'req-app']);
+  assert.equal(existsSync(join(t3AcpA, 'plugin_data')), false);
+  assert.equal(existsSync(join(t3AcpB, 'plugin_data')), false);
+
+  const externalCacheRoot = join(appDir, 'plugin_data', 'agy-powertools', 'external');
+  assert.equal(existsSync(externalCacheRoot), true);
+  assert.equal(readdirSync(externalCacheRoot).length, 2);
+
+  // Deleting all .db files in a T3 profile retains archived external usage even across cold reload
+  if (process.platform !== 'win32') chmodSync(t3AcpA, 0o700);
+  rmSync(join(t3AcpA, 'conversations', 't3-conv-a.db'));
+  usageDashboard(isolatedDir, { env: {} });
+  const coldReloadAfterDbDelete = usageDashboard(appDir, { maxAgeMs: 0, env: {} });
+  assert.equal(coldReloadAfterDbDelete.totalRequests, 4);
+  assert.deepEqual(coldReloadAfterDbDelete.requests.map(r => r.id), ['req-t3-b', 'req-t3-a', 'req-cli', 'req-app']);
+  assert.equal(existsSync(join(t3AcpA, 'plugin_data')), false);
+  assert.equal(existsSync(join(t3AcpB, 'plugin_data')), false);
+
+  // Deleting an entire T3 profile directory still retains its archived external usage
+  rmSync(join(t3ProfilesDir, 'profile-a'), { recursive: true, force: true });
+  assert.deepEqual(resolveUsageDataDirs(appDir, { env: {} }), [appDir, cliDir, t3AcpB]);
+  const afterWholeProfileDelete = usageDashboard(appDir, { force: true, env: {} });
+  assert.equal(afterWholeProfileDelete.totalRequests, 4);
+  assert.deepEqual(afterWholeProfileDelete.requests.map(r => r.id), ['req-t3-b', 'req-t3-a', 'req-cli', 'req-app']);
+
+  // Disabling T3 inclusion excludes both active and orphaned external archives
+  const withoutT3 = usageDashboard(appDir, { includeT3: false, env: {} });
+  assert.deepEqual(withoutT3.requests.map(r => r.id), ['req-cli', 'req-app']);
 });
