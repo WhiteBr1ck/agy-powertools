@@ -350,3 +350,30 @@ test('stdio MCP re-reads both toggles and the permission for every request', asy
     lines.close();
   }
 });
+
+test('Ego Lite driver parses AGY_BROWSER_RESULT written to stderr by ego-browser nodejs', async t => {
+  if (process.platform === 'win32') return;
+  const dataDir = tempData(t);
+  const fakeBin = join(dataDir, 'fake-ego-browser');
+  writeFileSync(fakeBin, [
+    '#!/usr/bin/env node',
+    'process.stderr.write(\'AGY_BROWSER_RESULT {"url":"https://example.com/","title":"Example Domain","text":"Hello"}\\n\');'
+  ].join('\n'), { mode: 0o755 });
+  const service = createExternalBrowserService({
+    dataDir,
+    readSettings: () => ({ ...EXTERNAL_BROWSER_DEFAULTS, externalBrowserEnabled: true, externalBrowserDriver: 'ego-browser' }),
+    detect: () => ({
+      'ego-browser': { available: true, installed: true, executable: fakeBin },
+      'chrome-use': { available: false, installed: false, executable: null },
+      'chromium-cdp': { available: false, installed: false, executable: null }
+    })
+  });
+  const opened = await service.open({ url: 'https://example.com', space: 'stderr-test' });
+  assert.equal(opened.ok, true, opened.error);
+  assert.equal(opened.url, 'https://example.com/');
+  const snap = await service.snapshot({ space: 'stderr-test' });
+  assert.equal(snap.ok, true, snap.error);
+  assert.equal(snap.title, 'Example Domain');
+  const closed = await service.closeSpace({ space: 'stderr-test' });
+  assert.equal(closed.ok, true, closed.error);
+});
