@@ -12,6 +12,7 @@ import { checkProxyPortOpen, inspectProxyRuntime } from '../../lib/proxy.mjs';
 import { startSidecarWebUi } from '../../lib/sidecar-ui.mjs';
 import { checkForUpdates } from '../../lib/updates.mjs';
 import { startUpdate, updateStatus } from '../../lib/update-manager.mjs';
+import { createWindowsTray } from '../../lib/windows-tray.mjs';
 
 export { getAppDataDir, listRecentConversations, resolveConversationId, parseSessionData, exportTranscript };
 
@@ -33,6 +34,9 @@ if (isDirectRun) {
   const initCurrency = settings.get().currency;
   if (initCurrency && initCurrency !== 'USD') void fxStore.refresh({ currency: initCurrency }).catch(() => {});
   const remoteSsh = isRemoteSshEnvironment();
+  const windowsTray = process.platform === 'win32' && !remoteSsh
+    ? createWindowsTray({ dataDir: paths.data, home: paths.home })
+    : null;
   let missingPortPolls = 0, shortcutsHealed = false, everConnectedDebugPort = false;
   const relaunchCoordinator = createColdStartRelaunchCoordinator({
     dataDir: paths.data,
@@ -94,6 +98,7 @@ if (isDirectRun) {
     dataDir: paths.data,
     fxStore,
     home: paths.home,
+    windowsTray,
     onDebugPortReady() {
       const wasConnected = everConnectedDebugPort;
       everConnectedDebugPort = true;
@@ -181,6 +186,7 @@ if (isDirectRun) {
         nextPatch.betaSidebarTitleTranslateSince = Date.now();
       }
       const next = settings.set(nextPatch);
+      windowsTray?.sync(next);
       if (prev.betaThinkingTranslate && !next.betaThinkingTranslate) stop.purgeTranslateCache?.();
       stop.syncTitleRenamer?.();
       if (next.currency && next.currency !== 'USD') void fxStore.refresh({ currency: next.currency }).catch(() => {});

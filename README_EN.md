@@ -240,6 +240,17 @@ Every option applies live across the 6 categorized tabs in **Powertools -> Setti
 | Settings backup & reset | - | Export/import portable JSON settings (excluding proxy credentials and account secrets) or reset |
 | Update channel | `Stable` | Switch between Stable and Beta pre-release channels in About without downgrading when returning to Stable |
 
+### Window & system tray (Windows)
+
+Open **Powertools → Settings → System → Window & system tray** in a local Windows window. Every option starts off.
+
+- **Minimize to tray** removes minimized windows from the taskbar while keeping the windows, sessions, and background connections alive.
+- **Hide to tray on window close** handles the title bar close button and Alt+F4. Left-click the Powertools tray icon or select **Open Antigravity** to restore hidden windows. Select **Quit Antigravity** to exit gracefully. Windows system-menu and taskbar-menu close commands go to the client.
+- **Launch at Windows sign-in** adds a startup entry for the current Windows user. **Start hidden in the tray** takes effect the next time Antigravity starts. Turning off Powertools restores hidden windows and disables the startup entry. Uninstall removes the entry.
+- The tray shows running and waiting conversations and the completions and errors observed during the current run. **Background task notifications** sends a Windows notification when a background conversation completes.
+
+The tray integration requires a sidecar running on Windows. With that setup, SSH windows can also be hidden using the native minimize or title bar close button. Powertools has its own tray icon. The Antigravity tray icon can also open the local window.
+
 ### Advanced (Beta)
 
 | Setting | Default | Description |
