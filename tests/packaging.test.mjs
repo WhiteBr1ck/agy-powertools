@@ -50,11 +50,12 @@ test('Issue #138: resolveWindowsSidecarNodeCommand is a no-op on non-win32 and o
   const probeNode = () => { probed += 1; return { exit: 0, version: 'v22.14.0' }; };
   const findNodeInPath = () => { searched += 1; return ['C:\\Program Files\\nodejs\\node.exe']; };
 
+  const nonWindowsHome = join(tmpdir(), '张三');
   for (const platform of ['darwin', 'linux']) {
     const res = resolveWindowsSidecarNodeCommand({
       platform,
-      home: '/Users/张三',
-      env: { USERPROFILE: '/Users/张三', APPDATA: '/Users/张三/AppData' },
+      home: nonWindowsHome,
+      env: { USERPROFILE: nonWindowsHome, APPDATA: join(nonWindowsHome, 'AppData') },
       execPath: '/usr/local/bin/node',
       probeNode,
       findNodeInPath
@@ -352,6 +353,7 @@ test('Issue #138: scripts/install.mjs end-to-end CLI installs cleanly into a san
 const optionalPaths = [
   ['mcp_config.json', 'externalSubagents'],
   ['skills/external-subagent/SKILL.md', 'externalSubagents'],
+  ['rules/external-subagents-default.md', 'externalSubagentsDefault'],
   ['skills/branch-session/SKILL.md', 'responseBranch'],
   ['rules/AGENTS.md', 'bundledRules']
 ];
@@ -374,7 +376,10 @@ test('install and settings changes keep pristine optional files and a receipt fo
     for (const file of receipt.files) assert.equal(sha256(readFileSync(join(s.paths.installed, file.path))), file.sha256);
     for (const [path, key] of optionalPaths) {
       const bundled = bundle.files.find(file => file.path === path);
-      const enabled = settings.get()[key];
+      const current = settings.get();
+      const enabled = key === 'externalSubagentsDefault'
+        ? current.externalSubagents && current.externalSubagentsDefault
+        : current[key];
       assert.equal(existsSync(join(s.paths.installed, path)), enabled, path);
       assert.equal(receipt.files.some(file => file.path === path), enabled, path);
       assert.deepEqual(receipt.optionalFiles.find(file => file.path === path), { path, sha256: bundled.sha256 });
@@ -387,6 +392,15 @@ test('install and settings changes keep pristine optional files and a receipt fo
   await sync(() => settings.set({ externalSubagents: true, responseBranch: false, bundledRules: false }));
   check();
   assert.equal(existsSync(join(s.paths.installed, 'skills', 'branch-session')), false);
+  await sync(() => settings.set({ externalSubagentsDefault: true }));
+  check();
+  await sync(() => settings.set({ externalSubagents: false }));
+  check();
+  assert.equal(settings.get().externalSubagentsDefault, true);
+  await sync(() => settings.set({ externalSubagents: true }));
+  check();
+  await sync(() => settings.set({ externalSubagentsDefault: false }));
+  check();
   await sync(() => settings.reset());
   check();
 });

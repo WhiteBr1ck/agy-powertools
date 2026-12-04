@@ -2383,3 +2383,37 @@ test('project and link menus localize across all packs without changing response
   context.__agyLocalization.dispose();
   assert.equal(linkItems[0].textContent, 'Copy Link');
 });
+
+test('external execution profile controls have translations in all supported languages', () => {
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const entries = [
+    ['默认优先使用外部子代理', 'Prefer external subagents by default'],
+    ['轻量', 'Lightweight'],
+    ['深度', 'Deep'],
+    ['跟随默认', 'Follow default'],
+    ['执行代理', 'Execution agent'],
+    ['执行档位', 'Execution profile'],
+    ['权限上限', 'Permission ceiling'],
+    ['跟随默认上限', 'Follow default ceiling'],
+    ['已自定义', 'Customized'],
+    ['搜索模型…', 'Search models…'],
+    ['其他档位允许完全访问，显式请求时可关闭沙箱。', 'Other profiles allow full access and can disable the sandbox when explicitly requested.']
+  ];
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = getLocalePack(language);
+    context.__agyLocalePack = pack;
+    for (const [zh, en] of entries) {
+      const actual = context.__agyI18n.uiText(zh, en, language);
+      const expected = pack ? pack.uiEntries[en] : language === 'zh-TW' ? toZhTw(zh) : language === 'zh-CN' ? zh : en;
+      assert.ok(expected, language + ': ' + en);
+      assert.equal(actual, expected);
+      if (pack) assert.notEqual(actual, en, language + ': ' + en);
+    }
+  }
+});

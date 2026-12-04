@@ -21,15 +21,15 @@ Use this skill to delegate local-codebase subtasks or second-opinion reviews dir
 Call these 3 tools directly with `call_mcp_tool`:
 
 1. `external_list_workers`
-   - Checks whether external subagents are enabled (`enabled: true/false`), inspects the user's configured default target and permission ceiling, reports local OpenAI Codex availability plus its dynamic `codex.models` catalog (with exact case-sensitive slugs and per-model `supportedReasoningEfforts`), lists Direct-API providers, and returns live `activeWorkers` (marked with `stillRunning: true`) and `recentWorkers` (with context window occupancy and output speed telemetry).
+   - Checks whether external subagents are enabled (`enabled: true/false`), reports the resolved default, fast, and deep execution profiles in `profiles` and the original default profile in `configured`, reports local OpenAI Codex availability plus its dynamic `codex.models` catalog (with exact case-sensitive slugs and per-model `supportedReasoningEfforts`), lists Direct-API providers, and returns live `activeWorkers` (marked with `stillRunning: true`) and `recentWorkers` (with context window occupancy and output speed telemetry).
    - Optional argument: `forceCodexCatalog` (boolean, bypasses the 60s Codex catalog cache).
 2. `external_ask`
    - Fast single-turn question, architecture check, or second-opinion request across Direct-API or Native Codex targets.
-   - Arguments: `prompt` (required), plus optional `target`, `systemPrompt`, `reasoningEffort` (for Codex targets), `serviceTier` (for Codex targets), `images` (local image paths for Codex `--image`), `ephemeral` (boolean for Codex `--ephemeral`), `timeoutMs`.
+   - Arguments: `prompt` (required), plus optional `tier`, `target`, `permission`, `systemPrompt`, `reasoningEffort` (for Codex targets), `serviceTier` (for Codex targets), `images` (local image paths for Codex `--image`), `ephemeral` (boolean for Codex `--ephemeral`), `timeoutMs`.
 3. `external_worker_run`
    - Full autonomous workspace subagent with background execution, live session persistence, diff tracking, and context window / tok/s telemetry.
    - Always pass `prompt` and the absolute project `cwd` when starting a worker or following up on a finished session. For `waitOnly: true`, pass the `sessionId` and omit `prompt` and `cwd`.
-   - Optional arguments include `target`, `sessionId`, `role`, `permission`, `reasoningEffort` (for Codex targets), `serviceTier` (for Codex targets), `images` (local image paths for Codex `--image`), `ephemeral` (boolean for Codex `--ephemeral`, disables resume), `maxSteps`, `timeoutMs` (total background execution time), `waitMs` (per-call wait), and `async` (boolean, uses `waitMs: 0` unless a positive `waitMs` is supplied).
+   - Optional arguments include `tier`, `target`, `sessionId`, `role`, `permission`, `reasoningEffort` (for Codex targets), `serviceTier` (for Codex targets), `images` (local image paths for Codex `--image`), `ephemeral` (boolean for Codex `--ephemeral`, disables resume), `maxSteps`, `timeoutMs` (total background execution time), `waitMs` (per-call wait), and `async` (boolean, uses `waitMs: 0` unless a positive `waitMs` is supplied).
 
 ## 3. Target Formats and Exact Model Slugs
 
@@ -37,8 +37,10 @@ Call these 3 tools directly with `call_mcp_tool`:
 - **Native OpenAI Codex targets**:
   - `codex::default` uses the user's local Codex CLI/Desktop default model from `~/.codex/config.toml`.
   - `codex::<exact_slug>` targets a specific Codex model. Always preserve the **exact case-sensitive slug** returned by `external_list_workers` (for example `codex::cpa/gpt-6.2-astra` or `codex::cpa/GPT-6.2-Astra`); never lowercase or rewrite model IDs.
-  - Pass `reasoningEffort` only with an effort value listed in that model's `supportedReasoningEfforts` (for example `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`). Omit it to use the user's configured `externalCodexEffort` or the model default.
-  - Pass `serviceTier` when overriding the Codex speed tier (for example `default`, `priority`, `fast`, `flex`, `ultrafast`). Omit it to use the user's configured `externalCodexServiceTier` or `~/.codex/config.toml`.
+  - Pass `reasoningEffort` only with an effort value listed in that model's `supportedReasoningEfforts` (for example `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`). Omit it to use the selected execution profile's reasoning effort or the model default.
+  - Pass `serviceTier` when overriding the Codex speed tier (for example `default`, `priority`, `fast`, `flex`, `ultrafast`). Omit it to use the selected execution profile's service tier or `~/.codex/config.toml`.
+
+Choose `tier: "fast"` for lightweight or batch work, omit it or pass `"default"` for routine work, and choose `"deep"` for complex debugging, cross-module architecture, or high-risk review. Explicit target and Codex option overrides take precedence. Fast and deep profiles can follow the default model. Model-specific options from the default profile are inherited only for the same target. Worker failures surface directly without an automatic tier or agent switch.
 
 ## 4. Long-Running Tasks and Non-Aborting Background Wait
 
@@ -52,12 +54,12 @@ Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. To pre
 
 ## 5. Parallel Tasks and Multi-Turn Follow-Ups
 
-- **Fresh task**: call `external_worker_run({ prompt, cwd, role, permission })` (omit `target` to use the user's configured default target).
+- **Fresh task**: call `external_worker_run({ prompt, cwd, role, permission })` (omit `target` to use the selected execution profile's target).
 - **Parallel tasks**: launch each independent worker with `external_worker_run({ prompt, cwd, waitMs: 0 })`. You can use `async: true` in place of `waitMs: 0`. This lets workers run concurrently even when Antigravity dispatches MCP calls serially. Launch all workers first, then call `external_worker_run({ sessionId, waitOnly: true })` for each active session to collect its result.
-- **Follow-up on a finished session**: call `external_worker_run({ sessionId, prompt, cwd })` with a new prompt and the absolute workspace path. Direct-API replays persisted messages. Native Codex runs `codex exec resume` on the stored thread ID.
+- **Follow-up on a finished session**: call `external_worker_run({ sessionId, prompt, cwd })` with a new prompt and the absolute workspace path. Direct-API replays persisted messages. Native Codex runs `codex exec resume` on the stored thread ID. The session retains its original tier and uses that tier’s current permission ceiling.
 
 ## 6. Permission Ceiling and Disabled State
 
 - External subagents run only when enabled in Powertools Settings (`externalSubagents: true`). When turned off, `external_ask` and `external_worker_run` return `{ ok: false, code: "disabled", error: "Powertools external subagents are disabled in Settings." }`.
-- Request the minimum permission needed. A local Codex worker starts with `full-access` only if Settings allows it and the call explicitly requests `permission: "full-access"`. With that ceiling, omitted permission defaults to `workspace-write`. Codex uses `danger-full-access` for explicitly granted full access and applies the current ceiling on resume. Direct API workers reject `full-access`.
+- Request the minimum permission needed. A local Codex worker starts with `full-access` only if Settings allows it and the call explicitly requests `permission: "full-access"`. With that ceiling, an omitted worker permission defaults to `workspace-write`. `external_ask` defaults to `read-only`. Codex uses `danger-full-access` for explicitly granted full access and applies the current ceiling on resume. Direct API workers reject explicit `full-access` and have a maximum ceiling of `workspace-exec`.
 - Pass `parentConversationId` when you know the owning Antigravity conversation ID, especially if several conversations are running in the same workspace. Leave it unset when unknown. If ownership is ambiguous, the worker appears under Unattributed.

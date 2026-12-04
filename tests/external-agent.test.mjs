@@ -386,7 +386,16 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       externalWorkerTarget: '',
       externalPermission: 'read-only',
       externalCodexEffort: '',
-      externalCodexServiceTier: ''
+      externalCodexServiceTier: '',
+      externalSubagentsDefault: false,
+      externalFastWorkerTarget: '',
+      externalFastCodexEffort: '',
+      externalFastCodexServiceTier: '',
+      externalFastPermission: '',
+      externalDeepWorkerTarget: '',
+      externalDeepCodexEffort: '',
+      externalDeepCodexServiceTier: '',
+      externalDeepPermission: ''
     });
 
     let clock = 2_000_000;
@@ -3769,4 +3778,114 @@ test('Codex grants full access only with opt-in, rechecks the resume ceiling, an
     assert.equal(JSON.parse(readFileSync(sessionPath, 'utf8')).serviceTier, '');
     writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
   }
+});
+
+test('execution profiles inherit model options selectively and enforce the original tier on resume', async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const settingsPath = join(tmp.dir, 'settings.json');
+  const settings = {
+    externalSubagents: true,
+    externalWorkerTarget: 'codex::main-model',
+    externalCodexEffort: 'high',
+    externalCodexServiceTier: 'priority',
+    externalPermission: 'workspace-write',
+    externalFastPermission: 'read-only',
+    externalDeepWorkerTarget: 'codex::other-model',
+    externalDeepPermission: 'full-access'
+  };
+  const save = patch => writeFileSync(settingsPath, JSON.stringify(Object.assign(settings, patch)));
+  save({});
+  const calls = [];
+  const service = createExternalAgentService({
+    dataDir: tmp.dir,
+    providerStore: {
+      list: () => [{ id: 'relay', name: 'Relay', models: ['direct-model'] }],
+      get: id => ({ id, name: 'Relay' })
+    },
+    listCodexModelsFn: async () => ({
+      available: true, path: 'codex', defaultModel: 'main-model', defaultEffort: 'low', defaultServiceTier: 'flex',
+      models: [{ model: 'other-model', defaultReasoningEffort: 'medium', defaultServiceTier: 'default' }]
+    }),
+    runCodexExecFn: async options => {
+      calls.push(options);
+      if (options.prompt === 'Fail') throw Object.assign(new Error('Original failure'), { code: 'backend-failed' });
+      return { text: 'Done', threadId: 'profile_thread', durationMs: 1 };
+    }
+  });
+  const listed = await service.listWorkers();
+  assert.deepEqual(listed.configured, {
+    backend: 'codex', target: 'codex::main-model', providerName: 'OpenAI Codex',
+    model: 'main-model', reasoningEffort: 'high', serviceTier: 'priority', permissionCeiling: 'workspace-write'
+  });
+  assert.deepEqual(listed.profiles.fast, { ...listed.configured, permissionCeiling: 'read-only', inheritsDefault: true });
+  assert.deepEqual(listed.profiles.deep, {
+    backend: 'codex', target: 'codex::other-model', providerName: 'OpenAI Codex',
+    model: 'other-model', reasoningEffort: 'medium', serviceTier: 'default', permissionCeiling: 'full-access', inheritsDefault: false
+  });
+
+  const launch = (tier, args = {}) => service.runWorker({ tier, prompt: 'Review', cwd: tmp.dir, ...args });
+  const fast = await launch('fast', { permission: 'workspace-exec' });
+  assert.equal(fast.ok, true, fast.error);
+  assert.equal(fast.tier, 'fast');
+  assert.equal(fast.permission, 'read-only');
+  assert.equal(fast.permissionClamped, true);
+  assert.equal(calls.at(-1).reasoningEffort, 'high');
+  assert.equal(calls.at(-1).serviceTier, 'priority');
+  assert.equal(service.getSessionDetail({ sessionId: fast.sessionId }).session.tier, 'fast');
+  assert.equal(service.getWorkerStatus({ sessionId: fast.sessionId }).worker.tier, 'fast');
+
+  const resume = await service.runWorker({
+    sessionId: fast.sessionId, prompt: 'Continue', permission: 'workspace-exec'
+  });
+  assert.equal(resume.ok, true, resume.error);
+  assert.equal(resume.tier, 'fast');
+  assert.equal(resume.permission, 'read-only');
+  assert.equal((await launch('deep', { sessionId: fast.sessionId })).code, 'session-tier-mismatch');
+
+  const deep = await launch('deep', { permission: 'full-access' });
+  assert.equal(deep.ok, true, deep.error);
+  assert.equal(deep.permission, 'full-access');
+  assert.equal(calls.at(-1).model, 'other-model');
+  assert.equal(calls.at(-1).reasoningEffort, '');
+  assert.equal(calls.at(-1).serviceTier, '');
+
+  save({ externalFastCodexEffort: 'medium', externalDeepWorkerTarget: 'codex::main-model' });
+  const sameModel = await service.ask({ tier: 'deep', prompt: 'Review' });
+  assert.equal(sameModel.reasoningEffort, 'high');
+  assert.equal(sameModel.serviceTier, 'priority');
+  save({ externalDeepWorkerTarget: 'codex::default' });
+  assert.equal((await service.listWorkers()).profiles.deep.reasoningEffort, 'high');
+  assert.equal((await service.ask({ tier: 'deep', prompt: 'Review' })).serviceTier, 'priority');
+  const alias = await launch('deep');
+  assert.equal(alias.ok, true, alias.error);
+  assert.equal(calls.at(-1).model, '');
+  assert.equal(calls.at(-1).reasoningEffort, 'high');
+  const override = await service.ask({
+    tier: 'fast', target: 'codex::other-model', prompt: 'Review',
+    reasoningEffort: 'minimal', serviceTier: 'fast', permission: 'full-access'
+  });
+  assert.equal(override.tier, 'fast');
+  assert.equal(calls.at(-1).model, 'other-model');
+  assert.equal(calls.at(-1).reasoningEffort, 'minimal');
+  assert.equal(calls.at(-1).serviceTier, 'fast');
+  assert.equal(calls.at(-1).permission, 'read-only');
+  const mixed = await service.ask({ tier: 'fast', target: 'codex::other-model', prompt: 'Review' });
+  assert.equal(mixed.reasoningEffort, 'medium');
+  assert.equal(mixed.serviceTier, '');
+
+  const beforeFailure = calls.length;
+  const failed = await service.ask({ tier: 'deep', prompt: 'Fail' });
+  assert.equal(failed.code, 'backend-failed');
+  assert.equal(failed.error, 'Original failure');
+  assert.equal(calls.length, beforeFailure + 1);
+  assert.equal((await launch('fallback')).code, 'invalid-tier');
+  assert.equal((await service.ask({ tier: null, prompt: 'Review' })).code, 'invalid-tier');
+
+  save({ externalDeepWorkerTarget: 'relay::direct-model' });
+  const direct = (await service.listWorkers()).profiles.deep;
+  assert.equal(direct.backend, 'api');
+  assert.equal(direct.providerName, 'Relay');
+  assert.equal(direct.permissionCeiling, 'workspace-exec');
+  assert.equal((await launch('deep', { permission: 'full-access' })).code, 'unsupported-permission');
 });

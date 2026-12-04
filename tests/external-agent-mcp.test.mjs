@@ -212,3 +212,54 @@ test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block r
   assert.equal(apiImgPayload.ok, false);
   assert.equal(apiImgPayload.code, 'unsupported-images');
 });
+
+test('MCP exposes the execution tiers and returns the selected tier through background and disk results', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-execution-tier-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    externalSubagents: true,
+    externalWorkerTarget: 'codex::default',
+    externalFastWorkerTarget: 'codex::fast-model'
+  }));
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const calls = [];
+  const service = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn: async () => ({ available: true, path: 'codex', defaultModel: 'main-model', models: [] }),
+    runCodexExecFn: async options => {
+      calls.push(options);
+      if (options.prompt === 'Background work') await blocked;
+      return { text: 'Done', threadId: 'thread_mcp_tier', durationMs: 1 };
+    }
+  });
+  const mcp = createExternalAgentMcpServer({ service, dataDir });
+  const call = async (name, args, server = mcp) => {
+    const reply = await server.handleToolCall({ name, arguments: args });
+    return JSON.parse(reply.content[0].text);
+  };
+  for (const name of ['external_ask', 'external_worker_run']) {
+    const tool = mcp.tools.find(entry => entry.name === name);
+    assert.deepEqual(tool.inputSchema.properties.tier.enum, ['fast', 'default', 'deep']);
+    assert.equal((tool.inputSchema.required ?? []).includes('tier'), false);
+    assert.equal((await call(name, { tier: 'auto', prompt: 'Never runs', cwd: dataDir })).code, 'invalid-tier');
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await call('external_list_workers', {})).profiles.fast.model, 'fast-model');
+  assert.equal((await call('external_ask', { prompt: 'Quick check' })).tier, 'default');
+  assert.equal((await call('external_ask', { tier: 'fast', prompt: 'Quick check' })).tier, 'fast');
+  assert.equal(calls.at(-1).model, 'fast-model');
+  const running = await call('external_worker_run', {
+    tier: 'fast', prompt: 'Background work', cwd: dataDir, waitMs: 0
+  });
+  release();
+  assert.equal(running.stillRunning, true);
+  assert.equal(running.tier, 'fast');
+  assert.match(running.sessionId, /^codex_/);
+  const wait = { sessionId: running.sessionId, waitOnly: true };
+  const completed = await call('external_worker_run', wait);
+  assert.equal(completed.ok, true, completed.error);
+  assert.equal(completed.tier, 'fast');
+  const restarted = createExternalAgentMcpServer({ service, dataDir });
+  assert.equal((await call('external_worker_run', wait, restarted)).tier, 'fast');
+});

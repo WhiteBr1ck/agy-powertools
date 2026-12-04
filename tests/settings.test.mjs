@@ -1139,6 +1139,50 @@ test('External subagent settings default safely, validate externalCodexEffort an
   }
 });
 
+test('external execution profile overrides load, validate and stay on the current device', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ext-profile-settings-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  const overrides = {
+    externalSubagentsDefault: true,
+    externalFastWorkerTarget: '  codex::fast-model  ',
+    externalFastCodexEffort: ' low ',
+    externalFastCodexServiceTier: ' priority ',
+    externalFastPermission: 'workspace-write',
+    externalDeepWorkerTarget: '  relay::deep-model ',
+    externalDeepCodexEffort: ' xhigh ',
+    externalDeepCodexServiceTier: ' flex ',
+    externalDeepPermission: 'workspace-exec'
+  };
+  for (const key of Object.keys(overrides)) {
+    assert.equal(store.get()[key], key === 'externalSubagentsDefault' ? false : '');
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has(key), true);
+  }
+  store.set(overrides);
+  const saved = createSettingsStore(dir).get();
+  const exported = exportSettingsPayload(saved);
+  for (const [key, value] of Object.entries(overrides)) {
+    assert.equal(saved[key], typeof value === 'string' ? value.trim() : value);
+    assert.equal(Object.hasOwn(exported.settings, key), false);
+  }
+  assert.deepEqual(sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: 1,
+    settings: { ...overrides, compact: false }
+  }).patch, { compact: false });
+  for (const bad of [
+    { externalSubagentsDefault: 'true' },
+    { externalFastPermission: 'root' },
+    { externalDeepPermission: false },
+    { externalDeepWorkerTarget: 'bad\nmodel' },
+    { externalFastCodexEffort: 'high extra' },
+    { externalDeepCodexServiceTier: 42 }
+  ]) {
+    assert.throws(() => store.set(bad), /设置/);
+  }
+  assert.equal(store.set({ externalFastPermission: '' }).externalFastPermission, '');
+});
+
 test('sidebarRunningGroupKeepUnread defaults off, validates booleans, and stays portable across export/import', () => {
   assert.equal(DEFAULT_SETTINGS.sidebarRunningGroupKeepUnread, false);
   assert.equal(NON_PORTABLE_SETTING_KEYS.has('sidebarRunningGroupKeepUnread'), false);

@@ -11,6 +11,7 @@ import {
 import {
   createExternalAgentService,
   DEFAULT_WORKER_TIMEOUT_MS,
+  EXTERNAL_WORKER_TIERS,
   MAX_WORKER_TIMEOUT_MS,
   normalizeConversationId,
   resolveParentConversationId
@@ -91,9 +92,14 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        tier: {
+          type: 'string',
+          enum: ['fast', 'default', 'deep'],
+          description: 'Execution profile. Omit for the default profile on a new request.'
+        },
         target: {
           type: 'string',
-          description: 'Optional target reference in <providerId>::<model>, codex::default, or codex::<exact_slug> format. Defaults to the user configured externalWorkerTarget.'
+          description: 'Optional target reference in <providerId>::<model>, codex::default, or codex::<exact_slug> format. Defaults to the selected execution profile target.'
         },
         prompt: {
           type: 'string',
@@ -103,13 +109,18 @@ export const TOOLS = [
           type: 'string',
           description: 'Optional system instruction.'
         },
+        permission: {
+          type: 'string',
+          enum: ['read-only', 'workspace-write', 'workspace-exec', 'full-access'],
+          description: 'Optional local Codex permission request, capped by the execution profile. Defaults to read-only. Direct-API asks have no workspace tools.'
+        },
         reasoningEffort: {
           type: 'string',
           description: 'Optional reasoning effort override for Native Codex targets (must match a supported effort for the selected Codex model, e.g. none, minimal, low, medium, high, xhigh, max, ultra).'
         },
         serviceTier: {
           type: 'string',
-          description: 'Optional service tier override for Native Codex targets (e.g. default, priority, fast, flex, ultrafast). Omit to inherit externalCodexServiceTier or ~/.codex/config.toml.'
+          description: 'Optional service tier override for Native Codex targets (e.g. default, priority, fast, flex, ultrafast). Omit to use the selected profile or ~/.codex/config.toml.'
         },
         images: {
           type: 'array',
@@ -135,9 +146,14 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        tier: {
+          type: 'string',
+          enum: ['fast', 'default', 'deep'],
+          description: 'Execution profile. Omit for the default profile on a new request.'
+        },
         target: {
           type: 'string',
-          description: 'Optional target reference in <providerId>::<model>, codex::default, or codex::<exact_slug> format. Defaults to the user configured externalWorkerTarget.'
+          description: 'Optional target reference in <providerId>::<model>, codex::default, or codex::<exact_slug> format. Defaults to the selected execution profile target.'
         },
         prompt: {
           type: 'string',
@@ -166,7 +182,7 @@ export const TOOLS = [
         },
         serviceTier: {
           type: 'string',
-          description: 'Optional service tier override for Native Codex targets (e.g. default, priority, fast, flex, ultrafast). Omit to inherit externalCodexServiceTier or ~/.codex/config.toml.'
+          description: 'Optional service tier override for Native Codex targets (e.g. default, priority, fast, flex, ultrafast). Omit to use the selected profile or ~/.codex/config.toml.'
         },
         images: {
           type: 'array',
@@ -235,6 +251,7 @@ function sleepWithAbort(ms, signal) {
 
 function buildStillRunningPayload(sessionId, worker = null, job = null) {
   const serviceTier = normalizeOptionalServiceTier(worker?.serviceTier);
+  const tier = worker?.tier || job?.tier;
   const nowTs = Date.now();
   const startedAt = Number(worker?.startedAt) || Number(job?.startedAt) || nowTs;
   const elapsedMs = Math.max(0, nowTs - startedAt);
@@ -250,6 +267,7 @@ function buildStillRunningPayload(sessionId, worker = null, job = null) {
     status: 'running',
     stillRunning: true,
     sessionId,
+    ...(tier ? { tier } : {}),
     ...(worker?.runId ? { runId: worker.runId } : {}),
     ...(parentConversationId ? { parentConversationId } : {}),
     role: worker?.role || job?.role || 'External Worker',
@@ -276,6 +294,7 @@ function buildStillRunningPayload(sessionId, worker = null, job = null) {
 }
 
 function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
+  const tier = session?.tier || worker?.tier;
   const turns = Array.isArray(session?.turns) ? session.turns : [];
   const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
   const status = session?.status || worker?.status || 'completed';
@@ -323,6 +342,7 @@ function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
     ok,
     backend,
     sessionId: session?.sessionId || worker?.sessionId || sessionId,
+    ...(tier ? { tier } : {}),
     ...(parentConversationId ? { parentConversationId } : {}),
     ...(backend === 'codex' ? {
       codexSource: session?.codexSource || worker?.codexSource || '',
@@ -623,16 +643,20 @@ export function createExternalAgentMcpServer({
     const jobSessionId = isResume
       ? cleanSessionId
       : (typeof service.allocateSessionId === 'function'
-        ? service.allocateSessionId(args.target)
+        ? service.allocateSessionId(args.target, args.tier)
         : fallbackAllocateSessionId(args.target));
     const workerTimeoutMs = normalizeWorkerTimeoutMs(args.timeoutMs);
     const jobRole = typeof args.role === 'string' && args.role.trim()
       ? args.role.trim().slice(0, 80)
       : 'External Worker';
     const jobTarget = typeof args.target === 'string' ? args.target.trim() : '';
+    const resumeDetails = isResume ? (readLiveWorker(cleanSessionId) || readDiskDetail(cleanSessionId)) : null;
     const existingResumeParent = isResume
-      ? normalizeConversationId(readLiveWorker(cleanSessionId)?.parentConversationId || readDiskDetail(cleanSessionId)?.parentConversationId || '')
+      ? normalizeConversationId(resumeDetails?.parentConversationId || readDiskDetail(cleanSessionId)?.parentConversationId || '')
       : '';
+    if (isResume && resumeDetails && args.tier !== undefined && args.tier !== (resumeDetails.tier || 'default')) {
+      return { ok: false, code: 'session-tier-mismatch', error: 'An existing session keeps its original tier' };
+    }
     const resolvedParentConversationId = existingResumeParent || resolveParentConversationId({
       explicitId: args.parentConversationId || args.conversationId || '',
       meta,
@@ -652,6 +676,7 @@ export function createExternalAgentMcpServer({
       finishedAt: null,
       role: jobRole,
       target: jobTarget,
+      tier: args.tier ?? resumeDetails?.tier ?? 'default',
       done: false,
       yielded: false,
       result: null,
@@ -672,6 +697,7 @@ export function createExternalAgentMcpServer({
 
     const runOpts = {
       target: args.target,
+      tier: args.tier,
       prompt: args.prompt,
       sessionId: isResume ? cleanSessionId : '',
       ...(isResume ? {} : { initialSessionId: jobSessionId }),
@@ -750,6 +776,7 @@ export function createExternalAgentMcpServer({
         ...(job.parentConversationId ? { parentConversationId: job.parentConversationId } : {}),
         role: job.role,
         target: job.target,
+        tier: job.tier,
         backend: job.target.startsWith('codex::') || sid.startsWith('codex_') ? 'codex' : 'api',
         status: 'running',
         phase: 'running',
@@ -786,6 +813,9 @@ export function createExternalAgentMcpServer({
     try {
       let payload;
       if ((name === 'external_ask' || name === 'external_worker_run')
+          && args.tier !== undefined && !EXTERNAL_WORKER_TIERS.includes(args.tier)) {
+        payload = { ok: false, code: 'invalid-tier', error: 'tier must be default, fast, or deep' };
+      } else if ((name === 'external_ask' || name === 'external_worker_run')
           && normalizeOptionalServiceTier(args.serviceTier) === null) {
         payload = { ok: false, code: 'invalid-service-tier', error: 'Invalid Codex service tier' };
       } else if ((name === 'external_ask' || name === 'external_worker_run')
@@ -801,6 +831,8 @@ export function createExternalAgentMcpServer({
       } else if (name === 'external_ask') {
         payload = await service.ask({
           target: args.target,
+          tier: args.tier,
+          permission: args.permission,
           prompt: args.prompt,
           systemPrompt: args.systemPrompt,
           reasoningEffort: args.reasoningEffort,
