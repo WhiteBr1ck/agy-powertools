@@ -2383,3 +2383,28 @@ test('project and link menus localize across all packs without changing response
   context.__agyLocalization.dispose();
   assert.equal(linkItems[0].textContent, 'Copy Link');
 });
+
+test('Claude catalog and permission labels are localized across all thirteen languages', () => {
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const ctx = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), ctx);
+  const pairs = [
+    ['本机 Claude Code', 'Local Claude Code'],
+    ['Claude 默认', 'Claude default'],
+    ['开启后允许通过官方 MCP 将本地代码库读写、测试与审查任务委派给本机 Codex、Claude Code 或自定义供应商模型，默认关闭。', 'Allow delegating local repository read/write, test, and review tasks to local Codex, Claude Code, or custom provider models via official MCP; disabled by default.'],
+    ['明确请求后，本机 Claude Code 可跳过权限确认、访问本机文件和网络，并运行命令。', 'An explicit request can let local Claude Code skip permission prompts, access host files and the network, and execute host commands.']
+  ];
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = getLocalePack(language);
+    ctx.__agyLocalePack = pack;
+    for (const [zh, en] of pairs) {
+      const expected = pack ? pack.uiEntries[en] : ({ en, 'zh-CN': zh, 'zh-TW': toZhTw(zh) })[language];
+      assert.ok(expected, `${language}: ${en}`);
+      if (language !== 'en') assert.notEqual(expected, en);
+      assert.equal(ctx.__agyI18n.uiText(zh, en, language), expected);
+      assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u);
+    }
+  }
+});

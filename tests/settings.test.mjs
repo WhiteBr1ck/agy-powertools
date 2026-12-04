@@ -1477,3 +1477,21 @@ test('sidebarRunningGroupKeepRead defaults off for existing settings and exports
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Claude targets and effort settings validate independently from Codex and remain local', t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-claude-settings-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const store = createSettingsStore(dataDir);
+  for (const model of ['default', 'opus', 'claude-sonnet-4[1m]', 'a'.repeat(200)]) {
+    const target = `claude::${model}`;
+    store.set({ externalWorkerTarget: target, externalClaudeEffort: 'xhigh', externalCodexEffort: 'ultra' });
+    assert.equal(store.get().externalWorkerTarget, target);
+  }
+  for (const target of ['claude::', 'claude::--help', 'claude::sonnet\n', `claude::${'a'.repeat(201)}`]) {
+    assert.throws(() => store.set({ externalWorkerTarget: target }));
+  }
+  assert.throws(() => store.set({ externalClaudeEffort: 'ultra' }));
+  assert.equal(store.get().externalClaudeEffort, 'xhigh');
+  assert.equal(store.get().externalCodexEffort, 'ultra');
+  assert.ok(NON_PORTABLE_SETTING_KEYS.has('externalClaudeEffort'));
+});

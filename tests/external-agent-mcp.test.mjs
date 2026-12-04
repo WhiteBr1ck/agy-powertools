@@ -212,3 +212,44 @@ test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block r
   assert.equal(apiImgPayload.ok, false);
   assert.equal(apiImgPayload.code, 'unsupported-images');
 });
+
+test('MCP lists Claude Code and preserves native resume metadata across background and disk waits', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-claude-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    externalSubagents: true, externalWorkerTarget: 'claude::default'
+  }));
+  const nativeId = '00000000-0000-4000-8000-000000000200';
+  let forced;
+  const service = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn: () => ({ available: false, models: [] }),
+    listClaudeModelsFn: ({ force }) => {
+      if (force) forced = true;
+      return { available: true, path: 'claude', fromPath: true };
+    },
+    runClaudeExecFn: async ({ sessionId }) => ({
+      claudeSessionId: sessionId || nativeId, text: sessionId ? 'Followed up' : 'Worked'
+    })
+  });
+  const server = createExternalAgentMcpServer({ service, dataDir });
+  const otherServer = createExternalAgentMcpServer({ service, dataDir });
+  async function call(server, name, args) {
+    return JSON.parse((await server.handleToolCall({ name, arguments: args })).content[0].text);
+  }
+  const catalog = await call(server, 'external_list_workers', { forceCatalog: true });
+  assert.equal(forced, true);
+  assert.equal(catalog.configured.backend, 'claude');
+  const pending = await call(server, 'external_worker_run', { cwd: dataDir, prompt: 'Work', waitMs: 0 });
+  assert.equal(pending.backend, 'claude');
+  assert.equal(pending.stillRunning, true);
+  assert.match(pending.sessionId, /^claude_/);
+  const waited = await call(server, 'external_worker_run', { sessionId: pending.sessionId, waitOnly: true });
+  assert.equal(waited.claudeSessionId, nativeId);
+  const disk = await call(otherServer, 'external_worker_run', { sessionId: pending.sessionId, waitOnly: true });
+  assert.equal(disk.backend, 'claude');
+  assert.equal(disk.claudeSessionId, nativeId);
+  assert.equal(disk.resumeCommand, `claude --resume ${nativeId}`);
+  const continued = await call(otherServer, 'external_worker_run', { sessionId: pending.sessionId, prompt: 'Continue' });
+  assert.equal(continued.text, 'Followed up');
+});

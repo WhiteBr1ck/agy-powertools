@@ -36,6 +36,7 @@ test('Issue #138: repository sidecars/inspector/sidecar.json stays untouched wit
 test('collectPackage includes non-VBS Windows relaunch/launcher runtime files and zero .vbs scripts', () => {
   const paths = new Set(bundle.files.map(f => f.path));
   assert.equal(paths.has('lib/relaunch-worker.mjs'), true);
+  assert.equal(paths.has('lib/claude-bridge.mjs'), true);
   assert.equal(paths.has('scripts/relaunch-worker.mjs'), true);
   assert.equal(paths.has('scripts/relaunch-antigravity.cmd'), true);
   assert.equal(paths.has('scripts/launch-windows.mjs'), true);
@@ -53,8 +54,8 @@ test('Issue #138: resolveWindowsSidecarNodeCommand is a no-op on non-win32 and o
   for (const platform of ['darwin', 'linux']) {
     const res = resolveWindowsSidecarNodeCommand({
       platform,
-      home: '/Users/张三',
-      env: { USERPROFILE: '/Users/张三', APPDATA: '/Users/张三/AppData' },
+      home: '/home/张三',
+      env: { USERPROFILE: '/home/张三', APPDATA: '/home/张三/AppData' },
       execPath: '/usr/local/bin/node',
       probeNode,
       findNodeInPath

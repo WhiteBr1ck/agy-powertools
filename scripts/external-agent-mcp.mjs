@@ -13,6 +13,7 @@ import {
   DEFAULT_WORKER_TIMEOUT_MS,
   MAX_WORKER_TIMEOUT_MS,
   normalizeConversationId,
+  parseExternalTarget,
   resolveParentConversationId
 } from '../lib/external-agent.mjs';
 
@@ -57,7 +58,8 @@ function normalizeWorkerTimeoutMs(raw) {
 }
 
 function fallbackAllocateSessionId(target = '') {
-  const prefix = typeof target === 'string' && target.trim().startsWith('codex::') ? 'codex' : 'ext';
+  const kind = parseExternalTarget(target).kind;
+  const prefix = kind === 'codex' || kind === 'claude' ? kind : 'ext';
   return `${prefix}_${randomBytes(8).toString('hex')}`;
 }
 
@@ -69,10 +71,14 @@ export const SERVER_INFO = {
 export const TOOLS = [
   {
     name: 'external_list_workers',
-    description: 'Inspect whether Powertools external subagents (子智能体 (Powertools)) are enabled in Settings, view the user configured default target and permission ceiling, inspect local OpenAI Codex binary and dynamic model catalog, list Direct-API providers, and check active/recent subagent sessions. Active workers include stillRunning: true and can be awaited with external_worker_run({ sessionId, waitOnly: true }).',
+    description: 'Inspect whether Powertools external subagents (子智能体 (Powertools)) are enabled in Settings, view the user configured default target and permission ceiling, inspect local Codex and Claude Code CLI availability and model catalogs, list Direct-API providers, and check active/recent subagent sessions. Active workers include stillRunning: true and can be awaited with external_worker_run({ sessionId, waitOnly: true }).',
     inputSchema: {
       type: 'object',
       properties: {
+        forceCatalog: {
+          type: 'boolean',
+          description: 'Force-refresh both local Codex and Claude Code catalogs.'
+        },
         forceCodexCatalog: {
           type: 'boolean',
           description: 'Optional flag to bypass the 60s cache and force-refresh local OpenAI Codex binary detection and model discovery.'
@@ -87,13 +93,13 @@ export const TOOLS = [
   },
   {
     name: 'external_ask',
-    description: 'Send a fast single-turn question, code explanation, or second-opinion request to the user configured Direct-API model or Native OpenAI Codex target (子智能体 (Powertools)). Returns a disabled notice when external subagents are turned off in Settings.',
+    description: 'Send a fast single-turn question, code explanation, or second-opinion request to the user configured Direct-API model, Native OpenAI Codex target, or native Claude Code target (子智能体 (Powertools)). Returns a disabled notice when external subagents are turned off in Settings.',
     inputSchema: {
       type: 'object',
       properties: {
         target: {
           type: 'string',
-          description: 'Optional target reference in <providerId>::<model>, codex::default, or codex::<exact_slug> format. Defaults to the user configured externalWorkerTarget.'
+          description: 'Optional target reference in <providerId>::<model>, codex::default, codex::<exact_slug>, claude::default, or claude::<model> format. Defaults to the user configured externalWorkerTarget.'
         },
         prompt: {
           type: 'string',
@@ -105,7 +111,7 @@ export const TOOLS = [
         },
         reasoningEffort: {
           type: 'string',
-          description: 'Optional reasoning effort override for Native Codex targets (must match a supported effort for the selected Codex model, e.g. none, minimal, low, medium, high, xhigh, max, ultra).'
+          description: 'Optional reasoning effort override. Codex accepts the selected model’s supported values. Claude accepts low, medium, high, xhigh, and max.'
         },
         serviceTier: {
           type: 'string',
@@ -118,7 +124,7 @@ export const TOOLS = [
         },
         ephemeral: {
           type: 'boolean',
-          description: 'Optional boolean for Native Codex targets. When true, passes --ephemeral so Codex does not persist a rollout session file on disk.'
+          description: 'Disable native CLI session persistence with Codex --ephemeral or Claude --no-session-persistence.'
         },
         timeoutMs: {
           type: 'integer',
@@ -131,13 +137,13 @@ export const TOOLS = [
   },
   {
     name: 'external_worker_run',
-    description: 'Delegate a local-codebase task to a Direct-API or Native OpenAI Codex external subagent (子智能体 (Powertools)). Always pass the absolute project cwd on launch or follow-up. For parallel workers, launch each with waitMs: 0 (or async: true) so workers start even when Antigravity dispatches MCP calls serially. After launching them all, pass each returned sessionId with waitOnly: true to await its result, or add waitMs: 0 for a status check. Ordinary calls default to a 120s wait (max 150s). Background workers have a 30-minute default execution timeout (max 60 min). Codex checks stdout, stderr, and rollout-file activity with a 15-minute inactivity watchdog by default. Use idleTimeoutMs to override it. Pass sessionId with a new prompt after completion to continue the session with full history. Permissions respect the user configured ceiling.',
+    description: 'Delegate a local-codebase task to a Direct-API, Native OpenAI Codex, or native Claude Code external subagent (子智能体 (Powertools)). Always pass the absolute project cwd on launch or follow-up. For parallel workers, launch each with waitMs: 0 (or async: true) so workers start even when Antigravity dispatches MCP calls serially. After launching them all, pass each returned sessionId with waitOnly: true to await its result, or add waitMs: 0 for a status check. Ordinary calls default to a 120s wait (max 150s). Background workers have a 30-minute default execution timeout (max 60 min). Codex defaults to a 15-minute inactivity watchdog, and Claude Code defaults to 90 seconds. Use idleTimeoutMs to override it. Pass sessionId with a new prompt after completion to continue the session with full history. Permissions respect the user configured ceiling.',
     inputSchema: {
       type: 'object',
       properties: {
         target: {
           type: 'string',
-          description: 'Optional target reference in <providerId>::<model>, codex::default, or codex::<exact_slug> format. Defaults to the user configured externalWorkerTarget.'
+          description: 'Optional target reference in <providerId>::<model>, codex::default, codex::<exact_slug>, claude::default, or claude::<model> format. Defaults to the user configured externalWorkerTarget.'
         },
         prompt: {
           type: 'string',
@@ -158,11 +164,11 @@ export const TOOLS = [
         permission: {
           type: 'string',
           enum: ['read-only', 'workspace-write', 'workspace-exec', 'full-access'],
-          description: 'Requested permission tier, capped by user settings. Full access requires an explicit request and a full-access ceiling, and is available only for local Codex.'
+          description: 'Requested permission tier, capped by user settings. Full access requires an explicit request and a full-access ceiling, and is available only for local Codex and Claude Code.'
         },
         reasoningEffort: {
           type: 'string',
-          description: 'Optional reasoning effort override for Native Codex targets (e.g. none, minimal, low, medium, high, xhigh, max, ultra).'
+          description: 'Optional reasoning effort override. Codex accepts the selected model’s supported values. Claude accepts low, medium, high, xhigh, and max.'
         },
         serviceTier: {
           type: 'string',
@@ -175,7 +181,7 @@ export const TOOLS = [
         },
         ephemeral: {
           type: 'boolean',
-          description: 'Optional boolean for Native Codex targets. When true, passes --ephemeral (no rollout file persisted on disk; session cannot be resumed).'
+          description: 'Disable native CLI session persistence and resume with Codex --ephemeral or Claude --no-session-persistence.'
         },
         maxSteps: {
           type: 'integer',
@@ -188,7 +194,7 @@ export const TOOLS = [
         idleTimeoutMs: {
           type: 'integer',
           minimum: 1,
-          description: 'Optional Codex inactivity timeout in milliseconds (default 900000 = 15 min). Positive overrides are clamped to 30000 ms and the total timeout.'
+          description: 'Optional native CLI inactivity timeout in milliseconds. Defaults to 15 minutes for Codex and 90 seconds for Claude Code.'
         },
         waitMs: {
           type: 'integer',
@@ -233,6 +239,13 @@ function sleepWithAbort(ms, signal) {
   });
 }
 
+function inferNativeBackend(target, sessionId) {
+  const kind = parseExternalTarget(target).kind;
+  if (kind === 'claude' || sessionId.startsWith('claude_')) return 'claude';
+  if (kind === 'codex' || sessionId.startsWith('codex_')) return 'codex';
+  return 'api';
+}
+
 function buildStillRunningPayload(sessionId, worker = null, job = null) {
   const serviceTier = normalizeOptionalServiceTier(worker?.serviceTier);
   const nowTs = Date.now();
@@ -241,7 +254,7 @@ function buildStillRunningPayload(sessionId, worker = null, job = null) {
   const durationMs = Math.max(Number(worker?.durationMs) || 0, elapsedMs);
   const target = worker?.target || job?.target || '';
   const backend = worker?.backend
-    || (String(target).startsWith('codex::') || String(sessionId).startsWith('codex_') ? 'codex' : 'api');
+    || inferNativeBackend(target, sessionId);
 
   const parentConversationId = normalizeConversationId(worker?.parentConversationId || job?.parentConversationId || '');
 
@@ -267,6 +280,8 @@ function buildStillRunningPayload(sessionId, worker = null, job = null) {
     touchedFiles: Array.isArray(worker?.touchedFiles) ? worker.touchedFiles : [],
     ...(Number.isFinite(worker?.totalAdded) ? { totalAdded: worker.totalAdded } : {}),
     ...(Number.isFinite(worker?.totalRemoved) ? { totalRemoved: worker.totalRemoved } : {}),
+    ...(worker?.claudeSessionId ? { claudeSessionId: worker.claudeSessionId } : {}),
+    ...(backend === 'claude' && worker?.ephemeral ? { ephemeral: true, resumable: false } : {}),
     ...(worker?.codexThreadId ? { codexThreadId: worker.codexThreadId } : {}),
     ...(worker?.reasoningEffort ? { reasoningEffort: worker.reasoningEffort } : {}),
     ...(serviceTier ? { serviceTier } : {}),
@@ -282,7 +297,7 @@ function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
   const ok = status === 'completed';
   const backend = session?.backend
     || worker?.backend
-    || (String(session?.target || worker?.target || '').startsWith('codex::') || String(sessionId).startsWith('codex_') ? 'codex' : 'api');
+    || inferNativeBackend(session?.target || worker?.target || '', sessionId);
   const finalText = (typeof lastTurn?.finalText === 'string' && lastTurn.finalText)
     ? lastTurn.finalText
     : (typeof worker?.summary === 'string' ? worker.summary : '');
@@ -330,6 +345,12 @@ function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
       reasoningEffort: session?.reasoningEffort || worker?.reasoningEffort || '',
       serviceTier: normalizeOptionalServiceTier(session?.serviceTier)
         || normalizeOptionalServiceTier(worker?.serviceTier) || '',
+      resumeCommand: session?.resumeCommand || worker?.resumeCommand || ''
+    } : {}),
+    ...(backend === 'claude' ? {
+      claudeSessionId: session?.claudeSessionId || worker?.claudeSessionId || '',
+      reasoningEffort: session?.reasoningEffort || worker?.reasoningEffort || '',
+      ...(session?.ephemeral || worker?.ephemeral ? { ephemeral: true, resumable: false } : {}),
       resumeCommand: session?.resumeCommand || worker?.resumeCommand || ''
     } : {}),
     target: session?.target || worker?.target || '',
@@ -732,6 +753,7 @@ export function createExternalAgentMcpServer({
     const filterConvId = normalizeConversationId(args.conversationId || '');
     const rawList = await service.listWorkers({
       forceCodexCatalog: Boolean(args.forceCodexCatalog),
+      ...(args.forceCatalog ? { forceCatalog: true } : {}),
       ...(filterConvId ? { conversationId: filterConvId } : {})
     });
     const activeWorkers = Array.isArray(rawList?.activeWorkers)
@@ -750,7 +772,7 @@ export function createExternalAgentMcpServer({
         ...(job.parentConversationId ? { parentConversationId: job.parentConversationId } : {}),
         role: job.role,
         target: job.target,
-        backend: job.target.startsWith('codex::') || sid.startsWith('codex_') ? 'codex' : 'api',
+        backend: inferNativeBackend(job.target, sid),
         status: 'running',
         phase: 'running',
         startedAt: job.startedAt,

@@ -386,6 +386,7 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       externalWorkerTarget: '',
       externalPermission: 'read-only',
       externalCodexEffort: '',
+      externalClaudeEffort: '',
       externalCodexServiceTier: ''
     });
 
@@ -3769,4 +3770,98 @@ test('Codex grants full access only with opt-in, rechecks the resume ceiling, an
     assert.equal(JSON.parse(readFileSync(sessionPath, 'utf8')).serviceTier, '');
     writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
   }
+});
+
+test('Claude worker catalog, ask, permission ceilings, persistence and continuation', async t => {
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'agy-claude-service-')));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const settingsFile = join(dataDir, 'settings.json');
+  const settings = {
+    externalSubagents: true, externalWorkerTarget: 'claude::default',
+    externalPermission: 'full-access', externalClaudeEffort: 'max', externalCodexEffort: 'ultra'
+  };
+  writeFileSync(settingsFile, JSON.stringify(settings));
+  const catalogCalls = [];
+  const execCalls = [];
+  const claudeSessionId = '00000000-0000-4000-8000-000000000100';
+  const createService = () => createExternalAgentService({
+    dataDir,
+    listCodexModelsFn: async () => ({ available: false, models: [] }),
+    listClaudeModelsFn: async args => {
+      catalogCalls.push(args);
+      return { available: true, path: 'claude', fromPath: true, defaultModel: 'sonnet', defaultEffort: 'high', models: [{model: 'default'}] };
+    },
+    runClaudeExecFn: async args => {
+      execCalls.push(args);
+      const snapshot = {
+        claudeSessionId, model: 'claude-sonnet-example', phase: 'tool', text: 'Answer',
+        steps: [{ text: 'Answer' }], touchedFiles: [{ path: 'file.js' }],
+        usage: { inputTokens: 30, cachedInputTokens: 20, cacheCreationInputTokens: 5, outputTokens: 5 },
+        contextWindow: { maxTokens: 200000, usedTokens: 35, cachedTokens: 20 }, speedTps: 10
+      };
+      args.onProgress?.(snapshot);
+      return snapshot;
+    }
+  });
+  const service = createService();
+  const catalog = await service.listWorkers({ forceCatalog: true });
+  assert.equal(catalogCalls[0].force, true);
+  assert.equal(catalog.claude.available, true);
+  assert.deepEqual(catalog.configured, {
+    backend: 'claude', target: 'claude::default', providerName: 'Claude Code',
+    model: 'sonnet', reasoningEffort: 'max', permissionCeiling: 'full-access'
+  });
+  assert.equal(parseExternalTarget('claude::default').isDefault, true);
+  assert.equal(parseExternalTarget('claude::Case-Sensitive').model, 'Case-Sensitive');
+  assert.equal(parseExternalTarget('claude::--model').kind, 'invalid');
+  assert.equal(parseExternalTarget('claude::opus\n').kind, 'invalid');
+  const asked = await service.ask({ prompt: 'Question', systemPrompt: 'Instruction', target: 'claude::opus', reasoningEffort: 'xhigh' });
+  assert.equal(asked.backend, 'claude');
+  assert.equal(asked.text, 'Answer');
+  assert.equal(execCalls[0].prompt, 'Instruction\n\nQuestion');
+  assert.equal(execCalls[0].permission, 'read-only');
+  assert.equal(execCalls[0].model, 'opus');
+  assert.equal(execCalls[0].reasoningEffort, 'xhigh');
+  assert.equal((await service.ask({ prompt: 'Question', reasoningEffort: 'ultra' })).code, 'invalid-reasoning-effort');
+
+  let active;
+  const run = await service.runWorker({
+    prompt: 'Edit a file', cwd: dataDir, permission: 'full-access',
+    onProgress: update => {
+      if (update.phase !== 'tool') return;
+      active = service.getWorkerStatus({ sessionId: update.sessionId }).worker;
+    }
+  });
+  assert.equal(run.ok, true, run.error);
+  assert.match(run.sessionId, /^claude_/);
+  assert.equal(active.backend, 'claude');
+  assert.equal(active.resumeCommand, `claude --resume ${claudeSessionId}`);
+  assert.equal(active.contextWindow.usedTokens, 35);
+  assert.equal(run.claudeSessionId, claudeSessionId);
+  assert.equal(run.resumeCommand, `claude --resume ${claudeSessionId}`);
+  assert.equal(run.usage.inputTokens, 30);
+  assert.equal(run.usage.cacheCreationInputTokens, 5);
+  assert.equal(execCalls[1].permission, 'full-access');
+  assert.equal(execCalls[1].model, '');
+
+  const reopened = createService();
+  const followUp = await reopened.continueWorker({ sessionId: run.sessionId, prompt: 'Follow up' });
+  assert.equal(followUp.ok, true, followUp.error);
+  assert.equal(followUp.sessionId, run.sessionId);
+  assert.equal(execCalls[2].sessionId, claudeSessionId);
+  assert.equal(execCalls[2].permission, 'workspace-write');
+  assert.equal(followUp.usage.inputTokens, 60);
+  assert.equal(followUp.usage.cacheCreationInputTokens, 10);
+  const detail = reopened.getSessionDetail({ sessionId: run.sessionId });
+  assert.equal(detail.session.claudeSessionId, claudeSessionId);
+  assert.equal(detail.session.turns.length, 2);
+
+  writeFileSync(settingsFile, JSON.stringify({ ...settings, externalPermission: 'read-only' }));
+  const clamped = await service.runWorker({ prompt: 'Try full access', cwd: dataDir, permission: 'full-access', ephemeral: true });
+  assert.equal(clamped.permissionClamped, true);
+  assert.equal(clamped.permission, 'read-only');
+  assert.equal(clamped.resumeCommand, '');
+  assert.equal(clamped.resumable, false);
+  assert.equal((await service.continueWorker({ sessionId: clamped.sessionId, prompt: 'Resume' })).code, 'ephemeral-session-not-resumable');
+  assert.equal((await service.runWorker({ target: 'provider::model', prompt: 'Try', cwd: dataDir, permission: 'full-access' })).code, 'unsupported-permission');
 });
