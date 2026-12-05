@@ -32,6 +32,7 @@ import { toZhTw } from '../lib/zh-tw.mjs';
 
 const FORBIDDEN_DOT_RE = /[\u00b7\u2022\u2027\u30fb]/;
 const repoRoot = resolve('.');
+const registryIds = JSON.parse(readFileSync(join(repoRoot, 'plugins', 'registry.json'), 'utf8')).mods.map(mod => mod.id).sort();
 
 function makeTempDir(prefix = 'agy-mods-test-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -476,7 +477,8 @@ test('scanInstalledCompanionMods detects agy-powertools-mods-* and legacy agy-su
     const combined = listCompanionMods({ pluginDir: repoRoot, pluginsDir });
     assert.equal(combined.ok, true);
     assert.equal(combined.docsUrl, COMPANION_DOCS_URL);
-    assert.equal(combined.counts.curated, 2);
+    assert.equal(combined.counts.curated, registryIds.length);
+    assert.deepEqual(combined.mods.filter(mod => mod.source === 'curated').map(mod => mod.id).sort(), registryIds);
     assert.equal(combined.counts.installed, 2);
     assert.equal(combined.counts.localUnlisted, 1);
     const curatedEntry = combined.mods.find(m => m.id === 'agy-supplier-models');
@@ -603,7 +605,8 @@ test('startNativeIntegration exposes lazy read-only mods.list RPC with zero star
     });
     const res = replies.get(id);
     assert.equal(res.ok, true);
-    assert.equal(res.counts.curated, 2);
+    assert.equal(res.counts.curated, registryIds.length);
+    assert.deepEqual(res.mods.filter(mod => mod.source === 'curated').map(mod => mod.id).sort(), registryIds);
     assert.equal(res.counts.localUnlisted, 1);
     assert.ok(res.mods.some(m => m.id === 'agy-supplier-models' && m.source === 'curated' && m.installed === false));
     assert.ok(res.mods.some(m => m.id === 'agy-colab-panel' && m.source === 'curated' && m.installed === false));
