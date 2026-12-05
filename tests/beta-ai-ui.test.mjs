@@ -1043,6 +1043,87 @@ test('a completed turn checks the host even when virtualization leaves old or no
 
 // 8. Composer Ghost Text: Trigger ONLY on running -> idle when empty, Tab accept without send
 // ---------------------------------------------------------------------------
+test('manual prediction waits for the footer button, which stays visible over the saved hidden preference', async t => {
+  const harness = createHarness({
+    betaComposerPredict: true, betaComposerPredictTrigger: 'manual', betaComposerPredictRefreshButton: false
+  }, { initialNow: 1000 });
+  const { h, document, api, env, requests, flushMicrotasks, computedStyles } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const model = h('button', { 'data-testid': 'model-selector-trigger' });
+  const footer = h('div', {}, model);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Question'),
+    h('div', { 'data-testid': 'agent-response' }, 'Reply'),
+    h('div', { 'data-testid': 'agent-input-box', className: 'surface-composer-card' }, h('div', {}, editor), footer)
+  ));
+  computedStyles.set(footer, { display: 'flex', flexDirection: 'row' });
+  harness.setRequestHandler(() => ({ ok: true, suggestion: 'Verify the result' }));
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+
+  const refresh = document.querySelector('[data-testid="agy-predict-refresh-trigger"]');
+  assert.ok(refresh);
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  document.dispatchEvent({ type: 'keydown', key: 'Tab', isTrusted: true, target: model });
+  document.dispatchEvent({ type: 'focusin', isTrusted: true, target: editor });
+  await flushMicrotasks();
+  assert.equal(requests.length, 0);
+
+  refresh.dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  assert.deepEqual(requests.map(({ method, params }) => [method, params.forceRefresh]), [['beta.predictIntent', true]]);
+
+  harness.setOptions({ betaComposerPredictTrigger: 'auto' });
+  harness.emit();
+  assert.equal(document.querySelector('[data-testid="agy-predict-refresh-trigger"]'), null);
+  assert.equal(document.querySelector('[data-testid="agy-predict-diagnostics"]'), null);
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+  assert.deepEqual(requests.map(({ method, params }) => [method, params.forceRefresh]), [
+    ['beta.predictIntent', true], ['beta.predictIntent', undefined]
+  ]);
+});
+
+test('composer prediction sends the selected DOM turns and clears old suggestions when context settings change', async t => {
+  const harness = createHarness({ betaComposerPredict: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const steps = [];
+  for (let i = 1; i <= 6; i++) {
+    steps.push(h('div', { 'data-testid': 'user-input-step' }, 'Question ' + i));
+    steps.push(h('div', { 'data-testid': 'agent-response' }, 'Answer ' + i));
+  }
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, ...steps,
+    h('div', { 'data-testid': 'agent-input-box' }, h('div', {}, editor))));
+  harness.setRequestHandler(() => ({ ok: true, suggestion: 'Suggestion ' + requests.length }));
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+
+  for (const [patch, firstTurn] of [
+    [{}, 5],
+    [{ betaComposerPredictTurns: 3 }, 4],
+    [{ betaComposerPredictTurns: 5 }, 2],
+    [{ betaComposerPredictInstructions: 'Prefer tests' }, 2]
+  ]) {
+    harness.setOptions(patch);
+    harness.emit();
+    assert.equal(document.querySelector('.agy-beta-ghost-label'), null);
+    document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+    await flushMicrotasks();
+    const request = requests.at(-1);
+    assert.equal(request.method, 'beta.predictIntent');
+    assert.deepEqual(Array.from(request.params.turns, turn => turn.user),
+      Array.from({ length: 7 - firstTurn }, (_, i) => 'Question ' + (firstTurn + i)));
+    assert.equal(request.params.turnId, requests[0].params.turnId);
+    assert.equal(document.querySelector('.agy-beta-ghost-label')?.textContent, 'Suggestion ' + requests.length);
+  }
+  assert.equal(requests.length, 4);
+});
+
 test('Composer refresh shares the toolbar, forces prediction, and exposes conversation diagnostics', async () => {
   const harness = createHarness({ betaComposerPredict: true, betaPromptEnhance: true });
   const { h, document, api, env, requests, flushMicrotasks, computedStyles } = harness;

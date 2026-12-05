@@ -1574,6 +1574,61 @@ test('customCssTheme defaults to default, validates safe theme IDs, migrates leg
   }
 });
 
+test('composer prediction settings default compatibly and validate and normalize saved preferences', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-predict-settings-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'settings.json');
+  writeFileSync(path, JSON.stringify({ betaComposerPredict: true }));
+  const store = createSettingsStore(dir);
+  const defaults = {
+    betaComposerPredictRefreshButton: true,
+    betaComposerPredictTrigger: 'auto',
+    betaComposerPredictTurns: 2,
+    betaComposerPredictInstructions: ''
+  };
+  for (const [key, value] of Object.entries(defaults)) {
+    assert.equal(DEFAULT_SETTINGS[key], value, key);
+    assert.equal(store.get()[key], value, key);
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has(key), true, key);
+    assert.equal(Object.hasOwn(exportSettingsPayload(store.get()).settings, key), false, key);
+  }
+  assert.equal(store.get().betaComposerPredict, true);
+
+  const updated = store.set({
+    betaComposerPredictRefreshButton: false,
+    betaComposerPredictTrigger: 'manual',
+    betaComposerPredictTurns: 3,
+    betaComposerPredictInstructions: '  Prefer verification.\r\napi_key=example-secret-fixture\n' + 'x'.repeat(600)
+  });
+  assert.equal(updated.betaComposerPredictRefreshButton, false);
+  assert.equal(updated.betaComposerPredictTrigger, 'manual');
+  assert.equal(updated.betaComposerPredictTurns, 3);
+  assert.equal(updated.betaComposerPredictInstructions.length, 500);
+  assert.ok(updated.betaComposerPredictInstructions.startsWith('Prefer verification.\napi_key=[REDACTED]\n'));
+  assert.equal(createSettingsStore(dir).get().betaComposerPredictInstructions, updated.betaComposerPredictInstructions);
+  assert.equal(store.set({ betaComposerPredictTurns: 5 }).betaComposerPredictTurns, 5);
+  assert.equal(store.set({ betaComposerPredictInstructions: 'x'.repeat(499) + '🚀tail' }).betaComposerPredictInstructions, 'x'.repeat(499));
+
+  const before = readFileSync(path, 'utf8');
+  for (const patch of [
+    { betaComposerPredictRefreshButton: 'false' },
+    { betaComposerPredictTrigger: 'on-focus' },
+    { betaComposerPredictTurns: '3' },
+    { betaComposerPredictTurns: 4 },
+    { betaComposerPredictInstructions: 123 },
+    { betaComposerPredictInstructions: 'bad\u0000instruction' }
+  ]) {
+    assert.throws(() => store.set(patch), /设置/);
+  }
+  assert.equal(readFileSync(path, 'utf8'), before);
+  writeFileSync(path, JSON.stringify({
+    betaComposerPredictRefreshButton: 0, betaComposerPredictTrigger: false,
+    betaComposerPredictTurns: 4, betaComposerPredictInstructions: null
+  }));
+  const fromInvalidFile = createSettingsStore(dir).get();
+  for (const [key, value] of Object.entries(defaults)) assert.equal(fromInvalidFile[key], value, key);
+});
+
 test('PR #196 hardened prompt enhancer settings default safely, clamp instructions to 1000 chars, and keep all 6 keys non-portable', () => {
   assert.equal(DEFAULT_SETTINGS.betaPromptEnhance, false);
   assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceContext, true);

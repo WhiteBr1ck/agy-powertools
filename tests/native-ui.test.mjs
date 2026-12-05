@@ -7242,6 +7242,8 @@ test('Beta AI backend RPCs: zero-byte injection when off, lazy beta.ensureLoaded
     assert.equal(lastPredictCall.aiConfig.model, 'gpt-4o-mini');
     assert.equal(lastPredictCall.aiConfig.apiKey, secret);
     assert.equal(lastPredictCall.forceRefresh, false);
+    assert.equal(lastPredictCall.turnLimit, 2);
+    assert.equal(lastPredictCall.customInstructions, '');
     assert.deepEqual(predRes.meta, {
       source: 'dom', turnCount: 1, contextChars: 32, latestTurnAt: null, durationMs: 12,
       model: 'gpt-4o-mini', cached: false, forced: false
@@ -7251,22 +7253,47 @@ test('Beta AI backend RPCs: zero-byte injection when off, lazy beta.ensureLoaded
     const logs = join(dataDir, 'brain', 'ctail', '.system_generated', 'logs');
     mkdirSync(logs, { recursive: true });
     writeFileSync(join(logs, 'transcript.jsonl'), [
-      { step_index: 1, type: 'USER_INPUT', content: 'Earlier prompt' },
-      { step_index: 2, type: 'PLANNER_RESPONSE', content: 'Earlier reply' },
-      { step_index: 3, type: 'USER_INPUT', content: 'Latest prompt' },
-      { step_index: 4, type: 'PLANNER_RESPONSE', content: 'Latest reply', created_at: '2026-06-01T02:03:04Z' }
+      ...Array.from({ length: 5 }, (_, i) => [
+        { step_index: 2 * i + 1, type: 'USER_INPUT', content: 'Earlier prompt ' + i },
+        { step_index: 2 * i + 2, type: 'PLANNER_RESPONSE', content: 'Earlier reply ' + i }
+      ]).flat(),
+      { step_index: 11, type: 'USER_INPUT', content: 'Latest prompt' },
+      { step_index: 12, type: 'PLANNER_RESPONSE', content: 'Latest reply', created_at: '2026-06-01T02:03:04Z' }
     ].map(step => JSON.stringify(step)).join('\n'));
-    const tailPred = await rpc('beta.predictIntent', {
+    const beforeManual = lastPredictCall;
+    await rpc('settings.set', { settings: { betaComposerPredictTrigger: 'manual', betaComposerPredictInstructions: 'Prefer verification' } });
+    const automaticPred = await rpc('beta.predictIntent', {
+      conversationId: 'ctail', turnId: 't-tail', turns: []
+    });
+    assert.equal(automaticPred.skipped, true);
+    assert.equal(lastPredictCall, beforeManual);
+
+    const tailRequest = {
       conversationId: 'ctail', turnId: 't-tail', forceRefresh: true,
-      turns: [{ user: 'Earlier prompt', assistant: 'Earlier reply', stepIndex: 1 }]
+      turns: [{ user: 'Earlier prompt 0', assistant: 'Earlier reply 0', stepIndex: 1 }]
+    };
+    for (const turnLimit of [2, 3, 5]) {
+      await rpc('settings.set', { settings: { betaComposerPredictTurns: turnLimit } });
+      const prediction = await rpc('beta.predictIntent', tailRequest);
+      assert.equal(prediction.ok, true);
+      assert.equal(prediction.meta.turnCount, turnLimit);
+      assert.equal(prediction.meta.source, 'transcript');
+      assert.equal(lastPredictCall.turnLimit, turnLimit);
+      assert.equal(lastPredictCall.customInstructions, 'Prefer verification');
+      assert.equal(lastPredictCall.turns[0].stepIndex, 13 - 2 * turnLimit);
+    }
+    assert.equal(clearPredictCount, 3);
+    const tailPred = await rpc('beta.predictIntent', {
+      ...tailRequest
     });
     assert.equal(tailPred.ok, true);
     const latestTurnAt = Date.parse('2026-06-01T02:03:04Z');
-    assert.deepEqual(lastPredictCall.turns.at(-1), { user: 'Latest prompt', assistant: 'Latest reply', stepIndex: 3, latestTurnAt });
+    assert.deepEqual(lastPredictCall.turns.at(-1), { user: 'Latest prompt', assistant: 'Latest reply', stepIndex: 11, latestTurnAt });
     assert.equal(lastPredictCall.forceRefresh, true);
     assert.equal(tailPred.meta.source, 'transcript');
     assert.equal(tailPred.meta.latestTurnAt, latestTurnAt);
     assert.equal(tailPred.meta.forced, true);
+    await rpc('settings.set', { settings: { betaComposerPredictTrigger: 'auto' } });
 
     const earlyId = seq++;
     const earlyPromise = receiveEvent({
@@ -7691,6 +7718,7 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   assert.ok(findById(translateSec, 'agy-setting-row-betaActivityTranslate'));
   assert.ok(findById(translateSec, 'agy-setting-row-betaSidebarTitleTranslate'));
   assert.ok(findById(assistSec, 'agy-setting-row-betaComposerPredict'));
+  assert.equal(findById(assistSec, 'agy-setting-row-betaComposerPredictOptions'), null);
   assert.ok(findById(assistSec, 'agy-setting-row-externalSubagents'));
   assert.equal(findAll(assistSec, n => n !== assistSec && n.type === 'section').length, 0, 'ExternalSubagentsSection must not render a redundant inner section heading');
   for (const rowId of ['agy-setting-row-betaThinkingTranslate', 'agy-setting-row-betaActivityTranslate', 'agy-setting-row-betaSidebarTitleTranslate', 'agy-setting-row-betaComposerPredict', 'agy-setting-row-externalSubagents']) {
@@ -7826,6 +7854,31 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   tree = renderTree(React.createElement(panels.Settings));
   const searchInput = findById(tree, 'agy-settings-search');
   opts = { ...opts, betaThinkingEngine: 'ai', betaComposerPredict: true, betaPromptEnhance: true };
+  const predictionSearch = '自定义预测偏好';
+  searchInput.props.onChange({ target: { value: predictionSearch } });
+  const renderSettings = () => renderTree(React.createElement(panels.Settings));
+  let predictionSettings = renderSettings();
+  const findSetting = name => findById(predictionSettings, 'agy-setting-betaComposerPredict' + name);
+  assert.equal(findSetting('RefreshButton').props.checked, true);
+  findSetting('RefreshButton').props.onCheckedChange(false);
+  findSetting('Trigger-manual').props.onClick();
+  predictionSettings = renderSettings();
+  assert.equal(findSetting('RefreshButton').props.checked, true);
+  assert.equal(findSetting('RefreshButton').props.disabled, true);
+  assert.match(collectText(findById(predictionSettings, 'agy-setting-row-betaComposerPredictRefreshButton')), /始终显示底栏刷新按钮/);
+  findSetting('Turns-5').props.onClick();
+  assert.equal(opts.betaComposerPredictTurns, 5);
+  assert.equal(findSetting('Instructions').props.maxLength, 500);
+  assert.equal(findSetting('Instructions-save').props.disabled, true);
+  findSetting('Instructions').props.onChange({ target: { value: 'Keep it short' } });
+  predictionSettings = renderSettings();
+  assert.equal(collectText(findSetting('Instructions-count')), '13 / 500');
+  findSetting('Instructions-save').props.onClick();
+  assert.equal(opts.betaComposerPredictInstructions, 'Keep it short');
+  findSetting('Trigger-auto').props.onClick();
+  predictionSettings = renderSettings();
+  assert.equal(findSetting('RefreshButton').props.checked, false);
+  assert.equal(findSetting('RefreshButton').props.disabled, false);
   for (const [q, expectedId] of [
     ['翻译模型', 'agy-setting-row-betaAiTranslateModel'],
     ['默认模型', 'agy-setting-row-betaAiModel'],
@@ -7840,6 +7893,8 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
     ['thinking', 'agy-setting-row-betaThinkingTranslate'],
     ['ghost', 'agy-setting-row-betaComposerPredict'],
     ['预测', 'agy-setting-row-betaComposerPredict'],
+    ['Context turns', 'agy-setting-row-betaComposerPredictTurns'],
+    ['diagnostics', 'agy-setting-row-betaComposerPredictRefreshButton'],
     ['辅助', 'agy-setting-row-betaComposerPredict'],
     ['Assistance', 'agy-setting-row-externalSubagents'],
     ['codex', 'agy-setting-row-externalSubagents'],

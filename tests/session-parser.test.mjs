@@ -838,6 +838,27 @@ test('SQLite step timings and established capacity fill missing remote generatio
   assert.equal(parsed.contextWindow.usedPercent, 14.2);
 });
 
+test('intent context limits transcript and DOM turns while preferring newer context', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-turn-limit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const turns = Array.from({ length: 6 }, (_, i) => ({ user: 'Prompt ' + i, assistant: 'Reply ' + i, stepIndex: i * 2 }));
+  writeFileSync(join(logs, 'transcript.jsonl'), turns.flatMap(({ user, assistant, stepIndex }) => [
+    { step_index: stepIndex, type: 'USER_INPUT', content: user },
+    { step_index: stepIndex + 1, type: 'PLANNER_RESPONSE', content: assistant }
+  ]).map(step => JSON.stringify(step)).join('\n'));
+
+  for (const limit of [2, 3, 5]) {
+    assert.deepEqual(await resolveIntentTurns('intent', turns.slice(0, 1), root, limit), turns.slice(-limit));
+    assert.deepEqual(await resolveIntentTurns('missing', turns, root, limit), turns.slice(-limit));
+    const newerDom = [...turns, { user: 'Unsaved', assistant: 'Reply', stepIndex: 12 }];
+    const fallback = await resolveIntentTurns('intent', newerDom, root, limit);
+    assert.deepEqual(fallback, newerDom.slice(-limit));
+    assert.equal(fallback.at(-1), newerDom.at(-1));
+  }
+});
+
 test('intent transcript tail supersedes stale virtualized turns and falls back safely', async t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-intent-tail-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

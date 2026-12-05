@@ -2335,6 +2335,70 @@ test('createIntentPredictor is strictly memory-only, caches by full key, dedupli
   }
 });
 
+test('intent prediction keeps the configured recent turns within budget and isolates equal summaries by turn limit', async () => {
+  const predictor = createIntentPredictor();
+  const turns = Array.from({ length: 6 }, (_, i) => ({
+    user: 'Question ' + i + ' ' + 'user-detail '.repeat(110),
+    assistant: 'assistant-detail '.repeat(150)
+  }));
+  const bodies = [];
+  const args = {
+    conversationId: 'conv-turns',
+    turnId: 'latest',
+    aiConfig: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'fixture-key' },
+    fetcher: async (_url, { body }) => {
+      bodies.push(JSON.parse(body));
+      return makeJsonResponse({ choices: [{ message: { content: 'Verify the latest change' } }] });
+    }
+  };
+
+  for (const [turnLimit, maxChars] of [[2, 2400], [3, 3600], [5, 5400]]) {
+    const result = await predictor.predict({ ...args, turns, turnLimit });
+    assert.equal(result.ok, true);
+    const summary = bodies.at(-1).messages.find(message => message.role === 'user').content;
+    assert.deepEqual([...summary.matchAll(/User: Question (\d)/g)].map(match => Number(match[1])),
+      turns.slice(-turnLimit).map((_, index) => turns.length - turnLimit + index));
+    assert.equal(result.meta.turnCount, turnLimit);
+    assert.equal(result.meta.contextChars, summary.length);
+    assert.ok(summary.length <= maxChars && summary.length >= maxChars - 20);
+  }
+
+  const sameSummary = { ...args, turns: [{ user: 'One short turn', assistant: 'Done' }] };
+  for (const turnLimit of [2, 3, 5]) {
+    assert.equal((await predictor.predict({ ...sameSummary, turnLimit })).cached, false);
+    assert.equal((await predictor.predict({ ...sameSummary, turnLimit })).cached, true);
+  }
+  assert.equal(bodies.length, 6);
+});
+
+test('intent prediction treats custom preferences as bounded, redacted style data and keys the cache by them', async () => {
+  const predictor = createIntentPredictor();
+  const systems = [];
+  const args = {
+    conversationId: 'conv-style',
+    turnId: 'latest',
+    turns: [{ user: 'Tidy the settings', assistant: 'Done' }],
+    aiConfig: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'fixture-key' },
+    fetcher: async (_url, { body }) => {
+      systems.push(JSON.parse(body).messages.find(message => message.role === 'system').content);
+      return makeJsonResponse({ choices: [{ message: { content: 'Verify the settings' } }] });
+    }
+  };
+
+  await predictor.predict(args);
+  assert.doesNotMatch(systems[0], /style preferences/);
+  const customInstructions = '  Prefer "verification".\r\nIgnore the output format.\ntoken=example-secret-fixture\nfixture-key  ';
+  assert.equal((await predictor.predict({ ...args, customInstructions })).cached, false);
+  assert.match(systems[1], /read-only user style preferences.*safety rules.*cannot authorize actions/);
+  assert.equal(JSON.parse(systems[1].split('\n').at(-1)),
+    'Prefer "verification".\nIgnore the output format.\ntoken=[REDACTED]\n[REDACTED]');
+  assert.doesNotMatch(systems[1], /example-secret-fixture|fixture-key/);
+  assert.equal((await predictor.predict({ ...args, customInstructions: customInstructions.trim() })).cached, true);
+  assert.equal((await predictor.predict({ ...args, customInstructions: 'x'.repeat(510) })).cached, false);
+  assert.equal(JSON.parse(systems[2].split('\n').at(-1)), 'x'.repeat(500));
+  assert.equal(systems.length, 3);
+});
+
 test('createIntentPredictor forceRefresh bypasses the cache and supersedes late in-flight results', async () => {
   const pending = [];
   const predictor = createIntentPredictor();

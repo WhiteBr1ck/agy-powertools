@@ -3370,6 +3370,43 @@ test('home copy is localized in all supported languages and preserves names, pro
   assert.equal(dismiss.hasAttribute('data-agy-original-aria-label'), false);
 });
 
+test('composer prediction settings use localized labels in all thirteen languages', () => {
+  const panelSource = readFileSync('lib/native-panels.js', 'utf8');
+  const section = panelSource.slice(panelSource.indexOf("id:'betaComposerPredict'"), panelSource.indexOf("id:'betaPromptEnhance'"));
+  const expectedKeys = [
+    'Show refresh & diagnostics',
+    'Show the refresh button and its hover diagnostics in the composer footer.',
+    'Manual refresh mode keeps the footer button visible.',
+    'Prediction trigger',
+    'Automatic mode predicts after a reply or when you focus an empty composer.',
+    'Automatic prediction', 'Manual refresh only', 'Context turns',
+    'Use up to this many recent conversation turns.',
+    'Custom prediction preferences (optional)',
+    'E.g., prefer short verification requests. Leave empty for the default.',
+    'Enter prediction preferences…'
+  ];
+  const pairs = new Map([...section.matchAll(/text\('([^']+)'\s*,\s*'([^']+)'\)/g)].map(([, zh, en]) => [en, zh]));
+  const context = vm.createContext({
+    document: { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] },
+    NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = getLocalePack(language);
+    context.__agyLocalePack = pack;
+    for (const en of expectedKeys) {
+      const zh = pairs.get(en);
+      assert.ok(zh, en);
+      const expected = pack ? pack.uiEntries[en] : language === 'zh-CN' ? zh : language === 'zh-TW' ? toZhTw(zh) : en;
+      assert.ok(expected?.trim(), language + ' ' + en);
+      if (pack) assert.notEqual(expected, en, language + ' ' + en);
+      assert.equal(context.__agyI18n.uiText(zh, en, language), expected);
+    }
+  }
+});
+
 test('safety event and inline model picker strings are localized across the dashboard languages', () => {
   const source = readFileSync('lib/native-panels.js', 'utf8');
   const catalog = readFileSync('lib/locales/safety-monitor.mjs', 'utf8');
