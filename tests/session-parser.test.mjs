@@ -879,12 +879,14 @@ test('intent context prefers the matching transcript reply after tool transition
   for (const dom of [
     { user, assistant: 'I will read the build logs first.\n\n' + assistant },
     { user, assistant: 'The build passed.\n...\nAll checks are green.' },
-    { user, assistant: 'I will inspect the logs.\n...\nAll checks are green.', stepIndex: 7 }
+    { user, assistant: 'I will read the build logs first.\n\n' + assistant, stepIndex: 7 },
+    { user, assistant: 'The build passed.\n...\nAll checks are green.', stepIndex: 7 }
   ]) {
     assert.deepEqual(await resolveIntentTurns('intent', [dom], root), transcript, dom.assistant);
   }
   for (const dom of [
     { user, assistant: 'A different state.\n...\nAll checks are green.' },
+    { user, assistant: 'A different state.\n...\nAll checks are green.', stepIndex: 7 },
     { user: 'A different question', assistant },
     { user, assistant, stepIndex: 10 }
   ]) {
@@ -894,6 +896,64 @@ test('intent context prefers the matching transcript reply after tool transition
   writeFileSync(path, steps.slice(0, 2).map(step => JSON.stringify(step)).join('\n'));
   const unfinished = [{ user, assistant: 'I will read the build logs first.', stepIndex: 7 }];
   assert.equal(await resolveIntentTurns('intent', unfinished, root), unfinished);
+});
+
+test('intent context keeps the newer DOM reply when the same indexed log turn is incomplete', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-half-turn-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, 'transcript.jsonl'), [
+    { step_index: 7, type: 'USER_INPUT', content: 'Check the tests' },
+    { step_index: 8, type: 'PLANNER_RESPONSE', content: 'Checking the tests.' }
+  ].map(step => JSON.stringify(step)).join('\n'));
+
+  for (const assistant of ['The tests passed.', 'Checking the tests.\nThe tests passed.']) {
+    const dom = [{ user: 'Check the tests', assistant, stepIndex: 7 }];
+    assert.strictEqual(await resolveIntentTurns('intent', dom, root), dom);
+  }
+});
+
+test('intent context prefers the full log when its reply progressed further in the same turn', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-full-turn-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const user = 'Check the tests';
+  const steps = [
+    { step_index: 7, type: 'USER_INPUT', content: user },
+    { step_index: 8, type: 'PLANNER_RESPONSE', content: 'Checking the tests.' }
+  ];
+  writeFileSync(join(logs, 'transcript.jsonl'), steps.map(step => JSON.stringify(step)).join('\n'));
+  writeFileSync(join(logs, 'transcript_full.jsonl'), [...steps,
+    { step_index: 10, type: 'PLANNER_RESPONSE', content: 'Passed.' }
+  ].map(step => JSON.stringify(step)).join('\n'));
+  const expected = [{ user, assistant: 'Checking the tests.\nPassed.', stepIndex: 7 }];
+
+  // Both files agree with the rendered progress message. The full log already has the result.
+  const dom = [{ user, assistant: 'Checking the tests.', stepIndex: 7 }];
+  assert.deepEqual(await resolveIntentTurns('intent', dom, root), expected);
+  assert.deepEqual(await resolveIntentTurns('intent', [], root), expected);
+});
+
+test('intent context keeps repeated unindexed prompts when the log only contains the earlier occurrence', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-repeated-turn-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const user = 'Again?';
+  const first = { user, assistant: 'Running the tests.' };
+  writeFileSync(join(logs, 'transcript.jsonl'), [
+    { step_index: 7, type: 'USER_INPUT', content: user },
+    { step_index: 8, type: 'PLANNER_RESPONSE', content: first.assistant }
+  ].map(step => JSON.stringify(step)).join('\n'));
+
+  for (const assistant of ['', 'The tests passed.', first.assistant]) {
+    const dom = [first, { user, assistant }];
+    assert.strictEqual(await resolveIntentTurns('intent', dom, root), dom);
+  }
+  const virtualizedDom = [{ user, assistant: 'The tests passed.' }];
+  assert.strictEqual(await resolveIntentTurns('intent', virtualizedDom, root), virtualizedDom);
 });
 
 test('intent transcript tail supersedes stale virtualized turns and falls back safely', async t => {

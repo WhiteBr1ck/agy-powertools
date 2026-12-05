@@ -2399,6 +2399,98 @@ test('intent prediction treats custom preferences as bounded, redacted style dat
   assert.equal(systems.length, 3);
 });
 
+test('intent prediction redacts credentials in paired and role-based turns before limiting context', async () => {
+  const predictor = createIntentPredictor();
+  const bodies = [];
+  const aiConfig = {
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    apiKey: 'fixture-provider-key'
+  };
+  const fetcher = async (_url, { body }) => {
+    bodies.push(body);
+    return makeJsonResponse({ choices: [{ message: { content: 'Check the configuration' } }] });
+  };
+  const user = 'Check password=fixture-password and fixture-provider-key';
+  const assistant = 'Found token=Bearer fixture-bearer and token=Bearer "fixture quoted bearer".';
+  const samples = /fixture-password|fixture-provider-key|fixture-bearer|fixture quoted bearer|fixture-model-secret|fixture-long-secret/;
+  for (const turns of [
+    [{ user, assistant }],
+    [{ role: 'user', content: user }, { role: 'assistant', text: assistant }],
+    [{ user, assistant: assistant + '\npassword="' + 'x '.repeat(1500) + 'fixture-long-secret"\nKeep this note.' }]
+  ]) {
+    const result = await predictor.predict({ turnId: String(bodies.length), turns, aiConfig, fetcher });
+    assert.equal(result.ok, true);
+    const body = bodies.at(-1);
+    assert.doesNotMatch(body, samples);
+    assert.doesNotMatch(JSON.stringify(result.meta), samples);
+    const prompt = JSON.parse(body).messages.find(message => message.role === 'user').content;
+    assert.match(prompt, /password=\[REDACTED\]/);
+    assert.match(prompt, /token=\[REDACTED\]/);
+    assert.match(prompt, /and \[REDACTED\]/);
+    if (bodies.length === 3) assert.match(prompt, /password=\[REDACTED\]\nKeep this note\./);
+  }
+
+  const { meta, skipped } = await predictor.predict({
+    aiConfig: { ...aiConfig, model: 'proxy password=fixture-model-secret token=Bearer fixture-bearer fixture-provider-key' },
+    fetcher
+  });
+  assert.equal(skipped, true);
+  assert.equal(meta.model, 'proxy password=[REDACTED] token=[REDACTED] [REDACTED]');
+  assert.doesNotMatch(JSON.stringify(meta), samples);
+  assert.equal(bodies.length, 3);
+});
+
+test('intent prediction isolates cached and in-flight results by endpoint and API key', async () => {
+  const predictor = createIntentPredictor();
+  const pending = [];
+  const args = {
+    conversationId: 'conv-endpoint',
+    turnId: 'turn-1',
+    turns: [{ user: 'What is next?', assistant: 'Choose a check.' }],
+    aiConfig: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'fixture-key-one' },
+    fetcher: async (_url, { signal }) => {
+      const { promise, resolve } = Promise.withResolvers();
+      pending.push({ signal, reply: content => resolve(makeJsonResponse({ choices: [{ message: { content } }] })) });
+      return promise;
+    }
+  };
+  const otherUrl = { ...args, aiConfig: { ...args.aiConfig, baseUrl: 'https://gateway.example/v1' } };
+  const otherKey = { ...args, aiConfig: { ...args.aiConfig, apiKey: 'fixture-key-two' } };
+  const first = predictor.predict(args);
+  const second = predictor.predict({ ...otherUrl, forceRefresh: true });
+  const third = predictor.predict({ ...otherKey, forceRefresh: true });
+  assert.equal(pending.length, 3);
+  assert.ok(pending.every(({ signal }) => !signal.aborted));
+  pending[0].reply('Check the first endpoint');
+  pending[1].reply('Check the gateway');
+  pending[2].reply('Check the rotated key');
+  assert.deepEqual((await Promise.all([first, second, third])).map(result => result.suggestion),
+    ['Check the first endpoint', 'Check the gateway', 'Check the rotated key']);
+
+  for (const [request, suggestion] of [
+    [args, 'Check the first endpoint'],
+    [otherUrl, 'Check the gateway'],
+    [otherKey, 'Check the rotated key']
+  ]) {
+    const result = await predictor.predict(request);
+    assert.equal(result.cached, true);
+    assert.equal(result.suggestion, suggestion);
+  }
+
+  for (const aiConfig of [
+    { ...args.aiConfig, baseUrl: 'https://second-gateway.example/v1' },
+    { ...args.aiConfig, apiKey: 'fixture-key-three' }
+  ]) {
+    const requestCount = pending.length;
+    const request = predictor.predict({ ...args, aiConfig });
+    assert.equal(pending.length, requestCount + 1);
+    pending.at(-1).reply('Check the new configuration');
+    assert.equal((await request).cached, false);
+  }
+});
+
 test('createIntentPredictor forceRefresh bypasses the cache and supersedes late in-flight results', async () => {
   const pending = [];
   const predictor = createIntentPredictor();
@@ -3665,7 +3757,10 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       intentPredictor: {
         async predict(args) {
           predictCalls.push(args);
-          return { ok: true, suggestion: 'Run the test suite next', cached: false };
+          return {
+            ok: true, suggestion: 'Run the test suite next', cached: false,
+            meta: { turnCount: 1, model: 'proxy password=native-password-fixture token=Bearer native-bearer-fixture sk-resp-live' }
+          };
         },
         clear() {}
       },
@@ -3882,9 +3977,11 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     });
     assert.equal(prRes.ok, true);
     assert.equal(prRes.suggestion, 'Run the test suite next');
+    assert.equal(prRes.meta.model, 'proxy password=[REDACTED] token=[REDACTED] [REDACTED]');
     assert.equal(predictCalls.length, 1);
     assert.deepEqual(predictCalls[0].aiConfig, {
       provider: 'openai-responses',
+      providerId: respId,
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-4.1-mini',
       modelMeta: undefined,
@@ -5658,6 +5755,8 @@ test('PR #196 end-to-end native-host + real createPromptEnhancer wires native-be
       portFile,
       dataDir: dir,
       home: dir,
+      // Keep the completion on the mocked fetch, regardless of the shell's proxy settings.
+      env: {},
       onStatus: () => {},
       wsl: false,
       discover: async () => [],

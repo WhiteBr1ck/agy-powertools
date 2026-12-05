@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { JSDOM } from 'jsdom';
 
 const betaAiSrc = readFileSync(new URL('../lib/native-beta-ai.js', import.meta.url), 'utf8');
 
@@ -1277,6 +1278,93 @@ test('Composer refresh shares the toolbar, forces prediction, and exposes conver
   assert.equal(panel.isConnected, false);
   assert.deepEqual(footer.children, [model, enhance, send]);
   controller.dispose();
+});
+
+function mountManualPrediction(t) {
+  const { window } = new JSDOM(`
+    <main data-testid="conversation-view">
+      <div data-testid="user-input-step">Update the tests</div>
+      <div data-testid="agent-response">Tests updated</div>
+      <div data-testid="agent-input-box" class="surface-composer-card">
+        <div contenteditable="true" role="textbox"></div>
+        <div style="display:flex">
+          <button data-testid="model-selector-trigger">Model</button>
+          <button data-testid="send-button">Send</button>
+        </div>
+      </div>
+    </main>
+  `, { runScripts: 'outside-only' });
+  const { document } = window;
+  window.eval(betaAiSrc);
+  const controller = window.__agyBetaAi.mountBetaAi({
+    document,
+    window,
+    options: () => ({ enabled: true, language: 'en', betaComposerPredict: true, betaComposerPredictTrigger: 'manual' }),
+    currentId: () => 'conv-1',
+    isTurnRunning: () => false,
+    request: async () => ({ ok: true, suggestion: 'Verify the updated tests' })
+  });
+  t.after(() => {
+    controller.dispose();
+    window.close();
+  });
+  return {
+    window,
+    editor: document.querySelector('[role="textbox"]'),
+    refresh: document.querySelector('[data-testid="agy-predict-refresh-trigger"]'),
+    panel: document.querySelector('[data-testid="agy-predict-diagnostics"]'),
+    ghost: () => document.querySelector('[data-testid="agy-composer-ghost-text"]')
+  };
+}
+
+test('mouse refresh preserves the composer focus for Tab acceptance', async t => {
+  const { window, editor, refresh, ghost } = mountManualPrediction(t);
+  const { document, MouseEvent, KeyboardEvent } = window;
+  editor.focus();
+  assert.equal(document.activeElement, editor);
+  assert.equal(refresh.tabIndex, 0);
+  assert.equal(refresh.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true, cancelable: true })), true);
+
+  // JSDOM leaves the native focus default action to the test.
+  if (refresh.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }))) refresh.focus();
+  refresh.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(document.activeElement, editor);
+  assert.match(ghost()?.textContent ?? '', /Verify the updated tests/);
+
+  editor.addEventListener('beforeinput', event => {
+    if (event.inputType === 'insertText') editor.textContent = event.data;
+  });
+  assert.equal(editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })), false);
+  assert.equal(editor.textContent, 'Verify the updated tests');
+  assert.equal(ghost(), null);
+});
+
+test('Escape closes hover diagnostics and cancels the suggestion with focus in the composer', async t => {
+  const { window, editor, refresh, panel, ghost } = mountManualPrediction(t);
+  const escape = () => new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  editor.focus();
+  refresh.dispatchEvent(new window.MouseEvent('mouseenter'));
+  refresh.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(panel.hidden, false);
+  assert.ok(ghost());
+  let editorEscape = false;
+  editor.addEventListener('keydown', event => { editorEscape = event.key === 'Escape'; });
+  assert.equal(editor.dispatchEvent(escape()), true);
+  assert.equal(editorEscape, true);
+  assert.equal(panel.hidden, true);
+  assert.equal(ghost(), null);
+
+  refresh.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(ghost());
+  refresh.focus();
+  assert.equal(window.document.activeElement, refresh);
+  assert.equal(panel.hidden, false);
+  assert.equal(refresh.dispatchEvent(escape()), false);
+  assert.equal(panel.hidden, true);
+  assert.ok(ghost());
 });
 
 test('Composer ghost text triggers only on running -> idle when empty, hides native placeholder via CSS attr, and accepts via Tab without submitting', async () => {
