@@ -1043,6 +1043,134 @@ test('a completed turn checks the host even when virtualization leaves old or no
 
 // 8. Composer Ghost Text: Trigger ONLY on running -> idle when empty, Tab accept without send
 // ---------------------------------------------------------------------------
+test('Composer refresh shares the toolbar, forces prediction, and exposes conversation diagnostics', async () => {
+  const harness = createHarness({ betaComposerPredict: true, betaPromptEnhance: true });
+  const { h, document, api, env, requests, flushMicrotasks, computedStyles } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const model = h('button', { 'data-testid': 'model-selector-trigger' });
+  const send = h('button', { 'data-testid': 'send-button' });
+  const footer = h('div', {}, model, send);
+  const git = h('div', { 'data-agy-powertools-root': 'composer-git' }, h('button', {}, 'Git'));
+  const card = h('div', { 'data-testid': 'agent-input-box', className: 'surface-composer-card' }, git, h('div', {}, editor), footer);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Update the tests'),
+    h('div', { 'data-testid': 'agent-response' }, 'Tests updated'),
+    card
+  ));
+  computedStyles.set(footer, { display: 'flex', flexDirection: 'row' });
+  const pending = [];
+  harness.setRequestHandler(method => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    const { promise, resolve } = Promise.withResolvers();
+    pending.push(resolve);
+    return promise;
+  });
+
+  const controller = api.mountBetaAi(env);
+  const refresh = document.querySelector('[data-testid="agy-predict-refresh-trigger"]');
+  const panel = document.querySelector('[data-testid="agy-predict-diagnostics"]');
+  const enhance = document.querySelector('[data-testid="agy-composer-enhance-bar"]');
+  assert.deepEqual(footer.children, [refresh, model, enhance, send]);
+  model.setAttribute('hidden', '');
+  controller.sync();
+  assert.deepEqual(footer.children, [model, refresh, enhance, send]);
+  model.removeAttribute('hidden');
+  controller.sync();
+  assert.deepEqual(footer.children, [refresh, model, enhance, send]);
+  assert.equal(card.firstChild, git);
+  assert.equal(refresh.getAttribute('aria-label'), '刷新输入预测');
+  assert.equal(refresh.getAttribute('aria-describedby'), panel.getAttribute('id'));
+  assert.equal(panel.hidden, true);
+  refresh.getBoundingClientRect = () => ({ top: 200, right: 200, bottom: 226 });
+  panel.offsetHeight = 120;
+  panel.offsetWidth = 180;
+  harness.window.innerHeight = 300;
+  harness.window.innerWidth = 320;
+
+  refresh.dispatchEvent({ type: 'mouseenter' });
+  assert.equal(panel.hidden, false);
+  assert.match(panel.textContent, /待机/);
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: refresh });
+  assert.equal(panel.hidden, true);
+
+  document.dispatchEvent({ type: 'pointerdown', button: 0, target: editor });
+  await flushMicrotasks();
+  assert.equal(pending.length, 1);
+  assert.equal(requests[0].method, 'beta.predictIntent');
+  editor.textContent = 'Existing draft';
+  refresh.dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  assert.equal(pending.length, 2);
+  const forced = requests.find(r => r.method === 'beta.predictIntent' && r.params.forceRefresh);
+  assert.equal(forced.params.turnId, requests[0].params.turnId);
+  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === requests[0].params.reqId));
+  refresh.dispatchEvent({ type: 'focus' });
+  assert.match(panel.textContent, /预测中/);
+
+  pending[1]({
+    ok: true,
+    suggestion: 'Verify the updated tests',
+    meta: { source: 'transcript', turnCount: 1, contextChars: 30, durationMs: 12,
+      latestTurnAt: Date.parse('2026-06-01T02:03:04Z'), model: 'test-model', cached: false, forced: true }
+  });
+  pending[0]({ ok: true, suggestion: 'Stale suggestion' });
+  await flushMicrotasks();
+  assert.match(panel.textContent, /就绪/);
+  assert.match(panel.textContent, /本地记录.*最新轮次.*test-model.*12 ms.*未命中.*手动刷新/);
+  assert.equal(panel.querySelectorAll('li').length, 1);
+  assert.doesNotMatch(panel.textContent, /Verify the updated tests|Update the tests|Stale suggestion/);
+  assert.equal(editor.textContent, 'Existing draft');
+  assert.equal(card.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  harness.setOptions({ language: 'en' });
+  harness.emit();
+  assert.equal(refresh.getAttribute('aria-label'), 'Refresh prediction');
+  assert.match(panel.textContent, /Ready.*Local transcript.*Latest turn.*Recent predictions.*Manual refresh/);
+  const escape = { type: 'keydown', key: 'Escape', target: refresh };
+  document.dispatchEvent(escape);
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(panel.hidden, true);
+
+  harness.setRunning(true);
+  harness.emit();
+  assert.equal(refresh.getAttribute('aria-disabled'), 'true');
+  refresh.dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  assert.equal(pending.length, 2);
+  harness.setRunning(false);
+  harness.emit();
+  refresh.dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  pending[2]({ ok: true, suggestion: '' });
+  await flushMicrotasks();
+  refresh.dispatchEvent({ type: 'focus' });
+  assert.match(panel.textContent, /No results/);
+  refresh.dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  pending[3]({ ok: false, error: 'Provider error fixture' });
+  await flushMicrotasks();
+  assert.match(panel.textContent, /Failed/);
+  assert.doesNotMatch(panel.textContent, /Provider error fixture/);
+  assert.equal(panel.querySelectorAll('li').length, 3);
+
+  harness.setConvId('conv-2');
+  harness.emit();
+  refresh.dispatchEvent({ type: 'mouseenter' });
+  assert.match(panel.textContent, /Idle.*No requests recorded/);
+  refresh.dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  const lastReq = requests.at(-1);
+  harness.setOptions({ betaComposerPredict: false });
+  harness.emit();
+  assert.equal(lastReq.method, 'beta.predictIntent');
+  assert.equal(requests.at(-1).method, 'beta.abortPredict');
+  assert.equal(requests.at(-1).params.reqId, lastReq.params.reqId);
+  assert.equal(refresh.isConnected, false);
+  assert.equal(panel.isConnected, false);
+  assert.deepEqual(footer.children, [model, enhance, send]);
+  controller.dispose();
+});
+
 test('Composer ghost text triggers only on running -> idle when empty, hides native placeholder via CSS attr, and accepts via Tab without submitting', async () => {
   const harness = createHarness({
     enabled: true,

@@ -7061,7 +7061,16 @@ test('Beta AI backend RPCs: zero-byte injection when off, lazy beta.ensureLoaded
           args.signal?.addEventListener('abort', () => resolve({ ok: false, aborted: true, suggestion: '', error: 'Request aborted' }), { once: true });
         });
       }
-      return { ok: true, suggestion: '帮我补充单元测试', skipped: false };
+      return { ok: true, suggestion: '帮我补充单元测试', skipped: false, meta: {
+        turnCount: args.turns.length,
+        contextChars: 32,
+        latestTurnAt: args.latestTurnAt ?? null,
+        durationMs: 12,
+        model: args.aiConfig.model,
+        cached: false,
+        apiKey: args.aiConfig.apiKey,
+        rawContext: args.turns
+      } };
     }
   };
 
@@ -7232,6 +7241,11 @@ test('Beta AI backend RPCs: zero-byte injection when off, lazy beta.ensureLoaded
     assert.equal(predRes.suggestion, '帮我补充单元测试');
     assert.equal(lastPredictCall.aiConfig.model, 'gpt-4o-mini');
     assert.equal(lastPredictCall.aiConfig.apiKey, secret);
+    assert.equal(lastPredictCall.forceRefresh, false);
+    assert.deepEqual(predRes.meta, {
+      source: 'dom', turnCount: 1, contextChars: 32, latestTurnAt: null, durationMs: 12,
+      model: 'gpt-4o-mini', cached: false, forced: false
+    });
 
     assert.deepEqual(lastPredictCall.turns, [{ user: 'fix bug', assistant: 'Fixed.' }]);
     const logs = join(dataDir, 'brain', 'ctail', '.system_generated', 'logs');
@@ -7240,13 +7254,19 @@ test('Beta AI backend RPCs: zero-byte injection when off, lazy beta.ensureLoaded
       { step_index: 1, type: 'USER_INPUT', content: 'Earlier prompt' },
       { step_index: 2, type: 'PLANNER_RESPONSE', content: 'Earlier reply' },
       { step_index: 3, type: 'USER_INPUT', content: 'Latest prompt' },
-      { step_index: 4, type: 'PLANNER_RESPONSE', content: 'Latest reply' }
+      { step_index: 4, type: 'PLANNER_RESPONSE', content: 'Latest reply', created_at: '2026-06-01T02:03:04Z' }
     ].map(step => JSON.stringify(step)).join('\n'));
     const tailPred = await rpc('beta.predictIntent', {
-      conversationId: 'ctail', turnId: 't-tail', turns: [{ user: 'Earlier prompt', assistant: 'Earlier reply', stepIndex: 1 }]
+      conversationId: 'ctail', turnId: 't-tail', forceRefresh: true,
+      turns: [{ user: 'Earlier prompt', assistant: 'Earlier reply', stepIndex: 1 }]
     });
     assert.equal(tailPred.ok, true);
-    assert.deepEqual(lastPredictCall.turns.at(-1), { user: 'Latest prompt', assistant: 'Latest reply', stepIndex: 3 });
+    const latestTurnAt = Date.parse('2026-06-01T02:03:04Z');
+    assert.deepEqual(lastPredictCall.turns.at(-1), { user: 'Latest prompt', assistant: 'Latest reply', stepIndex: 3, latestTurnAt });
+    assert.equal(lastPredictCall.forceRefresh, true);
+    assert.equal(tailPred.meta.source, 'transcript');
+    assert.equal(tailPred.meta.latestTurnAt, latestTurnAt);
+    assert.equal(tailPred.meta.forced, true);
 
     const earlyId = seq++;
     const earlyPromise = receiveEvent({

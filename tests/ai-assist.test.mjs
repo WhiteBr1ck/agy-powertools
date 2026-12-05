@@ -2315,7 +2315,11 @@ test('createIntentPredictor is strictly memory-only, caches by full key, dedupli
     assert.equal(fetchCalls, 2);
 
     const skipped = await predictor.predict({ ...baseReq, turnId: 'turn-3', turns: [] });
-    assert.deepEqual(skipped, { ok: true, suggestion: '', skipped: true });
+    assert.equal(skipped.ok, true);
+    assert.equal(skipped.skipped, true);
+    assert.equal(skipped.suggestion, '');
+    assert.equal(skipped.meta.source, 'none');
+    assert.equal(skipped.meta.contextChars, 0);
     assert.equal(fetchCalls, 2);
 
     predictor.clear();
@@ -2329,6 +2333,66 @@ test('createIntentPredictor is strictly memory-only, caches by full key, dedupli
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('createIntentPredictor forceRefresh bypasses the cache and supersedes late in-flight results', async () => {
+  const pending = [];
+  const predictor = createIntentPredictor();
+  const args = {
+    conversationId: 'conv-refresh',
+    turnId: 'turn-1',
+    turns: [{ user: 'Private prompt fixture', assistant: 'Private response fixture' }],
+    source: 'transcript',
+    latestTurnAt: Date.parse('2026-06-01T02:03:04Z'),
+    aiConfig: {
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'fixture-api-key'
+    },
+    fetcher: async (_url, { signal }) => {
+      const { promise, resolve } = Promise.withResolvers();
+      pending.push({ signal, reply: content => resolve(makeJsonResponse({ choices: [{ message: { content } }] })) });
+      return promise;
+    }
+  };
+
+  const initial = predictor.predict(args);
+  pending[0].reply('Initial suggestion');
+  await initial;
+  assert.equal((await predictor.predict(args)).meta.cached, true);
+
+  const old = predictor.predict({ ...args, forceRefresh: true });
+  const joined = predictor.predict(args);
+  assert.equal(pending.length, 2);
+  const fresh = predictor.predict({ ...args, forceRefresh: true });
+  assert.equal(pending.length, 3);
+  assert.equal(pending[1].signal.aborted, true);
+  assert.equal((await old).aborted, true);
+  assert.equal((await joined).aborted, true);
+
+  pending[2].reply('Fresh suggestion');
+  const { suggestion, meta } = await fresh;
+  assert.equal(suggestion, 'Fresh suggestion');
+  assert.ok(Number.isInteger(meta.durationMs) && meta.durationMs >= 0);
+  assert.deepEqual(meta, {
+    source: 'transcript',
+    turnCount: 1,
+    contextChars: buildMinimalContextSummary(args).length,
+    latestTurnAt: args.latestTurnAt,
+    durationMs: meta.durationMs,
+    model: args.aiConfig.model,
+    cached: false,
+    forced: true
+  });
+
+  pending[1].reply('Stale suggestion');
+  await new Promise(resolve => setImmediate(resolve));
+  const cached = await predictor.predict(args);
+  assert.equal(cached.suggestion, 'Fresh suggestion');
+  assert.equal(cached.meta.cached, true);
+  assert.equal(cached.meta.forced, false);
+  assert.equal(pending.length, 3);
 });
 
 test('createIntentPredictor handles independent abort on shared in-flight request cleanly', async () => {
