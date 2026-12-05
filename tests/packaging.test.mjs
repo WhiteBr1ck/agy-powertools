@@ -461,6 +461,7 @@ test('safety monitor runtime and locale modules are required in release archives
 
 test('Wave 4 Claude bridge, companion mods registry/docs, and locale modules are required in release archives and update bootstrap', () => {
   const wave4Required = [
+    'lib/agy-cli-bridge.mjs',
     'lib/claude-bridge.mjs',
     'lib/companion-mods.mjs',
     'lib/locales/wave4.mjs',

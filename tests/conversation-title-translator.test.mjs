@@ -1207,3 +1207,83 @@ test('Issue #388: title auto-renamer makes zero ListConversations RPC calls whil
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('agy-cli sidebar title engine translates and retitles via official agy CLI without external providers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-cli-'));
+  try {
+    const startMs = Date.parse('2026-12-05T10:00:00Z');
+    const createdIso = '2026-12-05T10:05:00Z';
+    const convs = new Map([
+      ['conv-en', { id: 'conv-en', metadata: { createTime: createdIso }, annotations: { title: '' }, state: { summary: 'Inspect proxy startup failure' } }],
+      ['conv-zh', { id: 'conv-zh', metadata: { createTime: createdIso }, annotations: { title: '请帮忙查一下今天构建失败的真正原因是什么' } }]
+    ]);
+    const updates = [];
+    const cliCalls = [];
+    let available = true;
+    const settings = {
+      enabled: true,
+      language: 'zh-CN',
+      betaSidebarTitleTranslate: true,
+      betaSidebarTitleTranslateSince: startMs,
+      betaThinkingEngine: 'free',
+      betaSidebarTitleEngine: 'agy-cli',
+      betaSidebarTitleAgyModel: 'gemini-4-hydrogen-medium',
+      betaSidebarTitlePrompt: 'Keep titles under 12 Chinese characters'
+    };
+
+    const renamer = createConversationTitleAutoRenamer({
+      dataDir: dir,
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-cli' },
+      getSettings: () => settings,
+      translator: {
+        async translate() { throw new Error('must not call HTTP translator when agy-cli is active'); }
+      },
+      agyCli: {
+        async discoverBinary() { return { available, path: available ? '/usr/local/bin/agy' : '' }; },
+        async runTitlePrompt(input) {
+          cliCalls.push(input);
+          if (input.prompt.includes('Inspect proxy')) return { ok: true, text: '排查代理启动失败' };
+          return { ok: true, text: '排查构建失败原因' };
+        }
+      },
+      pollIntervalMs: 0,
+      now: () => startMs + 60_000,
+      fetcher: async (url, init) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        const method = String(url).split('/').pop();
+        if (method === 'ListConversations') return { ok: true, status: 200, async json() { return { conversations: [...convs.values()] }; } };
+        if (method === 'GetConversation') return { ok: true, status: 200, async json() { return { conversation: convs.get(body.conversationId) }; } };
+        if (method === 'UpdateConversation') {
+          updates.push([body.conversationId, body.annotations.title]);
+          convs.get(body.conversationId).annotations.title = body.annotations.title;
+          return { ok: true, status: 200, async json() { return { ok: true }; } };
+        }
+        throw new Error(`Unexpected ${method}`);
+      }
+    });
+
+    const pollRes = await renamer.pollOnce();
+    assert.deepEqual(pollRes, { ok: true, renamed: 2 });
+    assert.deepEqual(updates, [
+      ['conv-en', '排查代理启动失败'],
+      ['conv-zh', '排查构建失败原因']
+    ]);
+    assert.equal(cliCalls[0].model, 'gemini-4-hydrogen-medium');
+    assert.match(cliCalls[0].system, /Keep titles under 12 Chinese characters/);
+
+    // Manual retitle works with agy-cli without external AI providers configured
+    convs.set('conv-manual', { id: 'conv-manual', metadata: { createTime: createdIso }, annotations: { title: 'Investigate flaky test' } });
+    const manualOk = await renamer.retitleConversation('conv-manual');
+    assert.equal(manualOk.ok, true);
+    assert.equal(manualOk.title, '排查构建失败原因');
+
+    // Missing agy CLI reports explicit error code cleanly
+    available = false;
+    const missingRes = await renamer.retitleConversation('conv-manual');
+    assert.equal(missingRes.ok, false);
+    assert.equal(missingRes.code, 'agy-cli-unavailable');
+    renamer.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

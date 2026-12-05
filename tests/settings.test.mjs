@@ -2162,3 +2162,23 @@ test('AI feature effort settings validate separately and reset to auto', t => {
   const reset = store.reset();
   for (const key of ['betaAiTranslateEffort', 'betaAiPredictEffort', 'betaAiEnhanceEffort']) assert.equal(reset[key], '');
 });
+
+test('sidebar title agy-cli engine and model validate, coerce, and stay non-portable', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-agy-settings-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.betaSidebarTitleEngine, '');
+  assert.equal(DEFAULT_SETTINGS.betaSidebarTitleAgyModel, '');
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('betaSidebarTitleEngine'), true);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('betaSidebarTitleAgyModel'), true);
+
+  assert.equal(store.set({ betaSidebarTitleEngine: 'agy-cli' }).betaSidebarTitleEngine, 'agy-cli');
+  assert.equal(store.set({ betaSidebarTitleAgyModel: '  gemini-4-hydrogen-medium  ' }).betaSidebarTitleAgyModel, 'gemini-4-hydrogen-medium');
+  assert.equal(store.set({ betaSidebarTitleAgyModel: '' }).betaSidebarTitleAgyModel, '');
+  for (const bad of ['ai', 'free', 123, null]) assert.throws(() => store.set({ betaSidebarTitleEngine: bad }));
+  for (const bad of ['-flag', 'bad model', 'x\ny', 123]) assert.throws(() => store.set({ betaSidebarTitleAgyModel: bad }));
+
+  const reset = store.reset();
+  assert.equal(reset.betaSidebarTitleEngine, '');
+  assert.equal(reset.betaSidebarTitleAgyModel, '');
+});

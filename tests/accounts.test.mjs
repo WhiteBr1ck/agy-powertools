@@ -446,6 +446,8 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     betaAiListModels: params => (hooks.betaAiListModels ? hooks.betaAiListModels(params) : Promise.resolve({ ok: true, models: [] })),
     betaAiTest: params => (hooks.betaAiTest ? hooks.betaAiTest(params) : Promise.resolve({ ok: true, latencyMs: 42, model: params?.model || '' })),
     betaClearTranslateCache: () => (hooks.betaClearTranslateCache ? hooks.betaClearTranslateCache() : Promise.resolve({ ok: true })),
+    currentConversationId: () => (typeof hooks.currentConversationId === 'function' ? hooks.currentConversationId() : (hooks.currentConversationId || '')),
+    betaListAgyModels: opts => (hooks.betaListAgyModels ? hooks.betaListAgyModels(opts) : Promise.resolve({ ok: true, available: true, models: [] })),
     externalWorkers: () => (typeof hooks.externalWorkers === 'function' ? hooks.externalWorkers() : hooks.externalWorkers),
     externalWorkerDetail: id => (typeof hooks.externalWorkerDetail === 'function' ? hooks.externalWorkerDetail(id) : null),
     listExternalWorkers: opts => (hooks.listExternalWorkers ? hooks.listExternalWorkers(opts) : Promise.resolve({ ok: true, enabled: false, codex: { available: false, version: '', source: '', path: '', defaultModel: '', defaultEffort: '', models: [] }, providers: [], activeWorkers: [], recentWorkers: [] })),
@@ -5641,6 +5643,21 @@ test('PR #166 autoAllow, PR #172 sidebarRunningGroupKeepUnread, PR #175 betaSide
   assert.ok(ui.find(tree, 'agy-setting-row-betaSidebarTitleOptions'));
   ui.find(tree, 'agy-beta-title-engine-select-ai').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaThinkingEngine: 'ai' });
+  ui.find(tree, 'agy-beta-title-engine-select-agy-cli').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { betaSidebarTitleEngine: 'agy-cli' });
+  const cliUi = createPanelHarness(
+    null,
+    { enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true, betaSidebarTitleEngine: 'agy-cli', betaSidebarTitleAgyModel: '' },
+    { onChange: patch => changes.push(patch), currentConversationId: () => 'conv-1' }
+  );
+  let cliTree = cliUi.renderSettings();
+  cliUi.find(cliTree, 'agy-settings-cat-beta').props.onClick();
+  cliTree = cliUi.renderSettings();
+  assert.ok(cliUi.find(cliTree, 'agy-setting-row-betaSidebarTitleAgyModel'));
+  assert.ok(cliUi.find(cliTree, 'agy-beta-title-prompt-section'));
+  assert.equal(cliUi.find(cliTree, 'agy-beta-title-retitle-now').props.disabled, false);
+  cliUi.find(cliTree, 'agy-beta-title-engine-select-free').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { betaSidebarTitleEngine: '', betaThinkingEngine: 'free' });
 
   // 4. Issue #168: Windows Direct Launcher inside Network Proxy section when platform === 'win32'
   ui.find(tree, 'agy-settings-cat-accounts').props.onClick();
