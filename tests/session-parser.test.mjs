@@ -956,6 +956,41 @@ test('intent context keeps repeated unindexed prompts when the log only contains
   assert.strictEqual(await resolveIntentTurns('intent', virtualizedDom, root), virtualizedDom);
 });
 
+test('intent context checks adjacent history for a repeated short unindexed reply', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-branch-history-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const path = join(logs, 'transcript.jsonl');
+  const earlier = { user: 'Run on the staging branch', assistant: 'Selected staging. password=fixture-value', stepIndex: 7 };
+  const latest = { user: 'Again?', assistant: 'Done.', stepIndex: 9 };
+  const next = { user: 'Check results', assistant: 'Results verified.', stepIndex: 11 };
+  const writeTurns = turns => writeFileSync(path, turns.flatMap(({ user, assistant, stepIndex }) => [
+    { step_index: stepIndex, type: 'USER_INPUT', content: user },
+    { step_index: stepIndex + 1, type: 'PLANNER_RESPONSE', content: assistant }
+  ]).map(step => JSON.stringify(step)).join('\n'));
+  const domLatest = { user: latest.user, assistant: latest.assistant };
+  const matchingHistory = [{ user: earlier.user, assistant: 'Selected staging. password=[REDACTED]' }, domLatest];
+  const newBranch = [{ user: 'Run on the feature branch', assistant: 'Selected feature.' }, domLatest];
+
+  writeTurns([earlier, { ...latest, assistant: 'I checked the old branch. Done. Staging still needs a review.' }]);
+  assert.strictEqual(await resolveIntentTurns('intent', newBranch, root), newBranch);
+  assert.strictEqual(await resolveIntentTurns('intent', matchingHistory, root), matchingHistory);
+
+  for (const assistant of ['Done.', 'Done. The old run passed.', 'The old run passed. Done.']) {
+    const logTurn = { ...latest, assistant };
+    writeTurns([earlier, logTurn]);
+    assert.strictEqual(await resolveIntentTurns('intent', newBranch, root), newBranch);
+    const samePromptDifferentReply = [{ user: earlier.user, assistant: 'Selected feature.' }, domLatest];
+    assert.strictEqual(await resolveIntentTurns('intent', samePromptDifferentReply, root), samePromptDifferentReply);
+    assert.deepEqual(await resolveIntentTurns('intent', matchingHistory, root), [earlier, logTurn]);
+  }
+
+  writeTurns([earlier, latest, next]);
+  assert.strictEqual(await resolveIntentTurns('intent', newBranch, root, 3), newBranch);
+  assert.deepEqual(await resolveIntentTurns('intent', matchingHistory, root, 3), [earlier, latest, next]);
+});
+
 test('intent transcript tail supersedes stale virtualized turns and falls back safely', async t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-intent-tail-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

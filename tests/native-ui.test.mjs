@@ -7144,7 +7144,11 @@ test('Beta AI backend RPCs: zero-byte injection when off, lazy beta.ensureLoaded
     assert.equal(evalExprs.some(e => e.includes('if(!globalThis.__agyBetaAi)')), false);
     const loaded = await rpc('beta.ensureLoaded');
     assert.equal(loaded.ok, true);
-    assert.equal(evalExprs.some(e => e.includes('if(!globalThis.__agyBetaAi)') && e.includes('mountBetaAi')), true);
+    const betaExpression = evalExprs.find(e => e.includes('if(!globalThis.__agyBetaAi)') && e.includes('mountBetaAi'));
+    assert.ok(betaExpression);
+    const betaContext = vm.createContext({});
+    assert.equal(vm.runInContext(betaExpression, betaContext), true);
+    assert.equal(typeof betaContext.__agyBetaAi.mountBetaAi, 'function');
 
     // 3. Local provider store CRUD + URL scheme validation (Issue #201 allows LAN/remote http:// directly)
     const secret = 'sk-super-secret-token-98765';

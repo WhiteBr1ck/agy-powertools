@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
+import { createIntentPredictor } from '../lib/intent-predictor.mjs';
+import { redactSensitiveText } from '../lib/sensitive-text.mjs';
 
 const betaAiSrc = readFileSync(new URL('../lib/native-beta-ai.js', import.meta.url), 'utf8');
+const betaAiEvalSrc = `{\nconst redactSensitiveText = ${redactSensitiveText.toString()};\n${betaAiSrc}\n}`;
 
 function createFakeDom() {
   const docListeners = [];
@@ -476,7 +479,7 @@ function createHarness(initialOpts = {}, { useFakeIO = false, useFakeTimers = fa
     setTimeout: timers ? timers.setTimeout : setTimeout,
     clearTimeout: timers ? timers.clearTimeout : clearTimeout
   });
-  vm.runInContext(betaAiSrc, context);
+  vm.runInContext(betaAiEvalSrc, context);
 
   let opts = {
     enabled: true,
@@ -1125,6 +1128,60 @@ test('composer prediction sends the selected DOM turns and clears old suggestion
   assert.equal(requests.length, 4);
 });
 
+test('composer prediction redacts credentials before each DOM context cut', async t => {
+  for (const usePlanner of [true, false]) {
+    await t.test(usePlanner ? 'planner response' : 'fallback response', async t => {
+      const harness = createHarness({ betaComposerPredict: true });
+      const { h, document, api, env, requests, flushMicrotasks } = harness;
+      const password = 'password=' + 'p'.repeat(70);
+      const apiKey = 'sk-' + 'k'.repeat(70);
+      const [headCredential, tailCredential] = usePlanner ? [password, apiKey] : [apiKey, password];
+      const userText = 'u'.repeat(1159) + ' ' + tailCredential + ' user detail'.repeat(10);
+      const assistantText = 'h'.repeat(559) + ' ' + headCredential + ' ' + 'm'.repeat(100) + ' ' +
+        tailCredential + ' ' + 't'.repeat(1759) + ' tail detail';
+      const assistant = usePlanner ? h('div', { 'data-testid': 'planner-response-text' }, assistantText) : assistantText;
+      const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+      document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+        h('div', { 'data-testid': 'user-input-step' }, userText),
+        h('div', { 'data-testid': 'agent-response' }, assistant),
+        h('div', { 'data-testid': 'agent-input-box' }, h('div', {}, editor))));
+
+      const predictor = createIntentPredictor();
+      const prompts = [];
+      harness.setRequestHandler((method, params) => {
+        assert.equal(method, 'beta.predictIntent');
+        return predictor.predict({
+          ...params,
+          aiConfig: { provider: 'openai-responses', baseUrl: 'https://example.com/v1', model: 'test-model', apiKey: 'unused-fixture-key' },
+          fetcher: async (_url, { body }) => {
+            prompts.push(body);
+            return Response.json({ output_text: 'Verify the result.' });
+          }
+        });
+      });
+
+      const controller = api.mountBetaAi(env);
+      t.after(() => controller.dispose());
+      document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+      await flushMicrotasks();
+
+      assert.equal(requests.length, 1);
+      assert.equal(prompts.length, 1);
+      const [{ user, assistant: reply }] = requests[0].params.turns;
+      assert.match(user, /\[REDACTED(?:_SECRET)?\]/);
+      assert.equal(user.length, 1200);
+      const [head, tail] = reply.split('\n...\n');
+      assert.match(head, /\[REDACTED(?:_SECRET)?\]/);
+      assert.match(tail, /\[REDACTED(?:_SECRET)?\]/);
+      assert.ok(head.length <= 600 && tail.length <= 1800);
+      assert.match(prompts[0], /tail detail/);
+      for (const text of [user, reply, prompts[0]]) {
+        assert.doesNotMatch(text, /p{8}|k{8}/);
+      }
+    });
+  }
+});
+
 test('Composer refresh shares the toolbar, forces prediction, and exposes conversation diagnostics', async () => {
   const generatedAt = '2026-06-01T20:57:46.000Z';
   const contextAt = '2026-06-01T20:47:34.000Z';
@@ -1295,7 +1352,7 @@ function mountManualPrediction(t) {
     </main>
   `, { runScripts: 'outside-only' });
   const { document } = window;
-  window.eval(betaAiSrc);
+  window.eval(betaAiEvalSrc);
   const controller = window.__agyBetaAi.mountBetaAi({
     document,
     window,
@@ -1323,6 +1380,10 @@ test('mouse refresh preserves the composer focus for Tab acceptance', async t =>
   editor.focus();
   assert.equal(document.activeElement, editor);
   assert.equal(refresh.tabIndex, 0);
+  assert.equal(refresh.querySelector('svg path')?.getAttribute('d'), 'M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5');
+  const css = document.querySelector('style[data-agy-beta-ai-style]').textContent;
+  assert.match(css, /\.agy-beta-predict-refresh\[aria-busy="true"\] svg\{animation:agy-enhance-spin/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[^\n]*\.agy-beta-predict-refresh\[aria-busy="true"\] svg\{animation:none!important\}/);
   assert.equal(refresh.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true, cancelable: true })), true);
 
   // JSDOM leaves the native focus default action to the test.
