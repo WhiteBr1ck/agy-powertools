@@ -3370,9 +3370,11 @@ test('home copy is localized in all supported languages and preserves names, pro
   assert.equal(dismiss.hasAttribute('data-agy-original-aria-label'), false);
 });
 
-test('composer prediction settings use localized labels in all thirteen languages', () => {
+test('composer prediction settings and diagnostics use localized labels in all thirteen languages', () => {
   const panelSource = readFileSync('lib/native-panels.js', 'utf8');
   const section = panelSource.slice(panelSource.indexOf("id:'betaComposerPredict'"), panelSource.indexOf("id:'betaPromptEnhance'"));
+  const betaSource = readFileSync('lib/native-beta-ai.js', 'utf8');
+  const diagnostics = betaSource.slice(betaSource.indexOf('function refreshPredictControls'), betaSource.indexOf('function recordPrediction'));
   const expectedKeys = [
     'Show refresh & diagnostics',
     'Show the refresh button and its hover diagnostics in the composer footer.',
@@ -3383,9 +3385,10 @@ test('composer prediction settings use localized labels in all thirteen language
     'Use up to this many recent conversation turns.',
     'Custom prediction preferences (optional)',
     'E.g., prefer short verification requests. Leave empty for the default.',
-    'Enter prediction preferences…'
+    'Enter prediction preferences…',
+    'Input prediction', 'Generated at', 'Latest context', 'Live page capture', '{count} turns', '{count} chars'
   ];
-  const pairs = new Map([...section.matchAll(/text\('([^']+)'\s*,\s*'([^']+)'\)/g)].map(([, zh, en]) => [en, zh]));
+  const pairs = new Map([...(section + diagnostics).matchAll(/(?:text|uiText)\('([^']+)'\s*,\s*'([^']+)'\)/g)].map(([, zh, en]) => [en, zh]));
   const context = vm.createContext({
     document: { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] },
     NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
@@ -3402,6 +3405,7 @@ test('composer prediction settings use localized labels in all thirteen language
       const expected = pack ? pack.uiEntries[en] : language === 'zh-CN' ? zh : language === 'zh-TW' ? toZhTw(zh) : en;
       assert.ok(expected?.trim(), language + ' ' + en);
       if (pack) assert.notEqual(expected, en, language + ' ' + en);
+      if (en.startsWith('{count}')) assert.ok(expected.includes('{count}'), language + ' ' + en);
       assert.equal(context.__agyI18n.uiText(zh, en, language), expected);
     }
   }

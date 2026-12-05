@@ -859,6 +859,43 @@ test('intent context limits transcript and DOM turns while preferring newer cont
   }
 });
 
+test('intent context prefers the matching transcript reply after tool transitions or truncation', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-tool-response-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const user = 'Check the build';
+  const assistant = 'The build passed. The complete output is in the logs. All checks are green.';
+  const created_at = '2026-06-01T20:47:34Z';
+  const transcript = [{ user, assistant, stepIndex: 7, latestTurnAt: Date.parse(created_at) }];
+  const steps = [
+    { step_index: 7, type: 'USER_INPUT', content: user },
+    { step_index: 8, type: 'TOOL_CALL', content: 'Read build logs' },
+    { step_index: 9, type: 'PLANNER_RESPONSE', content: assistant, created_at }
+  ];
+  const path = join(logs, 'transcript.jsonl');
+  writeFileSync(path, steps.map(step => JSON.stringify(step)).join('\n'));
+
+  for (const dom of [
+    { user, assistant: 'I will read the build logs first.\n\n' + assistant },
+    { user, assistant: 'The build passed.\n...\nAll checks are green.' },
+    { user, assistant: 'I will inspect the logs.\n...\nAll checks are green.', stepIndex: 7 }
+  ]) {
+    assert.deepEqual(await resolveIntentTurns('intent', [dom], root), transcript, dom.assistant);
+  }
+  for (const dom of [
+    { user, assistant: 'A different state.\n...\nAll checks are green.' },
+    { user: 'A different question', assistant },
+    { user, assistant, stepIndex: 10 }
+  ]) {
+    const turns = [dom];
+    assert.equal(await resolveIntentTurns('intent', turns, root), turns);
+  }
+  writeFileSync(path, steps.slice(0, 2).map(step => JSON.stringify(step)).join('\n'));
+  const unfinished = [{ user, assistant: 'I will read the build logs first.', stepIndex: 7 }];
+  assert.equal(await resolveIntentTurns('intent', unfinished, root), unfinished);
+});
+
 test('intent transcript tail supersedes stale virtualized turns and falls back safely', async t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-intent-tail-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -880,10 +917,20 @@ test('intent transcript tail supersedes stale virtualized turns and falls back s
   appendFileSync(full, line(5, 'USER_INPUT', 'Newest prompt'));
   assert.deepEqual((await resolveIntentTurns('intent', dom, root)).at(-1), { user: 'Newest prompt', assistant: '', stepIndex: 5 });
   assert.strictEqual(await resolveIntentTurns('../intent', dom, root), dom);
-  rmSync(main);
-  symlinkSync(full, main, 'file');
   const tailOnly = join(root, 'tail-only');
   mkdirSync(join(tailOnly, 'brain'), { recursive: true });
   symlinkSync(join(root, 'brain', 'intent'), join(tailOnly, 'brain', 'intent'), process.platform === 'win32' ? 'junction' : 'dir');
   assert.strictEqual(await resolveIntentTurns('intent', dom, tailOnly), dom);
+  await t.test('rejects a symlink at the transcript file itself', async fileTest => {
+    const linkedLogs = join(root, 'brain', 'linked-intent', '.system_generated', 'logs');
+    mkdirSync(linkedLogs, { recursive: true });
+    try {
+      symlinkSync(full, join(linkedLogs, 'transcript.jsonl'), 'file');
+    } catch (error) {
+      if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+      fileTest.skip('Creating file symlinks requires privileges on this Windows host');
+      return;
+    }
+    assert.strictEqual(await resolveIntentTurns('linked-intent', dom, root), dom);
+  });
 });

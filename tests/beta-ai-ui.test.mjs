@@ -1125,7 +1125,9 @@ test('composer prediction sends the selected DOM turns and clears old suggestion
 });
 
 test('Composer refresh shares the toolbar, forces prediction, and exposes conversation diagnostics', async () => {
-  const harness = createHarness({ betaComposerPredict: true, betaPromptEnhance: true });
+  const generatedAt = '2026-06-01T20:57:46.000Z';
+  const contextAt = '2026-06-01T20:47:34.000Z';
+  const harness = createHarness({ betaComposerPredict: true, betaPromptEnhance: true }, { initialNow: Date.parse(generatedAt) });
   const { h, document, api, env, requests, flushMicrotasks, computedStyles } = harness;
   const editor = h('div', { contenteditable: 'true', role: 'textbox' });
   const model = h('button', { 'data-testid': 'model-selector-trigger' });
@@ -1170,7 +1172,8 @@ test('Composer refresh shares the toolbar, forces prediction, and exposes conver
 
   refresh.dispatchEvent({ type: 'mouseenter' });
   assert.equal(panel.hidden, false);
-  assert.match(panel.textContent, /待机/);
+  const badge = () => panel.querySelector('header .agy-predict-badge');
+  assert.equal(badge().getAttribute('data-state'), 'idle');
   document.dispatchEvent({ type: 'keydown', key: 'Escape', target: refresh });
   assert.equal(panel.hidden, true);
 
@@ -1186,19 +1189,30 @@ test('Composer refresh shares the toolbar, forces prediction, and exposes conver
   assert.equal(forced.params.turnId, requests[0].params.turnId);
   assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === requests[0].params.reqId));
   refresh.dispatchEvent({ type: 'focus' });
-  assert.match(panel.textContent, /预测中/);
+  assert.equal(badge().textContent, '预测中');
+  assert.equal(badge().getAttribute('data-state'), 'loading');
 
   pending[1]({
     ok: true,
     suggestion: 'Verify the updated tests',
-    meta: { source: 'transcript', turnCount: 1, contextChars: 30, durationMs: 12,
-      latestTurnAt: Date.parse('2026-06-01T02:03:04Z'), model: 'test-model', cached: false, forced: true }
+    meta: { source: 'transcript', turnCount: 2, contextChars: 3240, durationMs: 2000,
+      latestTurnAt: Date.parse(contextAt), model: 'deepseek-v4.1-flash', cached: false, forced: true }
   });
   pending[0]({ ok: true, suggestion: 'Stale suggestion' });
   await flushMicrotasks();
-  assert.match(panel.textContent, /就绪/);
-  assert.match(panel.textContent, /本地记录.*最新轮次.*test-model.*12 ms.*未命中.*手动刷新/);
-  assert.equal(panel.querySelectorAll('li').length, 1);
+  assert.equal(badge().textContent, '就绪');
+  assert.equal(badge().getAttribute('data-state'), 'ready');
+  const generated = panel.querySelector('header time');
+  const contextTime = panel.querySelector('.agy-predict-context time');
+  assert.equal(generated.getAttribute('datetime'), generatedAt);
+  assert.match(generated.textContent, /\(刚刚\)$/);
+  assert.equal(contextTime.getAttribute('datetime'), contextAt);
+  assert.match(contextTime.textContent, /\(10 ?分钟前\)$/);
+  assert.equal(panel.querySelector('.agy-predict-source').textContent, '本地记录');
+  assert.deepEqual(panel.querySelector('.agy-predict-meta').children.map(child => child.textContent),
+    ['2 轮', '3,240 字', 'deepseek-v4.1-flash', '2.0s']);
+  assert.equal(panel.querySelector('.agy-predict-model').getAttribute('title'), 'deepseek-v4.1-flash');
+  assert.deepEqual(panel.querySelector('li').children.slice(1).map(child => child.textContent), ['手动刷新', '就绪', '2.0s']);
   assert.doesNotMatch(panel.textContent, /Verify the updated tests|Update the tests|Stale suggestion/);
   assert.equal(editor.textContent, 'Existing draft');
   assert.equal(card.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
@@ -1206,7 +1220,7 @@ test('Composer refresh shares the toolbar, forces prediction, and exposes conver
   harness.setOptions({ language: 'en' });
   harness.emit();
   assert.equal(refresh.getAttribute('aria-label'), 'Refresh prediction');
-  assert.match(panel.textContent, /Ready.*Local transcript.*Latest turn.*Recent predictions.*Manual refresh/);
+  assert.match(panel.textContent, /Ready.*Latest context.*Local transcript.*Recent predictions.*Manual refresh/);
   const escape = { type: 'keydown', key: 'Escape', target: refresh };
   document.dispatchEvent(escape);
   assert.equal(escape.defaultPrevented, true);
@@ -1222,17 +1236,30 @@ test('Composer refresh shares the toolbar, forces prediction, and exposes conver
   harness.emit();
   refresh.dispatchEvent({ type: 'click' });
   await flushMicrotasks();
-  pending[2]({ ok: true, suggestion: '' });
+  pending[2]({ ok: true, suggestion: '', meta: { source: 'dom', turnCount: 1, contextChars: 323, durationMs: 12, cached: true } });
   await flushMicrotasks();
   refresh.dispatchEvent({ type: 'focus' });
-  assert.match(panel.textContent, /No results/);
+  assert.equal(badge().getAttribute('data-state'), 'empty');
+  assert.match(panel.querySelector('.agy-predict-context').textContent, /Latest context.*Live page capture.*Conversation view/);
+  assert.deepEqual(panel.querySelector('.agy-predict-meta').children.map(child => child.textContent),
+    ['1 turn', '323 chars', '<0.1s', 'Cached']);
   refresh.dispatchEvent({ type: 'click' });
   await flushMicrotasks();
   pending[3]({ ok: false, error: 'Provider error fixture' });
   await flushMicrotasks();
-  assert.match(panel.textContent, /Failed/);
+  assert.equal(badge().getAttribute('data-state'), 'failed');
   assert.doesNotMatch(panel.textContent, /Provider error fixture/);
   assert.equal(panel.querySelectorAll('li').length, 3);
+
+  editor.textContent = '';
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  await flushMicrotasks();
+  pending[4]({ ok: true, suggestion: '' });
+  await flushMicrotasks();
+  assert.deepEqual(panel.querySelector('li').children.slice(1).map(child => child.textContent), ['Auto', 'No results', '<0.1s']);
 
   harness.setConvId('conv-2');
   harness.emit();
