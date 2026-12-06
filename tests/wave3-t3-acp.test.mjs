@@ -101,6 +101,7 @@ function createPanelsContext({ dashboard, settings = {}, language = 'zh-CN' } = 
     includeCliUsage: true,
     includeSafetyMonitor: false,
     includeT3Acp: false,
+    includeOrcaAcp: false,
     composerGitBar: false,
     multiAccount: false,
     ...settings
@@ -474,18 +475,19 @@ test('Settings unified extraUsageSources group and EventTable T3 pill/filter wor
   assert.ok(groupPanel, 'Unified extraUsageSources panel must render under features');
   const groupText = ui.textOf(groupHead) + ' ' + ui.textOf(groupPanel);
   assert.match(groupText, /合并统计其他来源用量/);
-  assert.match(groupText, /1 \/ 3/);
+  assert.match(groupText, /1 \/ 4/);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(groupText), false);
 
-  // All three sub-switches live inside the unified group and preserve legacy testids.
+  // All four sub-switches live inside the unified group and preserve legacy testids.
   assert.ok(ui.find(groupPanel, 'agy-setting-row-includeCliUsage'));
   assert.ok(ui.find(groupPanel, 'agy-setting-row-includeSafetyMonitor'));
   assert.ok(ui.find(groupPanel, 'agy-setting-row-includeT3Acp'));
+  assert.ok(ui.find(groupPanel, 'agy-setting-row-includeOrcaAcp'));
 
   ui.find(groupPanel, 'agy-setting-includeT3Acp').props.onCheckedChange(true);
   assert.equal(ui.currentOpts.includeT3Acp, true);
   tree = ui.renderSettings();
-  assert.match(ui.textOf(ui.find(tree, 'agy-setting-row-extraUsageSources')), /2 \/ 3/);
+  assert.match(ui.textOf(ui.find(tree, 'agy-setting-row-extraUsageSources')), /2 \/ 4/);
 
   // Settings search must match T3 Code ACP as well as group title and legacy sources.
   const searchInput = ui.find(tree, 'agy-settings-search');
