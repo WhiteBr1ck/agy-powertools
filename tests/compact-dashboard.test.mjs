@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
-import { decodeCompactRows, encodeCompactRows } from '../lib/dashboard.mjs';
+import { decodeCompactRows, encodeCompactRows, modelIdentity } from '../lib/dashboard.mjs';
 import { COMPACT_DASHBOARD_MIN_ROWS, nativeSource, startNativeIntegration } from '../lib/native-host.mjs';
 
 test('encodeCompactRows and decodeCompactRows round-trip all JSON value types losslessly including absent vs null and empty arrays', () => {
@@ -222,4 +222,38 @@ test('native-ui loadDashboard sends compactRows when codec is present, unpacks c
   assert.deepEqual(res.requests, sampleReqs);
   assert.deepEqual(res.errors, sampleErrs);
   ctx.__agyPowertools.dispose();
+});
+
+test('decodeCompactRows avoids property deletion so decoded rows keep V8 fast properties, and modelIdentity returns isolated copies', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const rows = [
+    { id: 'r1', model: 'Gemini 4 Neon (XHigh)', optionalNum: 42, optionalStr: 'alpha', sharedStr: 'common' },
+    { id: 'r2', model: 'Gemini 4 Neon (XHigh)', optionalNum: 7, sharedStr: 'common' },
+    { id: 'r3', model: 'Claude Opus 5.5 (High)', optionalStr: 'alpha', sharedStr: 'common' },
+    { id: 'r4', model: 'Gemini 4 Neon (XHigh)', optionalNum: 9, optionalStr: 'beta', sharedStr: 'common' }
+  ];
+  const packed = encodeCompactRows(rows);
+  const decoded = decodeCompactRows(packed);
+  assert.deepEqual(decoded, rows);
+  assert.deepEqual(decoded.map(r => Object.keys(r)), rows.map(r => Object.keys(r)));
+
+  const fastCheck = spawnSync(process.execPath, [
+    '--allow-natives-syntax',
+    '--input-type=module',
+    '-e',
+    `import { encodeCompactRows, decodeCompactRows } from './lib/dashboard.mjs';
+     const rows = [
+       { id: 'a', num: 1, tag: 'x', extra: 'y' },
+       { id: 'b', num: 2, tag: 'x' },
+       { id: 'c', tag: 'x', extra: 'y' }
+     ];
+     const out = decodeCompactRows(encodeCompactRows(rows));
+     for (const r of out) { if (!%HasFastProperties(r)) process.exit(2); }`
+  ], { cwd: new URL('..', import.meta.url), windowsHide: true });
+  assert.equal(fastCheck.status, 0, 'decoded rows with omitted columns must remain in V8 fast-property mode');
+
+  const first = modelIdentity('Gemini 4 Neon (Extra High)');
+  first.id = 'mutated';
+  first.effort = 'mutated';
+  assert.deepEqual(modelIdentity('Gemini 4 Neon (Extra High)'), { id: 'gemini-4-neon', effort: 'xhigh' });
 });

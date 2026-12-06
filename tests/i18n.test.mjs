@@ -3651,3 +3651,106 @@ test('Antigravity 2.38.0 Settings additions localize across all 13 languages wit
     }
   }
 });
+
+test('TreeWalker rejects Powertools roots nested inside outer portal wrappers while still localizing native sibling portals', () => {
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const makeEl = ({ tag = 'div', attrs = {}, parent = null, children = [] } = {}) => {
+    const attrMap = new Map(Object.entries(attrs));
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      parentElement: parent,
+      parentNode: parent,
+      children,
+      childNodes: children,
+      isConnected: true,
+      matches(sel) {
+        return sel.split(',').map(s => s.trim()).some(part => {
+          const attrMatch = part.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+          if (attrMatch) {
+            const [, k, v] = attrMatch;
+            return v === undefined ? attrMap.has(k) : attrMap.get(k) === v;
+          }
+          return part.toLowerCase() === tag.toLowerCase();
+        });
+      },
+      closest(sel) {
+        for (let cur = el; cur; cur = cur.parentElement) {
+          if (cur.matches?.(sel)) return cur;
+        }
+        return null;
+      },
+      getAttribute: k => attrMap.get(k) ?? null,
+      setAttribute: (k, v) => attrMap.set(k, v),
+      hasAttribute: k => attrMap.has(k),
+      removeAttribute: k => attrMap.delete(k)
+    };
+    for (const c of children) {
+      c.parentElement = el;
+      c.parentNode = el;
+    }
+    return el;
+  };
+  const makeText = (val, parent = null) => ({
+    nodeType: 3,
+    nodeValue: val,
+    isConnected: true,
+    parentElement: parent,
+    parentNode: parent
+  });
+
+  const ptText = makeText('Settings');
+  const ptButton = makeEl({ tag: 'button', attrs: { title: 'Send' }, children: [ptText] });
+  const ptRoot = makeEl({ attrs: { 'data-agy-powertools-root': 'quick-popover' }, children: [ptButton] });
+  const nativeText = makeText('Settings');
+  const nativeDiv = makeEl({ children: [nativeText] });
+  const portalWrapper = makeEl({ attrs: { 'data-radix-popper-content-wrapper': '' }, children: [ptRoot, nativeDiv] });
+
+  let observerCb = null;
+  let visitedPtSubtree = false;
+  const document = {
+    nodeType: 9,
+    body: portalWrapper,
+    createTreeWalker(root, _what, filter) {
+      const queue = [];
+      const walk = n => {
+        if (n !== root && n.nodeType === 1) {
+          const res = filter?.acceptNode?.(n) ?? 1;
+          if (res === 2) return;
+          if (n === ptButton) visitedPtSubtree = true;
+          queue.push(n);
+        } else if (n.nodeType === 3) {
+          if (n === ptText) visitedPtSubtree = true;
+          queue.push(n);
+        }
+        for (const child of n.childNodes || []) walk(child);
+      };
+      walk(root);
+      let idx = 0;
+      return { nextNode: () => queue[idx++] || null };
+    },
+    querySelectorAll: () => []
+  };
+
+  const ctx = vm.createContext({
+    document,
+    NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 },
+    MutationObserver: class { constructor(cb) { observerCb = cb; } observe() {} disconnect() {} },
+    __agyToZhTw: toZhTw,
+    __agyInitialSettings: { language: 'zh-CN' }
+  });
+  vm.runInContext(source, ctx);
+
+  assert.equal(visitedPtSubtree, false, 'TreeWalker must FILTER_REJECT [data-agy-powertools-root] inside portal wrappers');
+  assert.equal(ptText.nodeValue, 'Settings', 'Powertools portal text must stay untouched');
+  assert.equal(ptButton.getAttribute('title'), 'Send', 'Powertools portal attributes must stay untouched');
+  assert.equal(nativeText.nodeValue, '设置', 'Native sibling inside portal wrapper must still localize');
+
+  // Dynamic portal insertion via MutationObserver also skips Powertools subtree
+  nativeText.nodeValue = 'Settings';
+  observerCb?.([{ target: { nodeType: 1, closest: () => null }, addedNodes: [portalWrapper], removedNodes: [] }]);
+  assert.equal(visitedPtSubtree, false);
+  assert.equal(ptText.nodeValue, 'Settings');
+  assert.equal(nativeText.nodeValue, '设置');
+  ctx.__agyLocalization.dispose();
+});

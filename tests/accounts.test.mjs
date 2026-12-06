@@ -8803,3 +8803,42 @@ test('Issue #393 & hideClaudeQuota: sidebar switcher shows compact reset countdo
     }
   }
 });
+
+test('QuickPopover skips rendering heavy Overview/Heatmap subtree while closed under native Popover (HC), preserves content during dismissal animation, and unmounts after exit', () => {
+  let dashboardReads = 0;
+  let closeTimerFn = null;
+  const now = Date.now();
+  const sampleDash = {
+    requests: [{ id: 'q-1', conversationId: 'c1', timestampMs: now - 5000, model: 'Gemini 4 Neon (High)', inputTokens: 500, cacheReadTokens: 1500, outputTokens: 120, costUsd: 0.01, status: 'success' }]
+  };
+  const Popover = props => ({ type: 'native-popover', props, children: props.children });
+  const ui = createPanelHarness(null, { multiAccount: false, titlebarQuickPanel: true, language: 'zh-CN' }, {
+    Popover,
+    dashboard: () => { dashboardReads++; return sampleDash; },
+    setTimeout: (fn, ms) => { if (ms === 220) closeTimerFn = fn; return 77; }
+  });
+
+  const closedTree = ui.renderQuickPopover();
+  assert.ok(ui.find(closedTree, 'agy-quick-popover'), 'JC shell stays mounted for native Popover anchor');
+  assert.equal(ui.find(closedTree, 'agy-usage-heatmap'), null, 'Cold-closed QuickPopover must not render Overview/Heatmap');
+  assert.equal(dashboardReads, 0, 'Cold-closed QuickPopover must not read or summarize dashboard rows on background ticks');
+
+  const rootPopover = ui.findAll(closedTree, n => n.type === 'native-popover')[0];
+  rootPopover.props.onOpenChange(true);
+  const openTree = ui.renderQuickPopover();
+  assert.ok(ui.find(openTree, 'agy-usage-heatmap'), 'Open QuickPopover renders Overview and Heatmap');
+  assert.ok(dashboardReads > 0);
+
+  // During 220ms dismissal exit animation, content stays mounted so card width/height do not collapse
+  ui.findAll(openTree, n => n.type === 'native-popover')[0].props.onOpenChange(false);
+  const dismissingTree = ui.renderQuickPopover();
+  assert.ok(ui.find(dismissingTree, 'agy-usage-heatmap'), 'Dismissing QuickPopover keeps content mounted until exit animation finishes');
+
+  // Once exit timer fires, background ticks stop re-rendering Overview/Heatmap again
+  assert.equal(typeof closeTimerFn, 'function');
+  closeTimerFn();
+  dashboardReads = 0;
+  const postExitTree = ui.renderQuickPopover();
+  assert.equal(ui.find(postExitTree, 'agy-usage-heatmap'), null, 'Post-exit QuickPopover unmounts heavy body');
+  assert.equal(dashboardReads, 0, 'Post-exit closed QuickPopover skips background dashboard reads');
+});
