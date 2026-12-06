@@ -31,6 +31,7 @@ import {
   resolveVerifiedLocalFilePath,
   isWindowsRunnableFile,
   openLocalFile,
+  revealWindowsFileViaShellApi,
   copyLocalFile,
   readLocalFileForAttach,
   parseFileUriAnchor,
@@ -724,13 +725,20 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
       calls.push({ cmd, args, opts: restOpts });
       return { unref() {} };
     };
+    // The shell API is tried first on win32 reveals; here it fails, so every
+    // reveal falls back to explorer.exe exactly as before (#427).
+    const psCalls = [];
+    const fakeRunCommand = (cmd, args, opts) => {
+      psCalls.push({ cmd, args, opts });
+      return { status: 1, stdout: '', stderr: '' };
+    };
 
     await openLocalFile(pathToFileURL(doc).href, { action: 'open', platform: 'win32', spawnProcess: fakeSpawn });
-    await openLocalFile(pathToFileURL(doc).href, { action: 'reveal', platform: 'win32', spawnProcess: fakeSpawn });
-    await openLocalFile(pathToFileURL(commaFile).href, { action: 'reveal', platform: 'win32', spawnProcess: fakeSpawn });
+    await openLocalFile(pathToFileURL(doc).href, { action: 'reveal', platform: 'win32', spawnProcess: fakeSpawn, runCommand: fakeRunCommand });
+    await openLocalFile(pathToFileURL(commaFile).href, { action: 'reveal', platform: 'win32', spawnProcess: fakeSpawn, runCommand: fakeRunCommand });
     await openLocalFile(pathToFileURL(doc).href, { action: 'reveal', platform: 'darwin', spawnProcess: fakeSpawn });
     await openLocalFile(pathToFileURL(doc).href, { action: 'reveal', platform: 'linux', spawnProcess: fakeSpawn });
-    await openLocalFile(pathToFileURL(script).href, { action: 'reveal', platform: 'win32', spawnProcess: fakeSpawn });
+    await openLocalFile(pathToFileURL(script).href, { action: 'reveal', platform: 'win32', spawnProcess: fakeSpawn, runCommand: fakeRunCommand });
 
     assert.deepEqual(calls[0], { cmd: 'explorer.exe', args: [doc], opts: { detached: true, stdio: 'ignore' } });
     assert.deepEqual(calls[1], { cmd: 'explorer.exe', args: [`/select,"${doc}"`], opts: { detached: true, stdio: 'ignore', windowsVerbatimArguments: true } });
@@ -744,6 +752,7 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
       action: 'reveal',
       platform: 'win32',
       spawnProcess: fakeSpawn,
+      runCommand: fakeRunCommand,
       exists: () => true,
       stat: () => ({ isDirectory: () => false })
     });
@@ -758,6 +767,7 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
       action: 'reveal',
       platform: 'win32',
       spawnProcess: fakeSpawn,
+      runCommand: fakeRunCommand,
       exists: () => true,
       stat: () => ({ isDirectory: () => false })
     });
@@ -772,6 +782,7 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
       action: 'reveal',
       platform: 'win32',
       spawnProcess: fakeSpawn,
+      runCommand: fakeRunCommand,
       exists: () => true,
       stat: () => ({ isDirectory: () => true })
     });
@@ -781,6 +792,17 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
       opts: { detached: true, stdio: 'ignore' }
     });
 
+    // The shell API was attempted only for the genuine Windows drive path
+    // (the Linux tmpdir paths are not drive letters, and UNC paths and
+    // drive roots never reach PowerShell); the attempt ran PowerShell with
+    // the SHOpenFolderAndSelectItems snippet, then fell back to explorer.
+    assert.equal(psCalls.length, 1);
+    assert.equal(psCalls[0].cmd, 'powershell.exe');
+    assert.deepEqual(psCalls[0].args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
+    assert.match(psCalls[0].args[3], /SHOpenFolderAndSelectItems/);
+    assert.match(psCalls[0].args[3], /AgyShellReveal/);
+    assert.match(psCalls[0].args[3], /demo-/);
+
     assert.equal(isWindowsRunnableFile(script), true);
     assert.equal(isWindowsRunnableFile(doc), false);
     await assert.rejects(() => openLocalFile(pathToFileURL(script).href, { action: 'open', platform: 'win32', spawnProcess: fakeSpawn }), /可能直接执行/);
@@ -788,6 +810,55 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('openLocalFile reveal uses the Windows shell API first and skips explorer.exe on success (#427)', async () => {
+  const spawnCalls = [];
+  const fakeSpawn = (cmd, args) => {
+    spawnCalls.push({ cmd, args });
+    return { unref() {} };
+  };
+  const psCalls = [];
+  const okRunCommand = (cmd, args, opts) => {
+    psCalls.push({ cmd, args, opts });
+    return { status: 0, stdout: '', stderr: '' };
+  };
+
+  // A genuine Windows path (the Linux tmpdir paths in the dispatch test are
+  // not drive letters, so they never reach PowerShell).
+  const res = await openLocalFile('file:///D:/work/demo.txt', {
+    action: 'reveal',
+    platform: 'win32',
+    spawnProcess: fakeSpawn,
+    runCommand: okRunCommand,
+    exists: () => true,
+    stat: () => ({ isDirectory: () => false })
+  });
+  assert.deepEqual(res, { ok: true, path: 'D:\\work\\demo.txt' });
+  assert.equal(psCalls.length, 1);
+  assert.equal(psCalls[0].cmd, 'powershell.exe');
+  assert.match(psCalls[0].args[3], /SHOpenFolderAndSelectItems/);
+  assert.match(psCalls[0].args[3], /demo\.txt/);
+  assert.equal(spawnCalls.length, 0, 'explorer.exe must not spawn when the shell API succeeds');
+});
+
+test('revealWindowsFileViaShellApi only runs PowerShell for safe drive-letter paths (#427)', () => {
+  const seen = [];
+  const ok = (cmd, args) => { seen.push(args[3]); return { status: 0, stdout: '', stderr: '' }; };
+  assert.equal(revealWindowsFileViaShellApi('C:\\work\\demo.txt', { runCommand: ok }), true);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /C:\\work\\demo\.txt/);
+  // Single quotes are doubled so the path stays one PowerShell string.
+  assert.equal(revealWindowsFileViaShellApi("C:\\a'b.txt", { runCommand: ok }), true);
+  assert.match(seen[1], /C:\\a''b\.txt/);
+  // Failures and unsafe paths never spawn PowerShell.
+  assert.equal(revealWindowsFileViaShellApi('C:\\work\\demo.txt', { runCommand: () => ({ status: 1, stdout: '', stderr: '' }) }), false);
+  assert.equal(revealWindowsFileViaShellApi('C:\\work\\demo.txt', { runCommand: () => ({ status: 0, error: new Error('boom'), stdout: '', stderr: '' }) }), false);
+  assert.equal(revealWindowsFileViaShellApi('C:\\work\\demo.txt', { runCommand: () => { throw new Error('spawn failed'); } }), false);
+  assert.equal(revealWindowsFileViaShellApi('\\\\server\\share\\demo.txt', { runCommand: ok }), false);
+  assert.equal(revealWindowsFileViaShellApi('C:\\bad\npath.txt', { runCommand: ok }), false);
+  assert.equal(revealWindowsFileViaShellApi('', { runCommand: ok }), false);
+  assert.equal(seen.length, 2, 'only the two safe paths reached PowerShell');
 });
 
 test('copyLocalFile runs asynchronously across platforms with safe URI encoding', async () => {

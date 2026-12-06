@@ -447,14 +447,23 @@ test('Windows direct launcher helpers inspect, create, reveal, remove, guard unr
     assert.equal(inspected.optIn, true);
     assert.equal(inspected.iconUpToDate, true);
 
-    // Reveal opens Explorer selecting the shortcut
+    // Reveal opens Explorer selecting the shortcut. The mocked shortcut path
+    // is a POSIX tmpdir path, not a Windows drive letter, so the shell API
+    // guard (#427) rejects it without invoking PowerShell and Explorer is
+    // used directly; the shell-API-first wiring is covered in
+    // tests/launcher.test.mjs with genuine drive-letter paths.
     const revealCalls = [];
+    const revealPsCalls = [];
     const revealed = revealWindowsDirectLauncher({
       platform: 'win32',
       home,
       dataDir,
       sandbox: true,
       env: {},
+      runCommand(cmd, args, opts) {
+        revealPsCalls.push({ cmd, args, opts });
+        return { status: 1, stdout: '', stderr: '' };
+      },
       spawnProcess(cmd, args, opts) {
         revealCalls.push({ cmd, args, opts });
         return { on() {}, unref() {} };
@@ -462,6 +471,7 @@ test('Windows direct launcher helpers inspect, create, reveal, remove, guard unr
     });
     assert.equal(revealed.ok, true);
     assert.equal(revealed.revealed, true);
+    assert.equal(revealPsCalls.length, 0);
     assert.equal(revealCalls.length, 1);
     assert.equal(revealCalls[0].cmd, 'explorer.exe');
     const expectedSelectPath = /^[a-zA-Z]:[\\/]/.test(expectedShortcut)
