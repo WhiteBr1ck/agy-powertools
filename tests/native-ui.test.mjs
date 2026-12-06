@@ -16854,3 +16854,55 @@ test('chunked RPC replies reassemble end-to-end, dashboard uses 30s timeout and 
   await assert.rejects(() => disposed, /已断开/);
   assert.equal(p.context.__agyPowertoolsReceiveChunk, undefined);
 });
+
+test('Boundary isolates non-page errors from status.healthy and recovers page errors on retry or route change', () => {
+  const p = page(true);
+  p.context.location = { pathname: '/powertools', search: '' };
+  p.context.console = { error() {} };
+  p.context.React = {
+    Component: class {
+      constructor(props) { this.props = props; }
+      setState(patch) { this.state = { ...this.state, ...patch }; }
+    },
+    createElement: (type, props, ...children) => ({ type, props, children })
+  };
+  let pageRender = null;
+  p.context.__agyPanels = () => ({ Page: () => 'ok-page', dispose() {} });
+  p.context.__agyNativeAdapter.installPage = fn => { pageRender = fn; return true; };
+  vm.runInContext(source, p.context);
+
+  assert.equal(typeof pageRender, 'function');
+  const boundaryEl = pageRender();
+  const BoundaryClass = boundaryEl.type;
+
+  // 1. Non-page Boundary does not poison global status.healthy
+  const widgetInst = new BoundaryClass({ page: false, children: 'widget' });
+  widgetInst.state = { ...widgetInst.state, ...BoundaryClass.getDerivedStateFromError() };
+  widgetInst.componentDidCatch(new Error('widget boom'));
+  assert.equal(widgetInst.render(), null);
+  assert.equal(p.context.__agyPowertools.status.healthy, true);
+
+  // 2. Page Boundary records renderError, renders retry button, and recovers on click
+  const pageInst = new BoundaryClass({ page: true, children: 'page-body' });
+  pageInst.state = { ...pageInst.state, ...BoundaryClass.getDerivedStateFromError() };
+  pageInst.componentDidCatch(new Error('page boom'));
+  assert.equal(p.context.__agyPowertools.status.healthy, false);
+  assert.equal(p.context.__agyPowertools.status.error, 'page boom');
+  const fallback = pageInst.render();
+  const retryBtn = fallback.children.find(ch => ch?.props?.['data-testid'] === 'agy-boundary-retry');
+  assert.ok(retryBtn);
+  retryBtn.props.onClick();
+  assert.equal(pageInst.state.failed, false);
+  assert.equal(p.context.__agyPowertools.status.healthy, true);
+  assert.equal(pageInst.render(), 'page-body');
+
+  // 3. Page Boundary also auto-recovers on route change in componentDidUpdate
+  pageInst.state = { ...pageInst.state, ...BoundaryClass.getDerivedStateFromError() };
+  pageInst.componentDidCatch(new Error('transient route boom'));
+  assert.equal(p.context.__agyPowertools.status.healthy, false);
+  p.context.location.pathname = '/c/conv-next';
+  pageInst.componentDidUpdate();
+  assert.equal(pageInst.state.failed, false);
+  assert.equal(p.context.__agyPowertools.status.healthy, true);
+  p.context.__agyPowertools.dispose();
+});

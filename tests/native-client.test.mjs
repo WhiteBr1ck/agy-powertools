@@ -1997,3 +1997,52 @@ test('running conversations expose named real side questions with individual sta
   summaries['sq-run'].terminationReason = 2;
   assert.deepEqual(Array.from(adapter.runningConversations()[0].sideQuestions, item => item.id), ['sq-wait']);
 });
+
+test('capabilities walks the React Fiber ancestor chain once per call', () => {
+  let queryCalls = 0;
+  let fiberReads = 0;
+  const reduxStore = {
+    getState: () => ({
+      userStatus: {
+        email: 'dev@example.com',
+        name: 'Dev',
+        userTier: { id: 'pro', name: 'Pro' },
+        cascadeModelConfigData: { clientModelConfigs: [{ label: 'Gemini 4 Carbon', modelId: 'gemini-4-carbon' }] }
+      }
+    }),
+    dispatch() {}
+  };
+  const fiberRoot = {
+    tag: 10,
+    memoizedProps: { value: { store: reduxStore } },
+    return: {
+      tag: 10,
+      memoizedProps: { value: { cascadeContext: { state: { selectedModel: { label: 'Gemini 4 Carbon', contextWindowOptions: [200000] } } } } },
+      return: null
+    }
+  };
+  const element = {};
+  Object.defineProperty(element, '__reactFiber$singlewalk', {
+    enumerable: true,
+    get() {
+      fiberReads += 1;
+      return fiberRoot;
+    }
+  });
+  const context = vm.createContext({
+    document: {
+      querySelector: () => {
+        queryCalls += 1;
+        return element;
+      }
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  queryCalls = 0;
+  fiberReads = 0;
+  const caps = JSON.parse(JSON.stringify(context.__agyNativeAdapter.capabilities()));
+  assert.equal(caps.email, 'dev@example.com');
+  assert.equal(caps.model, 'Gemini 4 Carbon');
+  assert.equal(queryCalls, 1);
+  assert.equal(fiberReads, 1);
+});

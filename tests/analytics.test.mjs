@@ -1468,3 +1468,24 @@ test('unknown WAL stats bypass cached events and omit that database from disk wr
     syncBuiltinESMExports();
   }
 });
+
+test('refreshActive skips redundant db-events-cache dirty flushes and reuses cached event arrays when active conversation events are unchanged', async t => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-refresh-unchanged-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const id = 'active-unchanged';
+  const sec = Math.floor(Date.now() / 1000);
+  writeSyntheticConversationDb(profile, id, { requestId: 'req-1', inTok: 500, outTok: 80, sec });
+  const cachePath = join(profile, 'plugin_data', 'agy-powertools', 'db-events-cache.json');
+
+  const initial = usageDashboard(profile, { includeCli: false, force: true });
+  assert.equal(initial.requests.length, 1);
+  const initialCacheMtime = statSync(cachePath).mtimeMs;
+  const cachedReqId = initial.requests[0].id;
+
+  await new Promise(r => setTimeout(r, 25));
+  const refreshed = usageDashboard(profile, { includeCli: false, maxAgeMs: 0, refreshActive: true });
+  await flushPendingAnalyticsWrites();
+  assert.equal(refreshed.requests.length, 1);
+  assert.equal(refreshed.requests[0].id, cachedReqId);
+  assert.equal(statSync(cachePath).mtimeMs, initialCacheMtime);
+});
