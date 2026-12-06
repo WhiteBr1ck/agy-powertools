@@ -487,7 +487,7 @@ test('ComposerGitPill mounts cleanly above composer, deduplicates when native ne
     });
 
     vm.runInContext(nativeUiSrc, context);
-    return { context, gitCalls, intervals, mountedRoots, wrapper, card, textOf };
+    return { context, gitCalls, intervals, mountedRoots, wrapper, card, head, textOf };
   }
 
   // Case 1: Disabled (default) -> zero git.context calls and zero composer-git mount
@@ -512,6 +512,15 @@ test('ComposerGitPill mounts cleanly above composer, deduplicates when native ne
   assert.match(pillText, /工作树/);
   assert.equal(pillText.includes('复制分支'), false, 'Confusing copy-branch hover button must be removed');
   assert.equal(FORBIDDEN_DOTS.test(pillText), false);
+  const injectedCss = on.head.childNodes.map(n => n.textContent || '').join('\n');
+  assert.match(injectedCss, /\.agy-composer-git-root\{[^}]*overflow:hidden/);
+  assert.match(injectedCss, /\.agy-composer-git-pill\{[^}]*display:flex;flex-wrap:wrap;align-items:center;gap:2px 14px;width:100%;box-sizing:border-box/);
+  assert.match(injectedCss, /\.agy-composer-git-env\{[^}]*flex:0 0 auto/);
+  assert.match(injectedCss, /\.agy-composer-git-ws\{[^}]*flex:0 1 auto;overflow:hidden/);
+  assert.doesNotMatch(injectedCss, /\.agy-composer-git-ws\{[^}]*max-width:220px/);
+  assert.match(injectedCss, /\.agy-composer-git-trigger\{[^}]*max-width:100%;flex:0 1 auto;overflow:hidden/);
+  assert.doesNotMatch(injectedCss, /\.agy-composer-git-trigger\{[^}]*max-width:240px/);
+  assert.match(injectedCss, /\.agy-composer-git-name,\.agy-composer-git-branch\{min-width:0;/);
   // Dispose removes git pill cleanly
   on.context.__agyPowertools.dispose();
   assert.equal(gitRoot.unmounted, true);
