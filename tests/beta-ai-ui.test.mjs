@@ -2666,6 +2666,138 @@ test('Composer Prompt Enhancer stays aligned in the right toolbar when empty com
   assert.equal(document.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
 });
 
+test('Composer Prompt Enhancer escapes painted flex wrappers around Voice/Send/Stop buttons into the right toolbar row', async () => {
+  const harness = createHarness({
+    betaPromptEnhance: true,
+    betaComposerPredict: false,
+    betaThinkingTranslate: false
+  }, { useFakeTimers: true });
+  const { h, document, computedStyles } = harness;
+
+  const convView = h('div', { 'data-testid': 'conversation-view' });
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const inputBox = h('div', { 'data-testid': 'agent-input-box' }, editor);
+
+  const plusBtn = h('button', { type: 'button', 'aria-label': 'Add context' }, '+');
+  const modelBtn = h('button', { type: 'button', 'data-testid': 'model-selector-trigger' }, 'Gemini 4 Neon');
+  const leftGroup = h('div', { className: 'composer-left' }, plusBtn, modelBtn);
+
+  const turboBtn = h('button', { type: 'button' }, 'Turbo');
+  const micBtn = h('button', { type: 'button', 'aria-label': 'Dictate' }, 'Mic');
+  const voiceBtn = h('button', { type: 'button', 'aria-label': 'Start Voice mode' }, 'Voice');
+  const innerWrap = h('span', { className: 'voice-inner-flex' }, voiceBtn);
+  const voicePill = h('div', { className: 'voice-pill-shell' }, innerWrap);
+  const rightGroup = h('div', { className: 'composer-right' }, turboBtn, micBtn, voicePill);
+
+  const toolbarRow = h('div', { className: 'composer-toolbar' }, leftGroup, rightGroup);
+  const card = h('div', { className: 'surface-composer-card' }, inputBox, toolbarRow);
+  convView.appendChild(card);
+  document.body.appendChild(convView);
+
+  computedStyles.set(card, { display: 'flex', flexDirection: 'column' });
+  computedStyles.set(toolbarRow, { display: 'flex', flexDirection: 'row' });
+  computedStyles.set(leftGroup, { display: 'flex', flexDirection: 'row' });
+  computedStyles.set(rightGroup, { display: 'flex', flexDirection: 'row' });
+  computedStyles.set(voicePill, { display: 'flex', flexDirection: 'row', backgroundColor: 'rgb(0, 0, 0)', borderRadius: '9999px' });
+  computedStyles.set(innerWrap, { display: 'inline-flex', backgroundColor: 'rgba(0, 0, 0, 0)' });
+
+  const controller = harness.api.mountBetaAi(harness.env);
+
+  // 1. Escapes nested transparent inline-flex + painted pill shell into rightGroup right before voicePill
+  const bar = document.querySelector('[data-testid="agy-composer-enhance-bar"]');
+  const btn = document.querySelector('[data-testid="agy-composer-enhance-btn"]');
+  assert.ok(bar && btn);
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, voicePill);
+  assert.equal(voicePill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+  assert.equal(btn.disabled, true);
+
+  // 2a. Typing swaps voicePill -> painted flex sendPill: stays in rightGroup right before sendPill
+  const sendBtn = h('button', { type: 'button', 'data-testid': 'send-button', 'aria-label': 'Send message' }, 'Send');
+  const sendPill = h('div', { className: 'send-pill-shell' }, sendBtn);
+  computedStyles.set(sendPill, { display: 'flex', flexDirection: 'row', backgroundColor: 'rgb(0, 0, 0)', borderRadius: '9999px' });
+  rightGroup.removeChild(voicePill);
+  rightGroup.appendChild(sendPill);
+  editor.textContent = 'Fix layout';
+  document.dispatchEvent({ type: 'input', target: editor });
+  controller.sync();
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, sendPill);
+  assert.equal(sendPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+  assert.equal(btn.disabled, false);
+
+  // 2b. Running swaps sendPill -> painted flex stopPill: stays in rightGroup right before stopPill
+  const stopBtn = h('button', { type: 'button', 'data-testid': 'input-cancel-button', 'aria-label': 'Stop' }, 'Stop');
+  const stopPill = h('div', { className: 'stop-pill-shell' }, stopBtn);
+  computedStyles.set(stopPill, { display: 'flex', flexDirection: 'row', backgroundColor: 'rgb(0, 0, 0)', borderRadius: '9999px' });
+  rightGroup.removeChild(sendPill);
+  rightGroup.appendChild(stopPill);
+  harness.setRunning(true);
+  controller.sync();
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, stopPill);
+  assert.equal(stopPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+  assert.equal(btn.disabled, true);
+
+  // 3. When rightGroup contains only painted sendPill (no Turbo/Mic siblings), stays inside rightGroup instead of jumping to toolbarRow
+  harness.setRunning(false);
+  rightGroup.removeChild(stopPill);
+  rightGroup.removeChild(turboBtn);
+  rightGroup.removeChild(micBtn);
+  rightGroup.appendChild(sendPill);
+  controller.sync();
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, sendPill);
+  assert.equal(sendPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+
+  // 3b. Transparent CSS Color 4 / Tailwind zero box-shadow on rightGroup is NOT treated as a painted shell; border-only inner pill IS escaped
+  computedStyles.set(rightGroup, {
+    display: 'flex',
+    flexDirection: 'row',
+    backgroundColor: 'oklch(0 0 0 / 0)',
+    boxShadow: 'rgba(0, 0, 0, 0) 0px 0px 0px 0px'
+  });
+  const borderPill = h('div', { className: 'border-pill-shell' }, sendBtn);
+  computedStyles.set(borderPill, {
+    display: 'flex',
+    flexDirection: 'row',
+    backgroundColor: 'transparent',
+    borderTopWidth: '1px',
+    borderTopStyle: 'solid',
+    borderTopColor: 'rgb(200, 200, 200)'
+  });
+  rightGroup.removeChild(sendPill);
+  rightGroup.appendChild(borderPill);
+  controller.sync();
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, borderPill);
+  assert.equal(borderPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+
+  // 4. Flat single-row footer containing modelBtn and painted sendPill places enhance bar outside sendPill in flatFooter
+  sendPill.appendChild(sendBtn);
+  const flatFooter = h('div', { className: 'flat-footer' }, modelBtn, sendPill);
+  computedStyles.set(flatFooter, { display: 'flex', flexDirection: 'row' });
+  card.removeChild(toolbarRow);
+  card.appendChild(flatFooter);
+  controller.sync();
+  assert.equal(bar.parentElement, flatFooter);
+  assert.equal(bar.nextSibling, sendPill);
+  assert.equal(sendPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+
+  // 5. Non-flex block footer still escapes painted sendPill into blockFooter
+  const blockFooter = h('div', { className: 'block-footer' }, sendPill);
+  computedStyles.set(blockFooter, { display: 'block' });
+  card.removeChild(flatFooter);
+  card.appendChild(blockFooter);
+  controller.sync();
+  assert.equal(bar.parentElement, blockFooter);
+  assert.equal(bar.nextSibling, sendPill);
+  assert.equal(sendPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+
+  controller.dispose();
+  assert.equal(document.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+});
+
 function createEnhancementHarness(t, options = {}) {
   const harness = createHarness({ betaPromptEnhance: true, ...options }, { useFakeTimers: true });
   const { h, document, flushMicrotasks } = harness;
