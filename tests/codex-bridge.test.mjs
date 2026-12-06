@@ -1301,7 +1301,11 @@ test('runCodexExec resume uses rollout delta when turn.completed usage is thread
       now: () => {
         nowCalls += 1;
         return nowCalls === 1 ? 0 : 1000;
-      }
+      },
+      monotonicNow: (() => {
+        let monoCalls = 0;
+        return () => (monoCalls++ === 0 ? 0 : 1000);
+      })()
     });
 
     assert.equal(result.ok, true);
@@ -2089,4 +2093,59 @@ test('missing or unavailable Codex is quiet and the failed discovery is throttle
       spawnFn() { assert.fail('Absent CLI must not launch'); } });
     assert.equal(await missing({ ephemeral: true }), null);
   } finally { clean(); }
+});
+
+test('runCodexExec speedTps excludes startup latency and unioned parallel local tool intervals', async () => {
+  const tmp = makeTempDir('agy-codex-decode-tps-');
+  try {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.exitCode = null;
+    child.killed = false;
+    child.kill = () => { child.killed = true; };
+
+    let monoClock = 0;
+    const emitEventAt = (atMs, event) => {
+      monoClock = atMs;
+      child.stdout.write(`${JSON.stringify(event)}\n`);
+    };
+
+    child.stdin.end = (_data, _enc, cb) => {
+      setImmediate(() => {
+        if (typeof cb === 'function') cb(null);
+        // 500ms CLI cold startup before turn starts
+        emitEventAt(400, { type: 'thread.started', thread_id: 'thr_speed_union' });
+        emitEventAt(500, { type: 'turn.started' });
+        emitEventAt(700, { type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: 'Planning commands.' } });
+        // Two overlapping parallel local tools: [700..1500] and [900..1700] => union is 1000ms (not 1600ms)
+        emitEventAt(700, { type: 'item.started', item: { id: 'c1', type: 'command_execution' } });
+        emitEventAt(900, { type: 'item.started', item: { id: 'f1', type: 'file_change' } });
+        emitEventAt(1500, { type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'echo ok', exit_code: 0 } });
+        emitEventAt(1700, { type: 'item.completed', item: { id: 'f1', type: 'file_change', changes: [] } });
+        emitEventAt(2500, { type: 'item.completed', item: { id: 'a1', type: 'agent_message', text: 'Done.' } });
+        // Active turn window = 2500 - 500 = 2000ms; minus unioned local tools (1000ms) = 1000ms model generation -> 120 tok/s
+        emitEventAt(2500, { type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 120 } });
+        child.stdout.end();
+        child.exitCode = 0;
+        child.emit('close', 0);
+      });
+    };
+
+    const res = await runCodexExec({
+      binPath: join(tmp.dir, 'codex'),
+      prompt: 'Measure active generation speed',
+      cwd: tmp.dir,
+      spawnFn: () => child,
+      now: (() => { let c = 0; return () => (c++ === 0 ? 0 : 2500); })(),
+      monotonicNow: () => monoClock
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.durationMs, 2500);
+    assert.equal(res.speedTps, 120);
+  } finally {
+    tmp.clean();
+  }
 });

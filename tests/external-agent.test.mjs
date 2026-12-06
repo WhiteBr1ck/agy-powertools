@@ -4009,3 +4009,62 @@ test('direct API workers calibrate saved Gemini 4 Hydrogen none before sending r
   assert.equal(explicit.ok, true, explicit.error);
   assert.deepEqual(bodies[2].generationConfig.thinkingConfig, { thinkingLevel: 'XHIGH' });
 });
+
+test('direct API workers compute speedTps from SSE decode span rather than TTFT wall time and null out coalesced single-chunk streams', async t => {
+  const { dir } = makeTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalWorkerTarget: 'prov_sse::gpt-test'
+  }));
+  writeFileSync(join(dir, 'ai-providers.json'), JSON.stringify({
+    providers: [{
+      id: 'prov_sse',
+      name: 'SSE Fixture',
+      protocol: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      models: ['gpt-test']
+    }]
+  }));
+
+  let callIndex = 0;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const service = createExternalAgentService({
+    dataDir: dir,
+    fetcher: async () => {
+      callIndex += 1;
+      const encoder = new TextEncoder();
+      if (callIndex === 1) {
+        // Simulate TTFT delay before first token, then ~60ms streaming decode span across chunks
+        const stream = new ReadableStream({
+          async start(controller) {
+            await sleep(80);
+            controller.enqueue(encoder.encode('data: {"id":"chat_1","choices":[{"delta":{"content":"Hello "}}]}\n\n'));
+            await sleep(60);
+            controller.enqueue(encoder.encode(
+              'data: {"id":"chat_1","choices":[{"delta":{"content":"world"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":60}}\n\ndata: [DONE]\n\n'
+            ));
+            controller.close();
+          }
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      // Coalesced single-chunk SSE stream: no measurable decode span -> speedTps must be null (not fabricated from wall time)
+      const coalesced = [
+        'data: {"id":"chat_2","choices":[{"delta":{"content":"Coalesced"},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":40}}\n\n',
+        'data: [DONE]\n\n'
+      ].join('');
+      return new Response(coalesced, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+  });
+
+  const streamed = await service.runWorker({ prompt: 'Stream tokens', cwd: dir, enableProviderWebSearch: false });
+  assert.equal(streamed.ok, true, streamed.error);
+  assert.ok(typeof streamed.speedTps === 'number' && streamed.speedTps > 500, `expected decode-span speedTps excluding 80ms TTFT, got ${streamed.speedTps}`);
+
+  const resumed = await service.continueWorker({ sessionId: streamed.sessionId, prompt: 'Coalesced follow-up', cwd: dir, enableProviderWebSearch: false });
+  assert.equal(resumed.ok, true, resumed.error);
+  assert.equal(resumed.speedTps, null);
+});
