@@ -1,15 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { awaitUpdateWorkerGrant, recoverUpdateJob, runUpdateJob } from '../lib/update-manager.mjs';
+import { fileURLToPath } from 'node:url';
 
-try {
-  const planPath = process.argv[2];
-  const plan = JSON.parse(readFileSync(planPath, 'utf8'));
-  if (process.argv[3] === '--recover') await recoverUpdateJob(plan, planPath);
-  else {
-    if (process.platform === 'win32') await awaitUpdateWorkerGrant(plan, planPath);
-    await runUpdateJob(plan);
-  }
-} catch (error) {
-  console.error(error?.stack || error?.message || String(error));
-  process.exitCode = 1;
+const [major, minor] = String(process.versions.node || '').split('.').map(Number);
+if (!(major > 22 || (major === 22 && minor >= 13))) {
+  process.exit(72);
 }
+
+const { runUpdateWorkerCli } = await import('../lib/update-manager.mjs');
+const exitCode = await runUpdateWorkerCli(fileURLToPath(import.meta.url));
+if (exitCode !== 0) process.exitCode = exitCode;

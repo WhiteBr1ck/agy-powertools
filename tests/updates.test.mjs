@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
-import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicJson, installPlugin, maintenancePaths } from '../lib/lifecycle.mjs';
 import { collectPackage, encodePackage, releaseName, sha256 } from '../lib/package.mjs';
 import { waitForRuntime } from '../lib/runtime-control.mjs';
-import { awaitUpdateWorkerGrant, launchWindowsUpdateWorker, runUpdateJob, startUpdate, updateStatus } from '../lib/update-manager.mjs';
+import { awaitUpdateWorkerGrant, isSupportedUpdateNodeVersion, launchWindowsUpdateWorker, runUpdateJob, runUpdateWorkerCli, startUpdate, updateStatus } from '../lib/update-manager.mjs';
 import { checkForUpdates, compareVersions, createUpdateCheckStore, extractChangelogSection, extractReleaseNotesForLanguage, fetchLocalizedReleaseNotes, githubRepository, isSameMajorVersion } from '../lib/updates.mjs';
 
 test('release comparison uses version numbers and stable/prerelease ordering',()=>{
@@ -767,50 +767,357 @@ function workerFixture(t) {
 }
 
 test('Windows update launches static cmd via Explorer with Node fallback and waits for the matching ready file', async t => {
-  const { home, planPath, job, plan } = workerFixture(t);
+  const { home, paths, planPath, job, plan } = workerFixture(t);
   const bootstrapScripts = join(job, 'bootstrap', 'scripts');
   mkdirSync(bootstrapScripts, { recursive: true });
   const scriptPath = join(bootstrapScripts, 'update-worker.mjs');
   const cmdPath = join(bootstrapScripts, 'run-update-worker.cmd');
   writeFileSync(scriptPath, '');
   writeFileSync(cmdPath, '@echo off\r\n');
+  writeFileSync(join(paths.data, 'update-worker.log'), 'Error: stale previous log\n');
 
   // 1. Stale ready nonce times out across explorer-cmd and node-worker fallback without touching PowerShell
   const calls = [];
+  let workerStderr = '';
   const spawnProcess = (command, args, options) => {
     calls.push({ command, args, options });
     assert.doesNotMatch(command, /powershell/i);
     assert.equal(options.windowsHide, true);
     assert.equal(options.detached, true);
+    if (workerStderr && command === process.execPath) {
+      writeFileSync(join(paths.data, 'update-worker.log'), workerStderr);
+    }
     const child = new EventEmitter();
     child.unref = () => {};
     queueMicrotask(() => child.emit('exit', 0));
     return child;
   };
   const launch = (opts = {}) => launchWindowsUpdateWorker(scriptPath, planPath, home, {
-    spawnProcess, timeoutMs: 260, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--inspect', ANTIGRAVITY_CSRF_TOKEN: 'secret' }, ...opts
+    spawnProcess, timeoutMs: 260, env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      AGY_UPDATE_FROM_CMD: '1',
+      NODE_OPTIONS: '--inspect',
+      ANTIGRAVITY_CSRF_TOKEN: 'secret'
+    }, ...opts
   });
   atomicJson(join(job, 'worker-ready.json'), { pid: 1234, nonce: 'stale-job' });
-  await assert.rejects(launch(), /启动确认超时/);
+  await assert.rejects(launch(), /启动确认超时.*可能被安全软件拦截.*install\.ps1/);
   assert.equal(calls.length, 2);
   assert.match(calls[0].command, /explorer\.exe$/i);
   assert.deepEqual(calls[0].args, [cmdPath]);
   assert.equal(calls[0].options.env.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(calls[0].options.env.AGY_UPDATE_FROM_CMD, undefined);
+  assert.equal(calls[0].options.env.AGY_UPDATE_DETACH_SELF, undefined);
   assert.equal(calls[0].options.env.ANTIGRAVITY_CSRF_TOKEN, undefined);
   assert.equal(calls[1].command, process.execPath);
   assert.deepEqual(calls[1].args, [scriptPath, planPath]);
   assert.equal(calls[1].options.env.ELECTRON_RUN_AS_NODE, '1');
   assert.equal(calls[1].options.env.NODE_USE_ENV_PROXY, '0');
+  assert.equal(calls[1].options.env.AGY_UPDATE_DETACH_SELF, '1');
+  assert.equal(calls[1].options.env.AGY_UPDATE_FROM_CMD, undefined);
   assert.equal(calls[1].options.env.NODE_OPTIONS, undefined);
   assert.equal(calls[1].options.env.ANTIGRAVITY_CSRF_TOKEN, undefined);
 
-  // 2. Matching ready file succeeds on first explorer-cmd attempt
+  // 2. Worker log diagnostic replaces generic AV hint when startup writes stderr
+  workerStderr = 'Error: custom bootstrap failure\n';
+  await assert.rejects(launch({ useExplorerCmd: false }), /启动确认超时: Error: custom bootstrap failure/);
+  workerStderr = '';
+
+  // 3. Matching ready file succeeds on first explorer-cmd attempt
   calls.length = 0;
   const active = launch();
   atomicJson(join(job, 'worker-ready.json'), { pid: 1234, nonce: plan.lockNonce });
   assert.equal(await active, 1234);
   assert.equal(calls.length, 1);
   assert.match(calls[0].command, /explorer\.exe$/i);
+});
+
+test('runUpdateWorkerCli enforces Node >= 22.13, detaches hidden supervisor on Windows, and recovers crashed workers', async t => {
+  assert.equal(isSupportedUpdateNodeVersion('v18.20.4'), false);
+  assert.equal(isSupportedUpdateNodeVersion('20.12.2'), false);
+  assert.equal(isSupportedUpdateNodeVersion('22.12.0'), false);
+  assert.equal(isSupportedUpdateNodeVersion('v22.13.0'), true);
+  assert.equal(isSupportedUpdateNodeVersion('24.1.0'), true);
+
+  const scriptPath = resolve('scripts/update-worker.mjs');
+  const { planPath, paths } = workerFixture(t);
+
+  // 1. Old Node version exits 72 immediately without detaching or reading plan
+  const rejectSpawn = t.mock.fn(() => { throw new Error('must not spawn on old Node'); });
+  const oldCode = await runUpdateWorkerCli(scriptPath, {
+    planPath, platform: 'win32', nodeVersion: '20.11.1',
+    env: { AGY_UPDATE_FROM_CMD: '1' }, spawnProcess: rejectSpawn
+  });
+  assert.equal(oldCode, 72);
+  assert.equal(rejectSpawn.mock.callCount(), 0);
+
+  // 2. AGY_UPDATE_FROM_CMD and AGY_UPDATE_DETACH_SELF detach a hidden --supervise child and exit 0 immediately
+  for (const flag of ['AGY_UPDATE_FROM_CMD', 'AGY_UPDATE_DETACH_SELF']) {
+    const unref = t.mock.fn();
+    const spawnProcess = t.mock.fn(() => ({ pid: 4321, once: () => {}, unref }));
+    const exitProcess = t.mock.fn();
+    const supervise = t.mock.fn();
+    const code = await runUpdateWorkerCli(scriptPath, {
+      planPath, platform: 'win32', nodeVersion: '22.14.0',
+      env: { [flag]: '1', ELECTRON_RUN_AS_NODE: '1' },
+      execPath: process.execPath, spawnProcess, supervise, exitProcess
+    });
+    assert.equal(code, 0);
+    assert.equal(spawnProcess.mock.callCount(), 1);
+    assert.deepEqual(spawnProcess.mock.calls[0].arguments, [
+      process.execPath,
+      [scriptPath, planPath, '--supervise'],
+      { cwd: tmpdir(), detached: true, stdio: 'ignore', windowsHide: true, env: { ELECTRON_RUN_AS_NODE: '1' } }
+    ]);
+    assert.equal(unref.mock.callCount(), 1);
+    assert.deepEqual(exitProcess.mock.calls.map(c => c.arguments), [[0]]);
+    assert.equal(supervise.mock.callCount(), 0);
+  }
+
+  // 3. Detached spawn failure falls back inline to supervisor
+  const inlineSupervise = t.mock.fn(async () => 0);
+  const inlineExit = t.mock.fn();
+  const fallbackCode = await runUpdateWorkerCli(scriptPath, {
+    planPath, platform: 'win32', nodeVersion: '22.14.0',
+    env: { AGY_UPDATE_DETACH_SELF: '1', ELECTRON_RUN_AS_NODE: '1' },
+    spawnProcess: () => ({ once: () => {} }),
+    supervise: inlineSupervise,
+    exitProcess: inlineExit
+  });
+  assert.equal(fallbackCode, 0);
+  assert.equal(inlineExit.mock.callCount(), 0);
+  assert.equal(inlineSupervise.mock.callCount(), 1);
+
+  // 4. --supervise redirects worker stderr to update-worker.log and runs recoverJob if plan.json remains
+  const recoveredCalls = [];
+  const supCode = await runUpdateWorkerCli(scriptPath, {
+    planPath, mode: '--supervise', platform: 'win32', nodeVersion: '22.14.0',
+    env: { ELECTRON_RUN_AS_NODE: '1' },
+    spawnProcess: (_cmd, _args, opts) => {
+      if (typeof opts.stdio?.[2] === 'number') {
+        writeFileSync(opts.stdio[2], 'Error: simulated worker crash\n');
+      }
+      const child = new EventEmitter();
+      queueMicrotask(() => {
+        child.emit('spawn');
+        child.emit('exit', 1);
+      });
+      return child;
+    },
+    recoverJob: async (p, pp) => { recoveredCalls.push([p.lockNonce, pp]); }
+  });
+  assert.equal(supCode, 1);
+  assert.deepEqual(recoveredCalls, [['nonce', planPath]]);
+  assert.match(readFileSync(join(paths.data, 'update-worker.log'), 'utf8'), /Error: simulated worker crash/);
+});
+
+test('run-update-worker.cmd sets AGY_UPDATE_FROM_CMD and falls through past unsupported PATH node or broken agy-node.cmd', { skip: process.platform !== 'win32' }, t => {
+  const cmdSource = readFileSync(new URL('../scripts/run-update-worker.cmd', import.meta.url), 'utf8');
+  assert.match(cmdSource, /^set "AGY_UPDATE_FROM_CMD=1"/m);
+
+  const { job, planPath } = workerFixture(t);
+  const bootstrapScripts = join(job, 'bootstrap', 'scripts');
+  mkdirSync(bootstrapScripts, { recursive: true });
+  const cmdPath = join(bootstrapScripts, 'run-update-worker.cmd');
+  const workerPath = join(bootstrapScripts, 'update-worker.mjs');
+  const markerPath = join(job, 'selected-runtime.txt');
+  writeFileSync(cmdPath, cmdSource);
+  writeFileSync(workerPath, `
+    import { rmSync, writeFileSync } from 'node:fs';
+    writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({
+      fromCmd: process.env.AGY_UPDATE_FROM_CMD,
+      plan: process.argv[2]
+    }));
+    rmSync(process.argv[2], { force: true });
+  `);
+
+  // Broken agy-node.cmd (e.g. non-ASCII Windows username) must not abort before Antigravity.exe fallback
+  const fakeAppData = join(job, 'fake-appdata');
+  const fakeLocalAppData = join(job, 'fake-localappdata');
+  const fakeProgramFiles = join(job, 'fake-progfiles');
+  mkdirSync(join(fakeAppData, 'Antigravity', 'bin'), { recursive: true });
+  mkdirSync(join(fakeLocalAppData, 'Programs', 'antigravity'), { recursive: true });
+  mkdirSync(fakeProgramFiles, { recursive: true });
+  writeFileSync(join(fakeAppData, 'Antigravity', 'bin', 'agy-node.cmd'), '@exit /b 1\r\n');
+
+  const targetExe = join(fakeLocalAppData, 'Programs', 'antigravity', 'Antigravity.exe');
+  try {
+    linkSync(process.execPath, targetExe);
+  } catch {
+    copyFileSync(process.execPath, targetExe);
+  }
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+
+  const run = spawnSync(join(sysRoot, 'System32', 'cmd.exe'), ['/d', '/s', '/c', `""${cmdPath}" "${planPath}""`], {
+    encoding: 'utf8',
+    windowsHide: true,
+    windowsVerbatimArguments: true,
+    env: {
+      SystemRoot: sysRoot,
+      ComSpec: join(sysRoot, 'System32', 'cmd.exe'),
+      PATH: join(sysRoot, 'System32'),
+      TEMP: tmpdir(),
+      APPDATA: fakeAppData,
+      LOCALAPPDATA: fakeLocalAppData,
+      ProgramFiles: fakeProgramFiles,
+      'ProgramFiles(x86)': fakeProgramFiles
+    }
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  assert.equal(existsSync(markerPath), true, 'must fall through broken agy-node.cmd to Antigravity.exe');
+  const recorded = JSON.parse(readFileSync(markerPath, 'utf8'));
+  assert.equal(recorded.fromCmd, '1');
+});
+
+test('live Windows double-forked update node-worker survives ancestor taskkill /T /F (Antigravity 2.38+)', { skip: process.platform !== 'win32' }, async t => {
+  const { home, paths, job, planPath, plan } = workerFixture(t);
+  const managerUrl = new URL('../lib/update-manager.mjs', import.meta.url).href;
+  const bootstrapScripts = join(job, 'bootstrap', 'scripts');
+  mkdirSync(bootstrapScripts, { recursive: true });
+  const survivedFile = join(job, 'survived.txt');
+  const workerScript = join(bootstrapScripts, 'update-worker.mjs');
+  writeFileSync(workerScript, `
+    import { rmSync, writeFileSync } from 'node:fs';
+    import { fileURLToPath } from 'node:url';
+    import { awaitUpdateWorkerGrant, runUpdateWorkerCli } from ${JSON.stringify(managerUrl)};
+    const code = await runUpdateWorkerCli(fileURLToPath(import.meta.url), {
+      runJob: async () => {
+        await new Promise(r => setTimeout(r, 900));
+        writeFileSync(${JSON.stringify(survivedFile)}, 'survived');
+        rmSync(${JSON.stringify(planPath)}, { force: true });
+      },
+      awaitGrant: awaitUpdateWorkerGrant
+    });
+    if (code !== 0) process.exitCode = code;
+  `);
+
+  const pidOutFile = join(job, 'launched-worker.pid');
+  const sidecar = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { writeFileSync } from 'node:fs';
+    import { launchWindowsUpdateWorker } from ${JSON.stringify(managerUrl)};
+    const pid = await launchWindowsUpdateWorker(${JSON.stringify(workerScript)}, ${JSON.stringify(planPath)}, ${JSON.stringify(home)}, {
+      useExplorerCmd: false, timeoutMs: 8000
+    });
+    writeFileSync(${JSON.stringify(pidOutFile)}, String(pid));
+    setInterval(() => {}, 1000);
+  `], { stdio: 'ignore', windowsHide: true });
+
+  let workerPid = 0;
+  try {
+    const deadline = Date.now() + 8000;
+    while (!existsSync(pidOutFile) && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 40));
+    }
+    assert.equal(existsSync(pidOutFile), true, 'double-forked update worker must write ready handshake');
+    workerPid = Number(readFileSync(pidOutFile, 'utf8').trim());
+    assert.ok(Number.isInteger(workerPid) && workerPid > 0);
+    atomicJson(join(paths.data, 'update.lock'), { pid: workerPid, nonce: plan.lockNonce });
+    atomicJson(join(job, 'worker-grant.json'), { pid: workerPid, nonce: plan.lockNonce });
+
+    await new Promise(r => setTimeout(r, 150));
+    spawnSync('taskkill.exe', ['/PID', String(sidecar.pid), '/T', '/F'], { windowsHide: true });
+
+    const doneDeadline = Date.now() + 6000;
+    while (!existsSync(survivedFile) && Date.now() < doneDeadline) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.equal(existsSync(survivedFile), true, 'update worker must survive sidecar taskkill /T /F');
+    assert.equal(readFileSync(survivedFile, 'utf8'), 'survived');
+  } finally {
+    try { process.kill(sidecar.pid); } catch {}
+    if (workerPid) try { process.kill(workerPid); } catch {}
+  }
+});
+
+test('Windows Explorer worker detaches from cmd immediately and runs outside the launching process Job Object', { skip: process.platform !== 'win32' }, async t => {
+  const { home, planPath, job, paths, plan } = workerFixture(t);
+  const managerUrl = new URL('../lib/update-manager.mjs', import.meta.url).href;
+  const bootstrapScripts = join(job, 'bootstrap', 'scripts');
+  mkdirSync(bootstrapScripts, { recursive: true });
+  const worker = join(bootstrapScripts, 'update-worker.mjs');
+  writeFileSync(
+    join(bootstrapScripts, 'run-update-worker.cmd'),
+    readFileSync(new URL('../scripts/run-update-worker.cmd', import.meta.url), 'utf8')
+  );
+  const launcher = join(job, 'job-smoke-launcher.mjs');
+  const harness = join(job, 'job-smoke.ps1');
+  writeFileSync(worker, `
+    import { rmSync } from 'node:fs';
+    import { fileURLToPath } from 'node:url';
+    import { awaitUpdateWorkerGrant, runUpdateWorkerCli } from ${JSON.stringify(managerUrl)};
+    const code = await runUpdateWorkerCli(fileURLToPath(import.meta.url), {
+      awaitGrant: p => awaitUpdateWorkerGrant(p, process.argv[2], { timeoutMs: 6000 }),
+      runJob: async () => { rmSync(process.argv[2], { force: true }); }
+    });
+    if (code !== 0) process.exitCode = code;
+  `);
+  writeFileSync(launcher, `
+    import { launchWindowsUpdateWorker } from ${JSON.stringify(managerUrl)};
+    const pid = await launchWindowsUpdateWorker(${JSON.stringify(worker)}, ${JSON.stringify(planPath)}, ${JSON.stringify(home)});
+    console.log(pid);
+  `);
+  writeFileSync(harness, String.raw`
+param([string]$NodeExe, [string]$Launcher)
+$ErrorActionPreference = 'Stop'
+try {
+  $shell = New-Object -ComObject Shell.Application
+  if ($null -eq $shell.Windows().FindWindowSW(0, 0, 8, [ref]0, 1)) { exit 77 }
+} catch { exit 77 }
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class UpdateSmokeJob {
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool member);
+  [DllImport("kernel32.dll")]
+  public static extern bool CloseHandle(IntPtr handle);
+}
+'@
+$jobHandle = [UpdateSmokeJob]::CreateJobObject([IntPtr]::Zero, $null)
+if ($jobHandle -eq [IntPtr]::Zero) { throw 'Could not create the test Job Object' }
+try {
+  $current = Get-Process -Id $PID
+  if (-not [UpdateSmokeJob]::AssignProcessToJobObject($jobHandle, $current.Handle)) { exit 78 }
+  $workerPid = & $NodeExe $Launcher
+  if ($LASTEXITCODE -ne 0) { throw 'Update worker launch failed' }
+  $worker = Get-Process -Id ([int]$workerPid)
+  $member = $false
+  if (-not [UpdateSmokeJob]::IsProcessInJob($worker.Handle, $jobHandle, [ref]$member)) {
+    throw 'Could not query the worker Job Object membership'
+  }
+  if ($member) { throw 'Explorer worker inherited the launching Job Object' }
+  Write-Output $workerPid
+} finally {
+  [void][UpdateSmokeJob]::CloseHandle($jobHandle)
+}
+`);
+  const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness, process.execPath, launcher], {
+    encoding: 'utf8', windowsHide: true, timeout: 25000
+  });
+  if (result.status === 77) return t.skip('No interactive Explorer desktop in this session');
+  if (result.status === 78) return t.skip('The runner disallows a nested Job Object');
+  const logPath = join(paths.data, 'update-worker.log');
+  const log = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
+  assert.equal(result.status, 0, [result.error?.message, result.stderr, log].filter(Boolean).join('\n'));
+  const workerPid = Number(result.stdout.trim());
+  assert.ok(Number.isInteger(workerPid) && workerPid > 0);
+  atomicJson(join(paths.data, 'update.lock'), { pid: workerPid, nonce: plan.lockNonce });
+  atomicJson(join(job, 'worker-grant.json'), { pid: workerPid, nonce: plan.lockNonce });
+  for (let attempt = 0; attempt < 80; attempt++) {
+    try { process.kill(workerPid, 0); } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+      assert.equal(existsSync(planPath), false, 'The smoke worker must consume the grant before exiting');
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail('The smoke worker did not exit after the grant');
 });
 
 test('worker waits for a matching grant and checks that it owns the lock before running', async t => {
