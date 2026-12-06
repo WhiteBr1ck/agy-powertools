@@ -953,3 +953,67 @@ test('Issue #388: title auto-renamer makes zero ListConversations RPC calls whil
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('re-translates when a provisional target-language or URL title is later replaced by an auto-generated English title', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-provisional-'));
+  try {
+    let curNow = Date.parse('2026-12-06T10:00:00Z');
+    const startNow = curNow;
+    const store = new Map([
+      ['conv-zh-prompt', {
+        id: 'conv-zh-prompt',
+        metadata: { createTime: new Date(curNow + 1000).toISOString() },
+        annotations: { title: '' },
+        state: { summary: 'https://x.com/example/status/123 看下这个帖子' }
+      }]
+    ]);
+    let watchCb = null;
+    const watcher = { closed: false, unref() {}, on() {}, close() { this.closed = true; } };
+    const tickMicro = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); };
+
+    const renamer = createConversationTitleAutoRenamer({
+      getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: startNow, betaThinkingEngine: 'free' }),
+      translator: { async translate({ text }) { return { ok: true, text: `译:${text}` }; } },
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-prov' },
+      dataDir: dir,
+      conversationsDir: dir,
+      watchDir: (_p, _opts, cb) => { watchCb = cb; return watcher; },
+      pollIntervalMs: 4000,
+      now: () => curNow,
+      fetcher: async (url, init) => {
+        const method = String(url).split('/').pop();
+        const body = JSON.parse(init?.body || '{}');
+        if (method === 'ListConversations') return { ok: true, status: 200, async json() { return { conversations: [...store.values()] }; } };
+        if (method === 'GetConversation') return { ok: true, status: 200, async json() { return store.get(body.conversationId); } };
+        if (method === 'UpdateConversation') {
+          const conv = store.get(body.conversationId);
+          conv.annotations.title = body.annotations.title;
+          return { ok: true, status: 200, async json() { return conv; } };
+        }
+        throw new Error(`Unexpected ${method}`);
+      }
+    });
+
+    // 1. Initial poll sees provisional Chinese prompt -> skipped without permanently locking the conversation
+    renamer.sync();
+    await tickMicro();
+    assert.equal(store.get('conv-zh-prompt').annotations.title, '');
+
+    // 2. Antigravity later writes an auto-generated English title -> notifyActivity wakes and translates it
+    curNow += 5000;
+    store.get('conv-zh-prompt').annotations.title = 'Analyzing X Post Article';
+    assert.equal(renamer.notifyActivity('conv-zh-prompt'), true);
+    watchCb('change', 'conv-zh-prompt.pb');
+    curNow += 4000;
+    t.mock.timers.tick(4000);
+    await tickMicro();
+    assert.equal(store.get('conv-zh-prompt').annotations.title, '译:Analyzing X Post Article');
+
+    // 3. Once actually translated, subsequent activity is ignored and manual renames remain protected
+    assert.equal(renamer.notifyActivity('conv-zh-prompt'), false);
+    renamer.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
