@@ -1207,3 +1207,214 @@ test('Issue #388: title auto-renamer makes zero ListConversations RPC calls whil
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('provisional state.summary skips do not lock out auto-generated annotations.title and preserve zero idle polling once finalized', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-provisional-'));
+  try {
+    let curNow = Date.parse('2026-12-07T02:00:00Z');
+    const startNow = curNow;
+    const store = new Map([
+      ['conv-zh-then-en', {
+        id: 'conv-zh-then-en',
+        metadata: { createTime: new Date(curNow + 1000).toISOString() },
+        annotations: { title: '' },
+        state: { summary: 'https://github.com/example/repo 更新一下本机的这个插件' }
+      }],
+      ['conv-zh-then-zh', {
+        id: 'conv-zh-then-zh',
+        metadata: { createTime: new Date(curNow + 1000).toISOString() },
+        annotations: { title: '' },
+        state: { summary: '帮我查一下插件为什么没有自动翻译' }
+      }]
+    ]);
+    let listCalls = 0;
+    const updates = [];
+    let watchCb = null;
+    const watcher = { closed: false, unref() {}, on() {}, close() { this.closed = true; } };
+    const tickMicro = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); };
+
+    const renamer = createConversationTitleAutoRenamer({
+      getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: startNow, betaThinkingEngine: 'free' }),
+      translator: { async translate({ text }) { return { ok: true, text: `译:${text}` }; } },
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-prov' },
+      dataDir: dir,
+      conversationsDir: dir,
+      watchDir: (_p, _opts, cb) => { watchCb = cb; return watcher; },
+      pollIntervalMs: 4000,
+      now: () => curNow,
+      fetcher: async (url, init) => {
+        const method = String(url).split('/').pop();
+        const body = JSON.parse(init?.body || '{}');
+        if (method === 'ListConversations') {
+          listCalls += 1;
+          return { ok: true, status: 200, async json() { return { conversations: [...store.values()] }; } };
+        }
+        if (method === 'GetConversation') return { ok: true, status: 200, async json() { return store.get(body.conversationId); } };
+        if (method === 'UpdateConversation') {
+          updates.push([body.conversationId, body.annotations.title]);
+          const conv = store.get(body.conversationId);
+          conv.annotations.title = body.annotations.title;
+          return { ok: true, status: 200, async json() { return conv; } };
+        }
+        throw new Error(`Unexpected ${method}`);
+      }
+    });
+
+    // 1. Initial poll sees provisional Chinese summaries -> marked provisional, triggers bounded retry
+    renamer.sync();
+    await tickMicro();
+    assert.equal(listCalls, 1);
+    assert.equal(store.get('conv-zh-then-en').annotations.title, '');
+    assert.equal(renamer.notifyActivity('conv-zh-then-en'), true);
+
+    // 2. Antigravity generates an English title for conv-zh-then-en and a Chinese title for conv-zh-then-zh
+    store.get('conv-zh-then-en').annotations.title = 'Updating Auto Commit Plugin';
+    store.get('conv-zh-then-zh').annotations.title = '自动翻译排查';
+    curNow += 4500;
+    t.mock.timers.tick(4500);
+    await tickMicro();
+
+    assert.equal(listCalls, 2);
+    assert.deepEqual(updates, [['conv-zh-then-en', '译:Updating Auto Commit Plugin']]);
+    assert.equal(store.get('conv-zh-then-zh').annotations.title, '自动翻译排查');
+
+    // 3. Both conversations are now finalized (non-provisional): subsequent writes trigger zero ListConversations RPCs
+    assert.equal(renamer.notifyActivity('conv-zh-then-en'), false);
+    assert.equal(renamer.notifyActivity('conv-zh-then-zh'), false);
+    watchCb('change', 'conv-zh-then-zh.db-wal');
+    curNow += 300_000;
+    t.mock.timers.tick(300_000);
+    await tickMicro();
+    assert.equal(listCalls, 2, 'Finalized Chinese and translated titles must return to zero idle RPC calls');
+
+    // 4. Summary-only provisional conversation that never gets annotations.title stops retrying after bounded cap
+    store.set('conv-never-explicit', {
+      id: 'conv-never-explicit',
+      metadata: { createTime: new Date(curNow + 1000).toISOString() },
+      annotations: { title: '' },
+      state: { summary: '永远没有生成标题的中文提问' }
+    });
+    watchCb('rename', 'conv-never-explicit.db');
+    curNow += 2000;
+    t.mock.timers.tick(2000);
+    await tickMicro();
+    const listBeforeCap = listCalls;
+    for (let i = 0; i < 8; i += 1) {
+      curNow += 35_000;
+      t.mock.timers.tick(35_000);
+      await tickMicro();
+    }
+    assert.ok(listCalls - listBeforeCap <= 6, `Expected bounded provisional retries (<= 6), got ${listCalls - listBeforeCap}`);
+    const listAtCap = listCalls;
+    curNow += 300_000;
+    t.mock.timers.tick(300_000);
+    await tickMicro();
+    assert.equal(listCalls, listAtCap, 'Must stay completely idle after provisional retry cap is exhausted');
+
+    renamer.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('provisional state.summary race with annotations.title and legacy v1 state self-heal on next poll', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-race-v1-'));
+  try {
+    const startMs = Date.parse('2026-12-07T01:00:00Z');
+    const statePath = join(dir, 'title-translate-state.json');
+
+    // Legacy v1 state file has a prematurely skipped Chinese summary whose annotations.title is now English,
+    // plus a finalized Chinese title that should remain untranslated and upgrade to v2 non-provisional.
+    writeFileSync(statePath, JSON.stringify({
+      version: 1,
+      enabledSince: startMs,
+      processed: [
+        {
+          id: 'legacy-missed-en',
+          title: '现在commit是将所有的更改一起commit，能否改成仅将本次对话的更改commit？',
+          translatedTitle: '现在commit是将所有的更改一起commit，能否改成仅将本次对话的更改commit？',
+          processedAt: startMs + 2000
+        },
+        {
+          id: 'legacy-final-zh',
+          title: '已有中文正式标题',
+          translatedTitle: '已有中文正式标题',
+          processedAt: startMs + 3000
+        }
+      ]
+    }), 'utf8');
+
+    const store = new Map([
+      ['legacy-missed-en', {
+        id: 'legacy-missed-en',
+        metadata: { createTime: new Date(startMs + 500).toISOString() },
+        annotations: { title: 'Selective Git Commit Control' },
+        state: { summary: '现在commit是将所有的更改一起commit，能否改成仅将本次对话的更改commit？' }
+      }],
+      ['legacy-final-zh', {
+        id: 'legacy-final-zh',
+        metadata: { createTime: new Date(startMs + 600).toISOString() },
+        annotations: { title: '已有中文正式标题' },
+        state: { summary: '原始提问' }
+      }],
+      ['race-summary-to-title', {
+        id: 'race-summary-to-title',
+        metadata: { createTime: new Date(startMs + 5000).toISOString() },
+        annotations: { title: '' },
+        state: { summary: 'Failed to Push' }
+      }]
+    ]);
+
+    const updates = [];
+    const renamer = createConversationTitleAutoRenamer({
+      getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: startMs, betaThinkingEngine: 'free' }),
+      translator: {
+        async translate({ text }) {
+          // Simulate annotations.title arriving while translating provisional state.summary
+          if (text === 'Failed to Push') {
+            store.get('race-summary-to-title').annotations.title = 'Git Push Upstream Branch Mismatch';
+          }
+          return { ok: true, text: `译:${text}` };
+        }
+      },
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-v1' },
+      dataDir: dir,
+      pollIntervalMs: 0,
+      now: () => startMs + 10_000,
+      fetcher: async (url, init) => {
+        const method = String(url).split('/').pop();
+        const body = JSON.parse(init?.body || '{}');
+        if (method === 'ListConversations') return { ok: true, status: 200, async json() { return { conversations: [...store.values()] }; } };
+        if (method === 'GetConversation') return { ok: true, status: 200, async json() { return store.get(body.conversationId); } };
+        if (method === 'UpdateConversation') {
+          updates.push([body.conversationId, body.annotations.title]);
+          store.get(body.conversationId).annotations.title = body.annotations.title;
+          return { ok: true, status: 200, async json() { return store.get(body.conversationId); } };
+        }
+        throw new Error(`Unexpected ${method}`);
+      }
+    });
+
+    // Poll 1: heals legacy-missed-en, upgrades legacy-final-zh to non-provisional v2, and sees race-summary-to-title transition
+    const poll1 = await renamer.pollOnce();
+    assert.equal(poll1.renamed, 1);
+    assert.deepEqual(updates, [['legacy-missed-en', '译:Selective Git Commit Control']]);
+
+    // Poll 2: translates the newly landed annotations.title on race-summary-to-title instead of permanently locking it
+    const poll2 = await renamer.pollOnce();
+    assert.equal(poll2.renamed, 1);
+    assert.deepEqual(updates, [
+      ['legacy-missed-en', '译:Selective Git Commit Control'],
+      ['race-summary-to-title', '译:Git Push Upstream Branch Mismatch']
+    ]);
+
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'));
+    assert.equal(saved.version, 2);
+    const savedFinalZh = saved.processed.find(item => item.id === 'legacy-final-zh');
+    assert.equal(savedFinalZh?.provisional, undefined);
+    renamer.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
