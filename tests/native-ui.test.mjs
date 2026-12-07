@@ -17836,3 +17836,38 @@ test('PR #433 polish: defaults include accountPrivacyMode & externalAllowModelOv
 
   p.context.__agyPowertools.dispose();
 });
+
+test('Issue #447: composerHideVoiceButton toggles data-agy-hide-voice root attribute, injects safe CSS, and cleans up on dispose', async () => {
+  const p = page(true);
+  const settings = { enabled: true, composerHideVoiceButton: false };
+  p.context.__agyInitialSettings = settings;
+  let change;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => { change = env.change; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyPowertoolsHost = raw => {
+    const { id, method, settings: patch } = JSON.parse(raw);
+    if (method === 'settings.set') Object.assign(settings, patch);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { ...settings }));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const styleNode = p.nodes.find(n => 'agyDensityStyle' in (n.dataset || {}));
+  assert.match(styleNode?.textContent || '', /html\[data-agy-hide-voice\]/);
+  assert.match(styleNode?.textContent || '', /\[data-testid="voice-live-pill"\]/);
+  assert.match(styleNode?.textContent || '', /:not\(\.bg-red-600\)/);
+  assert.match(styleNode?.textContent || '', /:not\(:has\(\[data-testid="voice-end-button"\]\)\)/);
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-voice'), false);
+
+  await change({ composerHideVoiceButton: true });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-voice'), true);
+
+  await change({ enabled: false });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-voice'), false);
+
+  await change({ enabled: true });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-voice'), true);
+
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-voice'), false);
+});

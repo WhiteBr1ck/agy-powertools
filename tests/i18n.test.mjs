@@ -3806,3 +3806,107 @@ test('External ACP discovery UI strings localize across all 13 languages without
     }
   }
 });
+
+test('Issue #443 & #447: all Antigravity v2.38 start-screen greetings/personas and hide-voice UI strings localize across all 13 languages without forbidden dots', () => {
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const username = '赵发 软件';
+  const makeEl = (selectors) => ({
+    nodeType: 1,
+    isConnected: true,
+    closest(selector) { return selector.split(',').some(part => selectors.includes(part)) ? this : null; },
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    setAttribute() {},
+    removeAttribute() {}
+  });
+  const textNode = (nodeValue, parentElement) => ({ nodeType: 3, nodeValue, parentElement, isConnected: true });
+  const homeEl = makeEl(['.agy-home', 'h1']);
+  const actionBtn = makeEl(['[data-testid="suggested-actions-section"]', 'button']);
+  const replyEl = makeEl(['h1', 'button', '[data-testid="agent-response"]']);
+  const homeSuggestions = [
+    'Build me a web app',
+    'Add a Gemini feature to my app',
+    'Bring over my setup from other Agentic Developer Tools',
+    'Check a BigQuery table for anomalies',
+    'Build a dashboard from my sheet',
+    'Analyze user trends and retention cohorts',
+    'Query research databases for recent papers on a topic',
+    'Explore the proteins behind our 24-hour body clock.',
+    'Predict the functional impact of a genomic variant',
+    'Explore the synthesis of aspirin.',
+    'Build a page from my Figma design',
+    'Turn a screenshot into a web page',
+    'Write a design brief from my research',
+    'Set up my environment'
+  ];
+  const greetingInputs = [
+    `Good to see you, ${username}. What's next?`,
+    `Good to see you, ${username}. What\u2019s next?`,
+    `Good to see you. What's next?`,
+    `Hey ${username}, what should we build today?`,
+    'Hey there, what should we build today?',
+    'Welcome back. Where should we pick up?',
+    'Good to see you'
+  ];
+  const nodes = [
+    ...greetingInputs.map(g => textNode(g, homeEl)),
+    ...homeSuggestions.map(s => textNode(s, actionBtn)),
+    textNode(`Good to see you, ${username}. What's next?`, replyEl),
+    textNode('Build me a web app', replyEl)
+  ];
+  const originals = nodes.map(n => n.nodeValue);
+  const doc = {
+    nodeType: 9,
+    createTreeWalker() { let i = 0; return { nextNode: () => nodes[i++] || null }; },
+    querySelectorAll: () => []
+  };
+  const ctx = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyToZhTw: toZhTw
+  });
+  vm.runInContext(source, ctx);
+  const { uiText } = ctx.__agyI18n;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const pack = getLocalePack(lang);
+    ctx.__agyLocalePack = pack;
+    ctx.__agyLocalization.apply(lang, false, true);
+    const greetingOutputs = nodes.slice(0, greetingInputs.length).map(n => n.nodeValue);
+    const suggestionOutputs = nodes.slice(greetingInputs.length, greetingInputs.length + homeSuggestions.length).map(n => n.nodeValue);
+    const protectedOutputs = nodes.slice(-2).map(n => n.nodeValue);
+    assert.deepEqual(protectedOutputs, originals.slice(-2), `${lang}: agent-response text must stay untouched`);
+    if (lang === 'en') {
+      assert.deepEqual(greetingOutputs, greetingInputs);
+      assert.deepEqual(suggestionOutputs, homeSuggestions);
+    } else {
+      for (let i = 0; i < greetingInputs.length; i++) {
+        assert.notEqual(greetingOutputs[i], greetingInputs[i], `${lang}: untranslated greeting ${greetingInputs[i]}`);
+        assert.doesNotMatch(greetingOutputs[i], forbiddenDot, `${lang}: forbidden dot in greeting ${greetingOutputs[i]}`);
+        if (greetingInputs[i].includes(username)) {
+          assert.ok(greetingOutputs[i].includes(username), `${lang}: username must be preserved in ${greetingOutputs[i]}`);
+        }
+      }
+      for (let i = 0; i < homeSuggestions.length; i++) {
+        assert.notEqual(suggestionOutputs[i], homeSuggestions[i], `${lang}: untranslated suggestion ${homeSuggestions[i]}`);
+        assert.doesNotMatch(suggestionOutputs[i], forbiddenDot, `${lang}: forbidden dot in suggestion ${suggestionOutputs[i]}`);
+      }
+    }
+    const voiceLabel = uiText('隐藏输入框语音模式按钮', 'Hide composer voice mode button', lang);
+    const voiceDesc = uiText(
+      '默认关闭。隐藏对话输入框右下角的黑色语音模式按钮（语音通话进行中不受影响）。',
+      'Off by default. Hide the dark Voice mode pill button in the composer (active voice sessions remain visible).',
+      lang
+    );
+    assert.doesNotMatch(voiceLabel, forbiddenDot);
+    assert.doesNotMatch(voiceDesc, forbiddenDot);
+    if (lang !== 'en' && !lang.startsWith('zh')) {
+      assert.notEqual(voiceLabel, 'Hide composer voice mode button', `${lang}: missing Hide composer voice mode button`);
+      assert.notEqual(voiceDesc, 'Off by default. Hide the dark Voice mode pill button in the composer (active voice sessions remain visible).', `${lang}: missing Hide composer voice mode button desc`);
+    }
+  }
+  ctx.__agyLocalization.dispose();
+  assert.deepEqual(nodes.map(n => n.nodeValue), originals);
+});

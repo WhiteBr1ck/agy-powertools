@@ -2209,3 +2209,23 @@ test('Issue #422: externalAllowModelOverride defaults false, validates booleans,
   assert.equal(store.reset().externalAllowModelOverride, false);
   assert.equal(createSettingsStore(dir).get().externalAllowModelOverride, false);
 });
+
+test('Issue #447: composerHideVoiceButton defaults false, validates booleans, and stays portable across export/import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-hide-voice-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.composerHideVoiceButton, false);
+  assert.equal(store.get().composerHideVoiceButton, false);
+  assert.equal(store.set({ composerHideVoiceButton: true }).composerHideVoiceButton, true);
+  assert.equal(createSettingsStore(dir).get().composerHideVoiceButton, true);
+  assert.throws(() => store.set({ composerHideVoiceButton: 'yes' }), /设置/);
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(exported.settings.composerHideVoiceButton, true);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { composerHideVoiceButton: true }
+  });
+  assert.deepEqual(imported.patch, { composerHideVoiceButton: true });
+  assert.equal(store.reset().composerHideVoiceButton, false);
+});
