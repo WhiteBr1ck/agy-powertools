@@ -3686,6 +3686,23 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   assert.equal(trigger.getAttribute('aria-label'), '换一条建议');
   assert.deepEqual(footer.children, [model, send]);
 
+  const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
+  const extractRule = selector => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return styleCss.match(new RegExp(`${escaped}\\{([^}]*)\\}`))?.[1] || '';
+  };
+  const actionsRule = extractRule('.agy-beta-ghost-overlay .agy-ghost-actions');
+  assert.match(actionsRule, /(?:^|;)line-height:1(?:;|$)/);
+  assert.match(actionsRule, /(?:^|;)vertical-align:middle(?:;|$)/);
+  assert.match(actionsRule, /(?:^|;)position:relative(?:;|$)/);
+  assert.match(actionsRule, /(?:^|;)top:-1px(?:;|$)/);
+  assert.doesNotMatch(actionsRule, /(?:^|;)vertical-align:-[0-9.]+px(?:;|$)/);
+  for (const selector of ['.agy-beta-ghost-overlay .agy-ghost-tab', '.agy-ghost-refresh']) {
+    const rule = extractRule(selector);
+    assert.match(rule, /(?:^|;)height:18px(?:;|$)/);
+    assert.match(rule, /(?:^|;)margin:0(?:;|$)/);
+  }
+
   // Clicking inline refresh sends forceRefresh: true + previousSuggestion
   trigger.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
   await flushMicrotasks();
