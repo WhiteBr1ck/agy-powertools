@@ -284,6 +284,19 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
     assert.notEqual(withAccount.rev, remoteDash.rev);
     assert.equal(withAccount.remoteAccountTimeline.at(-1).email, 'ssh@example.test');
 
+    // The remote worker must search only the skipped prefix on explicit continuation.
+    const paddingLine = JSON.stringify({ type: 'GENERIC', content: 'x'.repeat(16 * 1024) }) + '\n';
+    writeFileSync(logsPath('conv-main'), paddingLine.repeat(512), { flag: 'a' });
+    const query = { query: 'homelab', conversationIds: ['conv-main'] };
+    const recent = await bridge.search('homelab', query);
+    assert.deepEqual(recent.results, []);
+    const older = await bridge.search('homelab', { ...query, olderOnly: true });
+    assert.deepEqual(older.results.map(item => item.stepIndex), [0]);
+    assert.equal(older.results[0].conversationId, 'conv-main');
+    const unscoped = await bridge.search('homelab', { query: 'homelab', olderOnly: true });
+    assert.equal(unscoped.scannedConversations, 0);
+    assert.deepEqual(unscoped.results, []);
+
   } finally {
     await bridge.close();
   }

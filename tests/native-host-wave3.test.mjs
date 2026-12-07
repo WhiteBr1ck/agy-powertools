@@ -132,10 +132,21 @@ test('local subagent polling caches a full batch by file stamp and sessions.sear
   assert.equal(updated.items['sub-0'].telemetry.stepCount, 2);
   assert.deepEqual(parseSessionData.mock.calls.slice(64).map(call => call.arguments[0]), ['sub-0', 'sub-1']);
 
-  const search = await mock.rpc(4, { method: 'sessions.search', query: '"hello"', conversationIds: ['sub-0'] });
+  const searchRequest = { method: 'sessions.search', query: '"hello"', conversationIds: ['sub-0'] };
+  const search = await mock.rpc(4, searchRequest);
   assert.equal(search.scannedConversations, 1);
   assert.equal(search.results[0].conversationId, 'sub-0');
   assert.equal(search.results[0].turnNumber, 1);
+  const paddingLine = JSON.stringify({ type: 'GENERIC', content: 'x'.repeat(16 * 1024) }) + '\n';
+  appendFileSync(transcripts.get('sub-0'), paddingLine.repeat(512));
+  const recent = await mock.rpc(5, { ...searchRequest, olderOnly: 'true' });
+  assert.deepEqual(recent.results, []);
+  assert.deepEqual(recent.olderConversationIds, ['sub-0']);
+  const older = await mock.rpc(6, { ...searchRequest, olderOnly: true, conversationIds: recent.olderConversationIds });
+  assert.deepEqual(older.results.map(item => [item.conversationId, item.stepIndex]), [['sub-0', 0]]);
+  const unscoped = await mock.rpc(7, { method: 'sessions.search', query: '"hello"', olderOnly: true });
+  assert.equal(unscoped.scannedConversations, 0);
+  assert.deepEqual(unscoped.results, []);
 });
 
 test('nativeSource parses cleanly with vm.Script, exports project dashboard helpers, and inlines auto-allow helpers', () => {
