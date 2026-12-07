@@ -152,6 +152,8 @@ test('portable allowlist rejects nested values and never exports WebDAV, proxy, 
   }
   assert.throws(() => portableSettings({ compact: { value: true } }, { strict: true }), { code: 'webdavSnapshot' });
   assert.throws(() => portableSettings({ proxyEnabled: true }, { strict: true }), { code: 'webdavSnapshot' });
+  assert.throws(() => portableSettings({ composerWorkingBeamThickness: 10 }, { strict: true }), { code: 'webdavSnapshot' });
+  assert.equal(portableSettings({ composerWorkingBeamThickness: 60 }, { strict: true }).composerWorkingBeamThickness, 60);
   assert.equal(portable.compact, DEFAULT_SETTINGS.compact);
 });
 

@@ -1429,7 +1429,7 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
     return expand(panels.Settings());
   };
 
-  const onTree = renderWith({ enabled: true, language: 'zh-CN', composerWorkingBeam: true, composerWorkingBeamPalette: 'quota', composerWorkingBeamSpeed: 125, sidebarRunningBeam: true, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'pulse-outside', sidebarRunningBeamSpeed: 150, sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarProjectLimit: 0 });
+  const onTree = renderWith({ enabled: true, language: 'zh-CN', composerWorkingBeam: true, composerWorkingBeamPalette: 'quota', composerWorkingBeamSpeed: 125, composerWorkingBeamThickness: 60, sidebarRunningBeam: true, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'pulse-outside', sidebarRunningBeamSpeed: 150, sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarProjectLimit: 0 });
   const panelStyleEl = document.head.children.find(el => el.dataset?.agyPanelStyle !== undefined);
   assert.ok(panelStyleEl);
   assert.match(panelStyleEl.textContent, /\.pt-bubble-panel\{padding:12px 12px 14px;/);
@@ -1464,6 +1464,10 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   const composerSpeedSlider = onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-speed-slider');
   assert.equal(composerSpeedSlider?.props?.value, 125);
   assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-speed-value')), '1.25x');
+  assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-composerWorkingBeamThickness'));
+  const composerThicknessSlider = onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-thickness-slider');
+  assert.equal(composerThicknessSlider?.props?.value, 60);
+  assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-thickness-value')), '60%');
   assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-sidebarRunningBeamSpeed'));
   const sbSpeedSlider = onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-speed-slider');
   assert.equal(sbSpeedSlider?.props?.value, 150);
@@ -1494,12 +1498,14 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   assert.equal(onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-sync')?.props?.['aria-pressed'], true);
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-neon').props.onClick();
   composerSpeedSlider.props.onChange({ target: { value: '175' } });
+  composerThicknessSlider.props.onChange({ target: { value: '50' } });
   sbSpeedSlider.props.onChange({ target: { value: '75' } });
   assert.deepEqual(JSON.parse(JSON.stringify(changes)), [
     { sidebarRunningBeamStyle: 'pulse-inner' },
     { sidebarRunningBeamStyle: 'sweep' },
     { sidebarRunningBeamPalette: 'neon' },
     { composerWorkingBeamSpeed: 175 },
+    { composerWorkingBeamThickness: 50 },
     { sidebarRunningBeamSpeed: 75 }
   ]);
   const prevBtn = onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-preview-toggle');

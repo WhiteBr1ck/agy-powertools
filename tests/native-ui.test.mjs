@@ -1612,6 +1612,8 @@ test('composerWorkingBeam cross-fades with ComposerQuotaHalo when active and sta
   assert.equal(activeQuota.props['data-dimmed'], 'true');
   assert.equal(activeBeam.props['data-active'], 'true');
   assert.equal(activeBeam.props['data-speed'], '100');
+  assert.equal(activeBeam.props['data-thickness'], '100');
+  assert.equal(activeBeam.props.style, undefined);
 
   // 4. Issue #127 Part A: composerWorkingBeamSpeed updates live via haloSig and SVG fallback uses --agy-beam-speed CSS var
   const beforeSpeedRenders = renderedTrees.length;
@@ -1619,6 +1621,21 @@ test('composerWorkingBeam cross-fades with ComposerQuotaHalo when active and sta
   assert.ok(renderedTrees.length > beforeSpeedRenders, 'haloSig must re-render when composerWorkingBeamSpeed changes');
   assert.equal(findById(renderNode(renderedTrees.at(-1)), 'agy-composer-working-beam').props['data-speed'], '175');
   assert.match(source, /\.agy-beam-fallback-arc\{animation:agy-beam-dash calc\(2\.8s \/ var\(--agy-beam-speed,1\)\) linear infinite\}/);
+
+  // 5. composerWorkingBeamThickness updates live via haloSig, expands canvas padding when > 100%, and drives WebGL u_thickness
+  const beforeThicknessRenders = renderedTrees.length;
+  await capturedPanelsEnv.change({ composerWorkingBeamThickness: 50 });
+  assert.ok(renderedTrees.length > beforeThicknessRenders, 'haloSig must re-render when composerWorkingBeamThickness changes');
+  const thinBeam = findById(renderNode(renderedTrees.at(-1)), 'agy-composer-working-beam');
+  assert.equal(thinBeam.props['data-thickness'], '50');
+  assert.equal(thinBeam.props.style, undefined);
+  await capturedPanelsEnv.change({ composerWorkingBeamThickness: 175 });
+  const thickBeam = findById(renderNode(renderedTrees.at(-1)), 'agy-composer-working-beam');
+  assert.equal(thickBeam.props['data-thickness'], '175');
+  assert.deepEqual({ ...thickBeam.props.style }, { inset: '-10px', width: 'calc(100% + 20px)', height: 'calc(100% + 20px)' });
+  assert.match(source, /uniform float u_thickness;/);
+  assert.match(source, /gl\.uniform1f\(loc\.thickness, thickness\);/);
+  assert.match(source, /strokeWidth: Number\(\(2 \* clampedThickness\)\.toFixed\(2\)\)/);
 
   p.context.__agyPowertools.dispose();
   assert.ok(unmounted >= 1);
