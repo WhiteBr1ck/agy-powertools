@@ -1791,3 +1791,99 @@ test('running conversations expose named real side questions with individual sta
   summaries['sq-run'].terminationReason = 2;
   assert.deepEqual(Array.from(adapter.runningConversations()[0].sideQuestions, item => item.id), ['sq-wait']);
 });
+
+test('conversation annotation actions call updateConversationAnnotations with positional cascadeIds array and runtime bindings', async () => {
+  const calls = [];
+  const summaries = {
+    'conv-rename-1': { summary: 'Old Title', lastModifiedTime: { seconds: 1700000100n } }
+  };
+  const reduxStore = { getState: () => ({ trajectorySummaries: { summaries } }), dispatch() {} };
+  const service = {
+    forkConversation() {},
+    async updateConversationAnnotations(ids, annotations, mergeAnnotations) {
+      assert.ok(Array.isArray(ids), 'cascadeIds must be an array of strings');
+      calls.push({ ids: [...ids], annotations, mergeAnnotations });
+    }
+  };
+  const element = {
+    '__reactFiber$fixture': {
+      tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } },
+      return: { tag: 10, type: {}, memoizedProps: { value: service }, return: null }
+    }
+  };
+  const context = vm.createContext({
+    document: { querySelector: () => element },
+    __agyNativeBindings: {
+      YF: { ConversationAnnotationsSchema: 'ann-schema' },
+      Wb: (schema, value) => ({ $schema: schema, ...value })
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  const renameRes = await adapter.renameConversation('conv-rename-1', '  New Title  ');
+  assert.deepEqual(JSON.parse(JSON.stringify(renameRes)), { ok: true, title: 'New Title' });
+  assert.deepEqual(calls[0], {
+    ids: ['conv-rename-1'],
+    annotations: { $schema: 'ann-schema', title: 'New Title' },
+    mergeAnnotations: true
+  });
+
+  const unreadRes = await adapter.setConversationUnread('conv-rename-1', true);
+  assert.deepEqual(JSON.parse(JSON.stringify(unreadRes)), { ok: true, unread: true });
+  assert.deepEqual(calls[1], {
+    ids: ['conv-rename-1'],
+    annotations: { $schema: 'ann-schema', markedAsUnread: true },
+    mergeAnnotations: true
+  });
+
+  const readRes = await adapter.setConversationUnread('conv-rename-1', false);
+  assert.deepEqual(JSON.parse(JSON.stringify(readRes)), { ok: true, unread: false });
+  assert.deepEqual(calls[2].ids, ['conv-rename-1']);
+  assert.equal(calls[2].annotations.$schema, 'ann-schema');
+  assert.equal(calls[2].annotations.markedAsUnread, false);
+  assert.equal(typeof calls[2].annotations.lastUserViewTime?.seconds, 'bigint');
+  assert.equal(calls[2].mergeAnnotations, true);
+
+  const pinRes = await adapter.setConversationPinned('conv-rename-1', true);
+  assert.deepEqual(JSON.parse(JSON.stringify(pinRes)), { ok: true });
+  assert.deepEqual(calls[3], {
+    ids: ['conv-rename-1'],
+    annotations: { $schema: 'ann-schema', pinned: true },
+    mergeAnnotations: true
+  });
+
+  const archiveRes = await adapter.setConversationArchived('conv-rename-1', true);
+  assert.deepEqual(JSON.parse(JSON.stringify(archiveRes)), { ok: true });
+  assert.deepEqual(calls[4], {
+    ids: ['conv-rename-1'],
+    annotations: { $schema: 'ann-schema', archived: true },
+    mergeAnnotations: true
+  });
+
+  adapter.dispose();
+});
+
+test('updateConversationAnnotationsRpc resolves closure-scoped YF and Wb bindings from native-host wrapper', async () => {
+  const calls = [];
+  const service = {
+    forkConversation() {},
+    async updateConversationAnnotations(ids, annotations, mergeAnnotations) {
+      calls.push([ids, annotations, mergeAnnotations]);
+    }
+  };
+  const element = { '__reactFiber$fixture': { tag: 10, type: {}, memoizedProps: { value: service }, return: null } };
+  const source = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  const context = vm.createContext({ document: { querySelector: () => element } });
+  const wrapped = `(function({ YF, Wb }) {\n${source}\n})({ YF: { ConversationAnnotationsSchema: 'closure-schema' }, Wb: (s, v) => ({ $schema: s, ...v }) });`;
+  vm.runInContext(wrapped, context);
+
+  const res = await context.__agyNativeAdapter.renameConversation('conv-closure-1', 'Renamed via closure');
+  assert.deepEqual(JSON.parse(JSON.stringify(res)), { ok: true, title: 'Renamed via closure' });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [[
+    ['conv-closure-1'],
+    { $schema: 'closure-schema', title: 'Renamed via closure' },
+    true
+  ]]);
+  context.__agyNativeAdapter.dispose();
+});
