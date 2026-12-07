@@ -15661,3 +15661,177 @@ test('chunked RPC replies reassemble end-to-end, dashboard uses 30s timeout and 
   await assert.rejects(() => disposed, /已断开/);
   assert.equal(p.context.__agyPowertoolsReceiveChunk, undefined);
 });
+
+test('real sidebarMonitor retains blurred-finish chat after focus/switch even when running summary lags, and does not replay stale RPC execution after dismiss', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-focus-1';
+  let focused = true;
+  p.document.title = 'Antigravity';
+  p.document.hasFocus = () => focused;
+  const winListeners = new Map();
+  const addTo = (map, type, fn) => { if (!map.has(type)) map.set(type, []); map.get(type).push(fn); };
+  p.context.window = { addEventListener: (type, fn) => addTo(winListeners, type, fn) };
+
+  vm.runInContext(readFileSync(new URL('../lib/native-sidebar-monitor.js', import.meta.url), 'utf8'), p.context);
+  const realFactory = p.context.__agySidebarMonitor;
+  let realMonitor = null;
+  let noteViewedCalls = 0;
+  p.context.__agySidebarMonitor = env => {
+    realMonitor = realFactory(env);
+    const origNote = realMonitor.noteViewedFinished;
+    realMonitor.noteViewedFinished = (...args) => {
+      noteViewedCalls++;
+      return origNote(...args);
+    };
+    return realMonitor;
+  };
+
+  let execStatus = 2;
+  let summaryRunning = true;
+  const summaries = {
+    'conv-focus-1': { status: 2, summary: 'Focus Chat' },
+    'conv-other-unread': { status: 1, summary: 'Other Unread', annotations: { markedAsUnread: true } }
+  };
+  p.context.__agyNativeAdapter.store = () => ({ getState: () => ({ trajectorySummaries: { summaries } }) });
+  p.context.__agyNativeAdapter.executionState = cid => ({ conversationId: cid, status: cid === 'conv-focus-1' ? execStatus : 1, notFullyIdle: cid === 'conv-focus-1' && execStatus === 2 });
+  p.context.__agyNativeAdapter.runningConversations = () => (summaryRunning
+    ? [{ id: 'conv-focus-1', title: 'Focus Chat', projectId: 'p1', projectName: 'Proj', status: 'running', activeSubagents: 0, stepCount: 3, updatedAtMs: 1000 }]
+    : []);
+  // Mirror production collectUnreadEntries: running summary excludes conv-focus-1 from both unreadConversations and unreadCount
+  const collectUnread = (activeId, isFocused, extraIds) => {
+    const items = [{ id: 'conv-other-unread', title: 'Other Unread', projectId: 'p1', projectName: 'Proj', status: 'unread', activeSubagents: 0, stepCount: 1, updatedAtMs: 500 }];
+    if (extraIds) {
+      for (const id of extraIds) {
+        if (id === 'conv-focus-1' && !summaryRunning && !(id === activeId && isFocused)) {
+          items.push({ id, title: 'Focus Chat', projectId: 'p1', projectName: 'Proj', status: 'unread', activeSubagents: 0, stepCount: 3, updatedAtMs: 1000 });
+        }
+      }
+    }
+    return items;
+  };
+  p.context.__agyNativeAdapter.unreadConversations = collectUnread;
+  p.context.__agyNativeAdapter.unreadCount = (activeId, isFocused, extraIds) => collectUnread(activeId, isFocused, extraIds).length;
+  p.context.__agyNativeAdapter.conversationDirectory = () => ({
+    byId: { 'conv-focus-1': { id: 'conv-focus-1', title: 'Focus Chat', projectId: 'p1', projectName: 'Proj', archived: false, updatedAtMs: 1000 } }
+  });
+
+  let holdStateRpc = null;
+  let stateRev = 1;
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'state' && holdStateRpc) {
+      const release = holdStateRpc;
+      holdStateRpc = null;
+      release(() => p.context.__agyPowertoolsReceive(req.id, {
+        conversationId: req.conversationId,
+        stateRev: ++stateRev,
+        turns: [{ turnNumber: stateRev, prompt: 'Hi', assistantPreview: 'Done' }]
+      }));
+      return;
+    }
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') {
+        p.context.__agyPowertoolsReceive(req.id, { enabled: true, taskbarBadge: true, sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningGroupKeepRead: true });
+      } else if (req.method === 'state') {
+        p.context.__agyPowertoolsReceive(req.id, { conversationId: req.conversationId, stateRev: ++stateRev, turns: [] });
+      } else {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true });
+      }
+    });
+  };
+  p.context.__agyInitialSettings = { enabled: true, taskbarBadge: true, sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningGroupKeepRead: true };
+  let panelsEnv = null;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => { panelsEnv = env; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+
+  vm.runInContext(source, p.context);
+  await new Promise(r => setTimeout(r, 30));
+  assert.ok(realMonitor);
+  assert.equal(p.document.title, '(1) Antigravity');
+
+  // 1a. Lagging summary on blur-finish -> focus: unreadCount stays 1 -> 1 while summary lags; switch to conv-b BEFORE summary clears so only noteViewedFinished can retain conv-focus-1
+  focused = false;
+  for (const fn of winListeners.get('blur') || []) fn();
+  execStatus = 1;
+  await panelsEnv.refreshState();
+  assert.equal(p.document.title, '(1) Antigravity');
+  focused = true;
+  for (const fn of winListeners.get('focus') || []) fn();
+  assert.equal(p.document.title, '(1) Antigravity');
+  assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-focus-1')?.status, 'running');
+  p.context.location.pathname = '/c/conv-b';
+  summaryRunning = false;
+  summaries['conv-focus-1'] = { status: 1, summary: 'Focus Chat' };
+  realMonitor.sync(true);
+  assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-focus-1')?.status, 'read');
+  realMonitor.clearRetained('conv-focus-1');
+
+  // 1b. Idle summary on blur-finish -> focus: taskbar count rises to (2) then drops 2 -> 1 on focus, and conv-focus-1 settles as read
+  p.context.location.pathname = '/c/conv-focus-1';
+  execStatus = 2;
+  summaryRunning = true;
+  summaries['conv-focus-1'] = { status: 2, summary: 'Focus Chat' };
+  await panelsEnv.refreshState();
+  focused = false;
+  for (const fn of winListeners.get('blur') || []) fn();
+  execStatus = 1;
+  summaryRunning = false;
+  summaries['conv-focus-1'] = { status: 1, summary: 'Focus Chat' };
+  await panelsEnv.refreshState();
+  assert.equal(p.document.title, '(2) Antigravity');
+  focused = true;
+  for (const fn of winListeners.get('focus') || []) fn();
+  assert.equal(p.document.title, '(1) Antigravity');
+  assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-focus-1')?.status, 'read');
+  realMonitor.clearRetained('conv-focus-1');
+
+  // 2. switchedId consumes unfocusedFinishedIds when switching back into conv-focus-1 while focused
+  execStatus = 2;
+  summaryRunning = true;
+  summaries['conv-focus-1'] = { status: 2, summary: 'Focus Chat' };
+  await panelsEnv.refreshState();
+  focused = false;
+  for (const fn of winListeners.get('blur') || []) fn();
+  execStatus = 1;
+  await panelsEnv.refreshState();
+  p.context.location.pathname = '/c/conv-b';
+  focused = true;
+  await panelsEnv.refreshState();
+  p.context.location.pathname = '/c/conv-focus-1';
+  await panelsEnv.refreshState(); // switchedId consumes unfocusedFinishedIds while summary still lags
+  p.context.location.pathname = '/c/conv-b';
+  summaryRunning = false;
+  summaries['conv-focus-1'] = { status: 1, summary: 'Focus Chat' };
+  realMonitor.sync(true);
+  assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-focus-1')?.status, 'read');
+  realMonitor.clearRetained('conv-focus-1');
+
+  // 3. Stale RPC returning after in-flight foreground completion + explicit clearRetained must NOT replay old running execution or resurrect conv-focus-1
+  p.context.location.pathname = '/c/conv-focus-1';
+  execStatus = 2;
+  summaryRunning = true;
+  summaries['conv-focus-1'] = { status: 2, summary: 'Focus Chat' };
+  let finishHeldRpc = null;
+  holdStateRpc = done => { finishHeldRpc = done; };
+  const refreshPromise = panelsEnv.refreshState();
+  await new Promise(r => setTimeout(r, 10));
+  assert.ok(finishHeldRpc, 'state RPC should be in flight with old running execution');
+  // While RPC is in flight, turn completes, focus consumes it, and user clears/dismisses conv-focus-1
+  execStatus = 1;
+  summaryRunning = false;
+  summaries['conv-focus-1'] = { status: 1, summary: 'Focus Chat' };
+  for (const fn of winListeners.get('focus') || []) fn();
+  assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-focus-1')?.status, 'read');
+  realMonitor.clearRetained('conv-focus-1');
+  realMonitor.sync(true);
+  assert.equal(realMonitor.getGroupItems().some(i => i.id === 'conv-focus-1'), false);
+  // Now the stale RPC resolves; must NOT replay stale execution (status=2) or emit any extra noteViewedFinished on next focus
+  const callsBeforeStaleRpc = noteViewedCalls;
+  finishHeldRpc();
+  await refreshPromise;
+  for (const fn of winListeners.get('focus') || []) fn();
+  assert.equal(noteViewedCalls - callsBeforeStaleRpc, 0, 'stale RPC return must not trigger a duplicate completion notification');
+  assert.equal(realMonitor.getGroupItems().some(i => i.id === 'conv-focus-1'), false);
+
+  p.context.__agyPowertools.dispose();
+});

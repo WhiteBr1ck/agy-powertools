@@ -2729,3 +2729,299 @@ test('Issue #442: keep-read retains viewed /btw sub-rows, preserves /btw on pare
   assert.equal(monitor.RunningGroup(), null, 'Disabling keepRead must release retained /btw sub-rows');
   monitor.dispose();
 });
+
+test('RunningGroup locks active item FIFO order across updatedAtMs churn, preserves cross-tier order, and avoids directory rebuilds', () => {
+  const { document } = createMiniDom();
+  let collapsed = false, dirCalls = 0;
+  const context = vm.createContext({
+    document, setTimeout, clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useState: () => [collapsed, value => { collapsed = value; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const state = {
+    options: { enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: false, sidebarRunningGroupKeepRead: false, sidebarRunningBeam: true },
+    active: 'c1',
+    running: [],
+    unread: []
+  };
+  const monitor = context.__agySidebarMonitor({
+    document,
+    adapter: {
+      runningConversations: () => state.running,
+      unreadConversations: () => state.unread,
+      conversationDirectory: () => { dirCalls++; return { byId: {} }; }
+    },
+    options: () => state.options,
+    currentId: () => state.active,
+    isWindowFocused: () => true
+  });
+  const rowIds = () => collectNodes(monitor.RunningGroup())
+    .filter(n => n.props?.['data-testid'] === 'agy-sidebar-running-item')
+    .map(n => n.props['data-conversation-id']);
+
+  // Cold-start batch initializes by updatedAtMs descending
+  state.running = [
+    { id: 'c1', title: 'C1', status: 'running', updatedAtMs: 100 },
+    { id: 'c2', title: 'C2', status: 'running', updatedAtMs: 300 },
+    { id: 'c3', title: 'C3', status: 'running', updatedAtMs: 200 }
+  ];
+  assert.deepEqual(rowIds(), ['c2', 'c3', 'c1']);
+
+  // Repeated step/updatedAtMs churn must NOT reshuffle running rows; pure running skips conversationDirectory()
+  state.running = [
+    { id: 'c1', title: 'C1', status: 'running', updatedAtMs: 900 },
+    { id: 'c2', title: 'C2', status: 'running', updatedAtMs: 300 },
+    { id: 'c3', title: 'C3', status: 'running', updatedAtMs: 500 }
+  ];
+  monitor.sync(true);
+  assert.deepEqual(rowIds(), ['c2', 'c3', 'c1']);
+  assert.deepEqual([...monitor.getGroupItems()].map(i => i.id), ['c2', 'c3', 'c1']);
+  assert.equal(dirCalls, 0);
+
+  // Cross-tier priority (waiting > unread > stopping > running) is preserved, and returning restores FIFO slot
+  state.options.sidebarRunningGroupKeepUnread = true;
+  state.unread = [{ id: 'u1', title: 'U1', status: 'unread', updatedAtMs: 50 }];
+  state.running = [
+    { id: 'c1', title: 'C1', status: 'stopping', updatedAtMs: 950 },
+    { id: 'c2', title: 'C2', status: 'running', updatedAtMs: 300 },
+    { id: 'c3', title: 'C3', status: 'waiting', updatedAtMs: 500 },
+    { id: 'c4', title: 'C4', status: 'running', updatedAtMs: 9999 }
+  ];
+  assert.deepEqual(rowIds(), ['c3', 'u1', 'c1', 'c2', 'c4']);
+  state.unread = [];
+  state.running = [
+    { id: 'c1', title: 'C1', status: 'running', updatedAtMs: 950 },
+    { id: 'c2', title: 'C2', status: 'running', updatedAtMs: 300 },
+    { id: 'c3', title: 'C3', status: 'running', updatedAtMs: 500 },
+    { id: 'c4', title: 'C4', status: 'running', updatedAtMs: 9999 }
+  ];
+  assert.deepEqual(rowIds(), ['c2', 'c3', 'c1', 'c4']);
+
+  // Leaving running releases FIFO slot so restarting appends at end
+  state.running = state.running.filter(i => i.id !== 'c2');
+  assert.deepEqual(rowIds(), ['c3', 'c1', 'c4']);
+  state.running = [...state.running, { id: 'c2', title: 'C2', status: 'running', updatedAtMs: 99999 }];
+  assert.deepEqual(rowIds(), ['c3', 'c1', 'c4', 'c2']);
+
+  // Disabling sidebarRunningGroup while beam stays on resets order and pointerInGroup
+  state.unread = [{ id: 'u-ptr', title: 'Ptr', status: 'unread', updatedAtMs: 100 }];
+  state.running = [];
+  monitor.RunningGroup().props.onPointerEnter();
+  state.options.sidebarRunningGroup = false;
+  monitor.sync(true);
+  state.options.sidebarRunningGroup = true;
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.RunningGroup(), null);
+  monitor.dispose();
+});
+
+test('keep-read retains stale-route clicks, foreground finishes, pending summaries, lagging unread flashes, and excludes killed/archived', async () => {
+  const { document } = createMiniDom();
+  let collapsed = false;
+  const context = vm.createContext({
+    document, setTimeout, clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useState: () => [collapsed, value => { collapsed = value; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const state = {
+    options: { enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningGroupKeepRead: true, sidebarRunningBeam: true },
+    active: 'elsewhere',
+    focused: true,
+    running: [],
+    unread: [],
+    dirById: {},
+    summaries: {}
+  };
+  const monitor = context.__agySidebarMonitor({
+    document,
+    adapter: {
+      runningConversations: () => state.running,
+      unreadConversations: () => state.unread,
+      conversationDirectory: () => ({ byId: state.dirById }),
+      store: () => (state.summaries ? { getState: () => ({ trajectorySummaries: { summaries: state.summaries } }) } : null),
+      focusSideQuestion: () => true
+    },
+    options: () => state.options,
+    currentId: () => state.active,
+    isWindowFocused: () => state.focused,
+    navigateToConversation: () => {}
+  });
+  const nodes = id => collectNodes(monitor.RunningGroup()).filter(n => n.props?.['data-testid'] === id);
+
+  // 1. Stale-route double click: unread stays live for 2 syncs while route lags, then exits -> still retained as read
+  state.unread = [{ id: 'c-click', title: 'Click', status: 'unread', updatedAtMs: 200 }];
+  monitor.sync(true);
+  nodes('agy-sidebar-running-item')[0].props.onClick(monitorClick);
+  monitor.sync(true);
+  monitor.sync(true);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-click')?.status, 'read');
+
+  // 2. Settled read chat survives a lagging unread flash (both keepUnread=true and keepUnread=false)
+  state.unread = [{ id: 'c-click', title: 'Click', status: 'unread', updatedAtMs: 200 }];
+  monitor.sync(true);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-click')?.status, 'read');
+  state.options.sidebarRunningGroupKeepUnread = false;
+  state.unread = [{ id: 'c-click', title: 'Click', status: 'unread', updatedAtMs: 200 }];
+  monitor.sync(true);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-click')?.status, 'read');
+  state.options.sidebarRunningGroupKeepUnread = true;
+  monitor.clearRetained('c-click');
+
+  // 3. Foreground finish (focused active -> idle with status 1) and read -> running -> foreground finish
+  state.active = 'c-fg';
+  state.summaries['c-fg'] = { status: 2 };
+  state.running = [{ id: 'c-fg', title: 'FG', status: 'running', updatedAtMs: 300 }];
+  monitor.sync(true);
+  state.running = [];
+  state.summaries['c-fg'] = { status: 1 };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-fg')?.status, 'read');
+
+  // 4. Pending finish: missing / title-only / status:0 waits until explicit status:1 or terminal reason 2; non-terminal reason 4 drops
+  state.active = 'c-pf';
+  state.summaries['c-pf'] = { status: 2 };
+  state.running = [{ id: 'c-pf', title: 'PF', status: 'running', updatedAtMs: 310 }];
+  monitor.sync(true);
+  state.running = [];
+  delete state.summaries['c-pf'];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-pf'), false);
+  state.summaries['c-pf'] = { status: 0, summary: 'PF' };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-pf'), false);
+  state.summaries['c-pf'] = { status: 1, notFullyIdle: true, latestExecutorTerminationReason: 2 };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-pf')?.status, 'read');
+
+  state.active = 'c-r4';
+  state.summaries['c-r4'] = { status: 2 };
+  state.running = [{ id: 'c-r4', title: 'R4', status: 'running', updatedAtMs: 315 }];
+  monitor.sync(true);
+  state.running = [];
+  state.summaries['c-r4'] = { status: 1, notFullyIdle: true, latestExecutorTerminationReason: 4 };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-r4'), false);
+
+  // 5. noteViewedFinished carries viewed completion across active -> lagging unread -> idle
+  state.active = 'c-lag';
+  state.summaries['c-lag'] = { status: 2 };
+  state.running = [{ id: 'c-lag', title: 'Lag', status: 'running', updatedAtMs: 320 }];
+  monitor.sync(true);
+  assert.equal(monitor.noteViewedFinished('c-lag'), true);
+  state.active = 'elsewhere';
+  state.running = [];
+  state.unread = [{ id: 'c-lag', title: 'Lag', status: 'unread', updatedAtMs: 321 }];
+  monitor.sync(true);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-lag')?.status, 'read');
+
+  // 6. Killed, archived, and unfocused background exits never fabricate read (and killed drops retained /btw)
+  state.active = 'c-killed';
+  state.running = [{ id: 'c-killed', title: 'Killed', status: 'running', updatedAtMs: 330, sideQuestions: [{ id: 'kq-1', title: 'KQ', status: 'running' }] }];
+  monitor.sync(true);
+  state.running = [];
+  state.summaries['c-killed'] = { status: 1, killed: true };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-killed'), false);
+
+  state.active = 'c-bg';
+  state.focused = false;
+  state.summaries['c-bg'] = { status: 2 };
+  state.running = [{ id: 'c-bg', title: 'BG', status: 'running', updatedAtMs: 340 }];
+  monitor.sync(true);
+  state.running = [];
+  state.summaries['c-bg'] = { status: 1 };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-bg'), false);
+  monitor.dispose();
+});
+
+test('dismiss, clear-read, and clearRetained block stale resurrection while allowing explicit click or newer activity', async () => {
+  const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true });
+
+  // 1. Dismiss read item blocks stale same-round unread and late noteViewedFinished; explicit click or newer turn unlocks
+  state.active = 'elsewhere';
+  state.unread = [{ id: 'c-dis', title: 'Dis', status: 'unread', updatedAtMs: 400 }];
+  monitor.sync(true);
+  state.active = 'c-dis';
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-dis')?.status, 'read');
+  nodes('agy-sidebar-running-dismiss-read')[0].props.onClick(monitorClick);
+  assert.equal(monitor.noteViewedFinished('c-dis'), false);
+  state.active = 'elsewhere';
+  state.unread = [{ id: 'c-dis', title: 'Dis', status: 'unread', updatedAtMs: 400 }];
+  monitor.sync(true);
+  state.active = 'c-dis';
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-dis'), false);
+
+  // Explicit click on visible unread unlocks soft dismiss
+  state.active = 'elsewhere';
+  state.unread = [{ id: 'c-dis', title: 'Dis', status: 'unread', updatedAtMs: 400 }];
+  monitor.sync(true);
+  nodes('agy-sidebar-running-item')[0].props.onClick(monitorClick);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-dis')?.status, 'read');
+
+  // 2. Clear read cancels pending viewed intents while preserving running FIFO order and unseen /btw
+  state.active = 'elsewhere';
+  state.running = [
+    { id: 'r1', title: 'R1', status: 'running', updatedAtMs: 10 },
+    { id: 'r2', title: 'R2', status: 'running', updatedAtMs: 20 }
+  ];
+  state.unread = [{ id: 'c-pend', title: 'Pend', status: 'unread', updatedAtMs: 500 }];
+  monitor.sync(true);
+  nodes('agy-sidebar-running-item').find(n => n.props['data-conversation-id'] === 'c-pend').props.onClick(monitorClick);
+  state.active = 'c-pend';
+  nodes('agy-sidebar-running-clear-read')[0].props.onClick(monitorClick);
+  state.unread = [];
+  state.running = [
+    { id: 'r1', title: 'R1', status: 'running', updatedAtMs: 9999 },
+    { id: 'r2', title: 'R2', status: 'running', updatedAtMs: 20 }
+  ];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-pend'), false);
+  assert.deepEqual([...monitor.getGroupItems()].filter(i => i.status === 'running').map(i => i.id), ['r2', 'r1']);
+
+  // 3. Hard clearRetained on running chat blocks stale running/unread//btw replay until next step arrives
+  state.active = 'elsewhere';
+  state.running = [{ id: 'c-hard', title: 'Hard', status: 'running', stepCount: 5, updatedAtMs: 600, sideQuestions: [{ id: 'hq-1', title: 'HQ', status: 'running' }] }];
+  monitor.sync(true);
+  monitor.clearRetained('c-hard');
+  monitor.sync(true); // stale same-step snapshot must not resurrect /btw
+  state.running = [];
+  state.unread = [{ id: 'c-hard', title: 'Hard', status: 'unread', stepCount: 5, updatedAtMs: 650 }];
+  monitor.sync(true);
+  assert.equal(monitor.noteViewedFinished('c-hard'), false);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-hard'), false);
+
+  // Advancing stepCount unlocks cleanly
+  state.running = [{ id: 'c-hard', title: 'Hard', status: 'running', stepCount: 6, updatedAtMs: 650 }];
+  monitor.sync(true);
+  assert.equal(monitor.noteViewedFinished('c-hard'), true);
+  state.running = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-hard')?.status, 'read');
+  monitor.dispose();
+});
