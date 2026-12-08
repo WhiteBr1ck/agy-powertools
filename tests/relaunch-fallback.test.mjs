@@ -199,7 +199,16 @@ function createSidecarDomSandbox(html, { fetchImpl, clock = Date }) {
     URLSearchParams,
     location: { search: '?token=test-tok', reload() {} },
     document: {
+      hidden: false,
       documentElement: { lang: 'zh-CN' },
+      listeners: new Map(),
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      },
+      async trigger(type) {
+        for (const fn of this.listeners.get(type) || []) await fn();
+      },
       getElementById: id => elements.get(id) || null
     },
     navigator: { clipboard: { writeText: async () => {} } },
@@ -224,7 +233,7 @@ function createSidecarDomSandbox(html, { fetchImpl, clock = Date }) {
     }
   });
   vm.runInContext(scriptCode, ctx);
-  return { elements, timeouts, intervals };
+  return { elements, timeouts, intervals, document: ctx.document };
 }
 
 test('Paused sidecar card can re-enable Powertools and reveal restart without a debug connection', async t => {
@@ -1560,4 +1569,90 @@ test('native-host owns the account switch lock through preflight and relaunch, t
     globalThis.fetch = fetchBefore;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('renderAuxPaneHtml pauses background /api/status polling while hidden, resumes on visibilitychange, and stops hammering dead ports after 3 consecutive errors', async () => {
+  let statusCalls = 0;
+  let updateStatusCalls = 0;
+  let shouldFail = false;
+  const sandbox = createSidecarDomSandbox(renderAuxPaneHtml({ version: '2.20.0', language: 'en' }), {
+    async fetchImpl(url) {
+      if (url.startsWith('/api/status')) {
+        statusCalls++;
+        if (shouldFail) throw new Error('connect ECONNREFUSED 127.0.0.1:54321');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ healthy: true, enabled: true, language: 'en' })
+        };
+      }
+      if (url.startsWith('/api/update/check')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'available', version: '2.21.0', canInstall: true })
+        };
+      }
+      if (url.startsWith('/api/update/install')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'installing', version: '2.21.0' })
+        };
+      }
+      if (url.startsWith('/api/update/status')) {
+        updateStatusCalls++;
+        if (shouldFail) throw new Error('connect ECONNREFUSED 127.0.0.1:54321');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'installing', version: '2.21.0' })
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }
+  });
+  await new Promise(r => setImmediate(r));
+  assert.equal(statusCalls, 1, 'initial mount performs immediate forced poll');
+
+  const statusInterval = sandbox.intervals.find(i => i.ms === 3000);
+  assert.ok(statusInterval, '3000ms status interval registered');
+
+  // 1. Hidden Aux Pane skips background interval polls
+  sandbox.document.hidden = true;
+  await statusInterval.fn();
+  await statusInterval.fn();
+  assert.equal(statusCalls, 1, 'hidden document must skip background /api/status polls');
+
+  // 2. Becoming visible triggers immediate forced refresh
+  sandbox.document.hidden = false;
+  await sandbox.document.trigger('visibilitychange');
+  await new Promise(r => setImmediate(r));
+  assert.equal(statusCalls, 2, 'visibilitychange when visible refreshes status immediately');
+
+  // 3. Dead dynamic port after OTA update stops hammering after 3 consecutive errors
+  await sandbox.elements.get('check-update-btn').trigger('click');
+  await new Promise(r => setImmediate(r));
+  await sandbox.elements.get('install-update-btn').trigger('click');
+  await new Promise(r => setImmediate(r));
+  const updateInterval = sandbox.intervals.find(i => i.ms === 900 && !i.cleared);
+  assert.ok(updateInterval, '900ms update progress interval registered');
+
+  shouldFail = true;
+  const beforeStatus = statusCalls;
+  for (let i = 0; i < 6; i++) await statusInterval.fn();
+  assert.equal(statusCalls - beforeStatus, 3, '/api/status interval must back off after 3 consecutive failures');
+
+  const beforeUpdate = updateStatusCalls;
+  for (let i = 0; i < 6; i++) {
+    if (!updateInterval.cleared) await updateInterval.fn();
+  }
+  assert.equal(updateStatusCalls - beforeUpdate, 3, '/api/update/status interval must clear after 3 consecutive failures');
+  assert.equal(updateInterval.cleared, true, 'updatePollTimer cleared after dead-port threshold');
+
+  // 4. Explicit visibilitychange resets error counter and retries when user re-focuses pane
+  shouldFail = false;
+  await sandbox.document.trigger('visibilitychange');
+  await new Promise(r => setImmediate(r));
+  assert.equal(statusCalls, beforeStatus + 4, 'visibilitychange resets dead-port backoff and resumes polling');
 });
