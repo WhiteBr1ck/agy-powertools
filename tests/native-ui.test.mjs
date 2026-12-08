@@ -1637,6 +1637,20 @@ test('composerWorkingBeam cross-fades with ComposerQuotaHalo when active and sta
   assert.match(source, /gl\.uniform1f\(loc\.thickness, thickness\);/);
   assert.match(source, /strokeWidth: Number\(\(2 \* clampedThickness\)\.toFixed\(2\)\)/);
 
+  // 6. ComposerWorkingBeam is exposed to __agyPanels env for inline real-time Settings preview with custom testId
+  assert.equal(typeof capturedPanelsEnv.ComposerWorkingBeam, 'function');
+  const inlinePreviewEl = renderNode({
+    type: capturedPanelsEnv.ComposerWorkingBeam,
+    props: { box: { w: 380, h: 76, r: 18 }, active: true, paletteKey: 'neon', quotaTone: 'ok', speedScale: 1.5, thicknessScale: 0.4, testId: 'agy-composer-beam-preview-beam' },
+    children: []
+  });
+  assert.equal(inlinePreviewEl.type, 'canvas');
+  assert.equal(inlinePreviewEl.props['data-testid'], 'agy-composer-beam-preview-beam');
+  assert.equal(inlinePreviewEl.props['data-active'], 'true');
+  assert.equal(inlinePreviewEl.props['data-palette'], 'neon');
+  assert.equal(inlinePreviewEl.props['data-speed'], '150');
+  assert.equal(inlinePreviewEl.props['data-thickness'], '40');
+
   p.context.__agyPowertools.dispose();
   assert.ok(unmounted >= 1);
 });
