@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { clearCodexCaches, dispatchCodexExecution } from '../lib/codex-bridge.mjs';
+import { createExternalAgentService } from '../lib/external-agent.mjs';
 import { createWorkerInputBroker } from '../lib/worker-input-broker.mjs';
 import {
   buildInlineReceiptSpec,
@@ -65,6 +67,108 @@ test('evaluateBatchWakeup treats needs_input as wake-eligible so parent agent is
     });
     assert.equal(evalRes.shouldDispatch, true);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('End-to-end bidirectional needs_input: Codex app-server requestUserInput yields needs_input immediately over MCP and resumes on follow-up prompt', async () => {
+  clearCodexCaches();
+  const dir = mkdtempSync(join(tmpdir(), 'agy-e2e-needs-input-'));
+  try {
+    const dataDir = join(dir, 'data');
+    const ws = join(dir, 'ws');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(ws, { recursive: true });
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'codex::default',
+      externalPermission: 'workspace-write'
+    }), 'utf8');
+
+    const fakeCodex = join(dir, 'fake-codex-input.mjs');
+    writeFileSync(fakeCodex, `#!/usr/bin/env node
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+rl.on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ id: msg.id, result: { serverInfo: { name: 'codex', version: '0.170.0' } } });
+  } else if (msg.method === 'thread/start') {
+    send({ id: msg.id, result: { thread: { id: 'thr_bidir_1', sessionId: 'thr_bidir_1' } } });
+  } else if (msg.method === 'turn/start') {
+    send({ id: msg.id, result: { turn: { id: 'turn_bidir_1', status: 'inProgress' } } });
+    send({
+      id: 77,
+      method: 'item/tool/requestUserInput',
+      params: {
+        threadId: 'thr_bidir_1',
+        turnId: 'turn_bidir_1',
+        autoResolutionMs: 15000,
+        questions: [{
+          id: 'mig_mode',
+          question: 'Choose migration strategy',
+          options: [{ label: 'safe-blue-green' }, { label: 'in-place' }]
+        }]
+      }
+    });
+  } else if (msg.id === 77) {
+    const picked = msg.result?.answers?.mig_mode?.answers?.[0] || 'none';
+    send({ method: 'item/completed', params: {
+      threadId: 'thr_bidir_1',
+      item: { id: 'm1', type: 'agentMessage', text: 'Migration completed with ' + picked }
+    }});
+    send({ method: 'turn/completed', params: { threadId: 'thr_bidir_1', turn: { status: 'completed' } } });
+  }
+});
+`, 'utf8');
+    chmodSync(fakeCodex, 0o755);
+
+    const service = createExternalAgentService({
+      dataDir,
+      listCodexModelsFn: async () => ({
+        available: true,
+        path: fakeCodex,
+        fromPath: false,
+        defaultModel: 'gpt-6.2-sol',
+        models: []
+      }),
+      runCodexExecFn: opts => dispatchCodexExecution({
+        ...opts,
+        spawnFn: (_bin, args, spawnOpts) => spawn(process.execPath, [fakeCodex, ...args], spawnOpts)
+      })
+    });
+
+    const mcp = createExternalAgentMcpServer({ service, dataDir });
+
+    // 1. Launch with normal waitMs: yields IMMEDIATELY when Codex asks requestUserInput (does not block 30s)
+    const startMs = Date.now();
+    const firstCall = await mcp.handleToolCall({
+      name: 'external_worker_run',
+      arguments: { prompt: 'Run DB migration', cwd: ws, waitMs: 30_000 }
+    });
+    const firstPayload = JSON.parse(firstCall.content[0].text);
+    assert.equal(firstPayload.ok, true);
+    assert.equal(firstPayload.status, 'needs_input');
+    assert.equal(firstPayload.stillRunning, true);
+    assert.ok(Date.now() - startMs < 5000, 'should yield immediately on needs_input rather than waiting full waitMs');
+    assert.equal(firstPayload.liveSnapshot?.pendingInput?.prompt, 'Choose migration strategy');
+    assert.deepEqual(firstPayload.liveSnapshot?.pendingInput?.options, ['safe-blue-green', 'in-place']);
+
+    // 2. Reply via external_worker_run({ sessionId, prompt }) -> broker delivers answer to live app-server -> turn completes
+    const secondCall = await mcp.handleToolCall({
+      name: 'external_worker_run',
+      arguments: { sessionId: firstPayload.sessionId, prompt: 'safe-blue-green', cwd: ws, waitMs: 10_000 }
+    });
+    const secondPayload = JSON.parse(secondCall.content[0].text);
+    assert.equal(secondPayload.ok, true);
+    assert.equal(secondPayload.status, 'completed');
+    assert.equal(secondPayload.text, 'Migration completed with safe-blue-green');
+
+    await mcp.shutdown({ abortActive: false });
+  } finally {
+    clearCodexCaches();
     rmSync(dir, { recursive: true, force: true });
   }
 });
