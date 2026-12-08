@@ -535,3 +535,51 @@ test('compaction remembers expanded budget across chunks and packs consecutive s
   const uniqueRanges = new Set(leafPrompts.map(p => p.split('\n', 1)[0]));
   assert.ok(uniqueRanges.has('Messages [1,15)'), `Expected packed small groups [1,15), got: ${[...uniqueRanges].join(', ')}`);
 });
+
+test('estimate-only window falls back cleanly on non-cancellation proactive compaction failure while still propagating cancellation', async () => {
+  const { createContextProjection } = await import('../lib/external-compaction.mjs');
+  const messages = [
+    user('First task'),
+    ...group([call('old-1', 'old')], 'x'.repeat(280_000)),
+    ...group([call('recent-1', 'r1')], 'recent'),
+    ...group([call('recent-2', 'r2')], 'recent2'),
+    user('Follow up')
+  ];
+  let commits = 0;
+  const proj = createContextProjection({
+    messages,
+    resumeSession: null,
+    repair: () => {},
+    estimate: list => estimateContextTokens(list),
+    getWindow: () => ({ maxTokens: 128_000, maxSource: 'estimate', limitKind: 'total', hardLimit: null, inputTokenLimit: null }),
+    summarize: async () => { throw new Error('Summarizer endpoint unavailable'); },
+    onStart: () => {},
+    onCommit: () => { commits++; },
+    now: () => 123,
+    runId: 'r1',
+    outputTokenLimit: 4096,
+    requestedOutputTokens: null
+  });
+  const fallback = await proj.prepare(1, false);
+  assert.equal(fallback.messages.length, messages.length);
+  assert.equal(proj.workingContext, null);
+  assert.equal(commits, 0);
+
+  await assert.rejects(() => proj.prepare(1, true), /Summarizer endpoint unavailable/);
+
+  const abortProj = createContextProjection({
+    messages,
+    resumeSession: null,
+    repair: () => {},
+    estimate: list => estimateContextTokens(list),
+    getWindow: () => ({ maxTokens: 128_000, maxSource: 'estimate', limitKind: 'total', hardLimit: null, inputTokenLimit: null }),
+    summarize: async () => { throw Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORT_ERR' }); },
+    onStart: () => {},
+    onCommit: () => {},
+    now: () => 123,
+    runId: 'r2',
+    outputTokenLimit: 4096,
+    requestedOutputTokens: null
+  });
+  await assert.rejects(() => abortProj.prepare(1, false), { code: 'ABORT_ERR' });
+});
