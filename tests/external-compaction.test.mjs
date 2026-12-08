@@ -499,3 +499,39 @@ test('compaction retries without cap when reasoning consumes all tokens with emp
   assert.equal(failed.ok, false);
   assert.equal(failed.code, 'CONTEXT_COMPACTION_FAILED');
 });
+
+test('compaction remembers expanded budget across chunks and packs consecutive small groups into one chunk', async t => {
+  const smallGroups = Array.from({ length: 8 }, (_, idx) => group([call(`small-${idx}`, 'read')], 'ok'));
+  const bigGroup = group([call('big-1', 'read')], 'x'.repeat(28_000));
+  const messages = [user('First task'), ...smallGroups.flat(), ...bigGroup,
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const summaryCaps = [];
+  let leafPrompts = [];
+  const f = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (!body.stream) {
+      summaryCaps.push(body.max_completion_tokens ?? null);
+      const userPrompt = body.messages?.[1]?.content || '';
+      if (userPrompt.startsWith('Messages ')) leafPrompts.push(userPrompt);
+      if (body.max_completion_tokens <= 1024) {
+        return Response.json({
+          choices: [{ finish_reason: 'length', message: { reasoning_content: 'Thinking...', content: 'Cut short' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 1024 }
+        });
+      }
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: 'Packed summary note.' } }],
+        usage: { prompt_tokens: 40, completion_tokens: 120 }
+      });
+    }
+    return Response.json(answer('openai'));
+  } });
+  const result = await f.run({ contextWindow: 10_000 });
+  assert.equal(result.ok, true, result.error);
+  // Only the very first summary call probes <= 1024; subsequent chunks/merges go directly to >= 4096.
+  assert.equal(summaryCaps.filter(cap => cap !== null && cap <= 1024).length, 1);
+  assert.ok(summaryCaps.filter(cap => cap !== null && cap >= 4096).length >= 2);
+  // The 8 small groups (~240B each) pack into batch chunks within the ~1.8KB chunkBytes cap instead of 8 separate calls.
+  const uniqueRanges = new Set(leafPrompts.map(p => p.split('\n', 1)[0]));
+  assert.ok(uniqueRanges.has('Messages [1,15)'), `Expected packed small groups [1,15), got: ${[...uniqueRanges].join(', ')}`);
+});
