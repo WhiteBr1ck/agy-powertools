@@ -241,5 +241,5 @@ process.stdin.on('end', () => {
       recordClaimFromPayload(JSON.parse(raw));
     }
   } catch {}
-  process.stdout.write('{}\n');
+  process.stdout.write('{"decision":"allow"}\n');
 });
