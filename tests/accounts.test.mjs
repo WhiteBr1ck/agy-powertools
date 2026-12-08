@@ -9321,3 +9321,131 @@ test('Issue #422: Settings renders externalAllowModelOverride toggle under Exter
     }
   }
 });
+
+test('account switch failure reasons propagate from relaunch-ack to credentialMismatch banners across all locales', async () => {
+  const cases = [
+    ['credential-writers-still-running', '外部凭据进程', 'external credential writer'],
+    ['profile-cleanup-failed', 'app_storage.json', 'app_storage.json'],
+    ['elevated-process-running', '管理员权限', 'Administrator'],
+    ['credential-readback-mismatch', '校验不一致', 'readback verification']
+  ];
+
+  for (const [reason, zhSnippet, enSnippet] of cases) {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-switch-reason-'));
+    try {
+      const scopePath = join(dir, 'credential-user-scope');
+      writeFileSync(scopePath, 'scope');
+      const appStoragePath = join(dir, 'app_storage.json');
+      writeFileSync(appStoragePath, '{}\n', 'utf8');
+      let clock = 1_700_000_000_000;
+      const slots = new Map();
+      const makeTok = (email, at, rt) => JSON.stringify({ email, access_token: at, refresh_token: rt });
+      const hashOf = raw => createHash('sha256').update(raw).digest('hex').slice(0, 12);
+      const parseMeta = raw => {
+        try {
+          const obj = JSON.parse(raw);
+          return { email: String(obj.email || '').toLowerCase(), refreshHash: hashOf(String(obj.refresh_token || '')) };
+        } catch { return { email: '', refreshHash: '' }; }
+      };
+      const vault = {
+        supported: true,
+        backend: 'win32-credman',
+        probe: () => ({ supported: true, backend: 'win32-credman', reason: '' }),
+        has: t => slots.has(t),
+        inspect(t) {
+          if (!slots.has(t)) return { exists: false, hash: '' };
+          const raw = slots.get(t);
+          const { email, refreshHash } = parseMeta(raw);
+          return { exists: true, hash: hashOf(raw), ...(email ? { email } : {}), ...(refreshHash ? { refreshHash } : {}) };
+        },
+        copy(from, to) {
+          if (!slots.has(from)) return { ok: false, error: 'missing' };
+          const raw = slots.get(from);
+          const { email, refreshHash } = parseMeta(raw);
+          slots.set(to, raw);
+          return { ok: true, bytes: raw.length, hash: hashOf(raw), ...(email ? { email } : {}), ...(refreshHash ? { refreshHash } : {}) };
+        },
+        remove: t => { slots.delete(t); return { ok: true }; },
+        saveActiveTo(id, opts) { return this.copy('gemini:antigravity', `agy-powertools:account:${id}`, opts); },
+        restoreToActive(id, opts) { return this.copy(`agy-powertools:account:${id}`, 'gemini:antigravity', opts); },
+        hasSaved(id) { return this.has(`agy-powertools:account:${id}`); },
+        inspectSaved(id) { return this.inspect(`agy-powertools:account:${id}`); },
+        inspectActive() { return this.inspect('gemini:antigravity'); },
+        removeSaved(id) { return this.remove(`agy-powertools:account:${id}`); }
+      };
+      const winEnv = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:43001' };
+      const relaunchOpts = [];
+      const store = createAccountsStore(dir, {
+        vault,
+        platform: 'win32',
+        env: winEnv,
+        appStoragePath,
+        scopePath,
+        now: () => clock,
+        relaunch: async opts => { relaunchOpts.push(opts); return { scheduled: true }; }
+      });
+      slots.set('gemini:antigravity', makeTok('target@example.com', 'at-t', 'rt-t'));
+      const targetSnap = store.syncActive({ email: 'target@example.com', name: 'Target' });
+      const targetId = targetSnap.activeId;
+      slots.set('gemini:antigravity', makeTok('alpha@example.com', 'at-a', 'rt-a'));
+      store.syncActive({ email: 'alpha@example.com', name: 'Alpha' });
+
+      // Attempt switching to targetId, and simulate relaunch-worker writing failedSwitchId with specific reason
+      await store.switchAccount(targetId, { triggerRelaunch: true });
+      const switchId = relaunchOpts.at(-1).credentialSwitch.switchId;
+      writeFileSync(join(dir, 'relaunch-ack.json'), JSON.stringify({
+        ok: false,
+        state: 'launched',
+        failedSwitchId: switchId,
+        reason,
+        at: clock + 800
+      }));
+      winEnv.ANTIGRAVITY_LS_ADDRESS = '127.0.0.1:43002';
+      clock += 2000;
+      const failedSnap = store.syncActive({ email: 'alpha@example.com', name: 'Alpha' });
+      assert.equal(failedSnap.switchMismatch?.reason, reason);
+      assert.equal(failedSnap.credentialMismatch?.reason, reason);
+      assert.equal(failedSnap.credentialMismatch?.afterSwitch, true);
+
+      // Verify UI banners in both zh-CN (with privacy masking) and en
+      const zhUi = createPanelHarness(failedSnap, { enabled: true, multiAccount: true, accountPrivacyMode: true, language: 'zh-CN' }, {
+        capabilities: { email: 'alpha@example.com', name: 'Alpha' }
+      });
+      let sw = zhUi.renderSwitcher();
+      zhUi.find(sw, 'agy-account-switcher-trigger').props.onClick();
+      sw = zhUi.renderSwitcher();
+      const popTextZh = zhUi.collectText(zhUi.find(sw, 'agy-popover-credential-mismatch'));
+      const pageTextZh = zhUi.collectText(zhUi.find(zhUi.renderQuotas(), 'agy-credential-mismatch'));
+      assert.ok(popTextZh.includes(zhSnippet), `Popover zh-CN banner should include ${zhSnippet}: ${popTextZh}`);
+      assert.ok(pageTextZh.includes(zhSnippet), `Overview zh-CN banner should include ${zhSnippet}: ${pageTextZh}`);
+      assert.ok(popTextZh.includes('ta***@example.com'), 'Privacy mode must mask targetEmail in diagnostic banner');
+      assert.equal(popTextZh.includes('target@example.com'), false);
+
+      const enUi = createPanelHarness(failedSnap, { enabled: true, multiAccount: true, accountPrivacyMode: false, language: 'en' }, {
+        capabilities: { email: 'alpha@example.com', name: 'Alpha' }
+      });
+      const pageTextEn = enUi.collectText(enUi.find(enUi.renderQuotas(), 'agy-credential-mismatch'));
+      assert.ok(pageTextEn.includes(enSnippet), `Overview en banner should include ${enSnippet}: ${pageTextEn}`);
+      assert.ok(pageTextEn.includes('target@example.com'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const newKeys = [
+    'Last account switch was aborted because an external credential writer (such as agy CLI or another editor extension language_server) was still running. Close it and retry',
+    'Last account switch could not update app_storage.json or credential scope files because another process locked them. Close the conflicting tool and retry',
+    'Last account switch was aborted because an elevated Administrator Antigravity or language_server process could not be closed. Exit it manually and retry',
+    'Last account switch failed credential readback verification (likely overwritten by an external CLI or tool). Close conflicting tools and retry'
+  ];
+  for (const lang of SUPPORTED_LANGUAGES) {
+    if (lang === 'en' || lang === 'zh-CN' || lang === 'zh-TW') continue;
+    const pack = getLocalePack(lang);
+    for (const key of newKeys) {
+      const val = pack?.uiEntries?.[key];
+      assert.ok(typeof val === 'string' && val.trim().length > 0, `Missing ${lang} translation for ${key}`);
+      assert.notEqual(val, key, `Untranslated ${lang} key: ${key}`);
+      assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(val), false, `Forbidden dot in ${lang}: ${val}`);
+    }
+  }
+});
