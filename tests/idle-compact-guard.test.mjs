@@ -550,7 +550,7 @@ test('native-host idleCompact RPCs answer status, dismiss, snooze, reject bad in
   };
   globalThis.fetch = async () => ({ ok: true, json: async () => [target] });
 
-  const calls = { sync: 0, polls: 0, limits: null, dismissed: [], snoozed: [], stopped: 0 };
+  const calls = { sync: 0, polls: 0, activity: [], limits: null, sessionLimitUpdates: [], dismissed: [], snoozed: [], stopped: 0 };
   const candidates = [{
     id: 'conv-a',
     conversationId: 'conv-a',
@@ -567,9 +567,11 @@ test('native-host idleCompact RPCs answer status, dismiss, snooze, reject bad in
   const fakeGuard = {
     sync() { calls.sync += 1; },
     pollOnce: async () => { calls.polls += 1; return { ok: true, candidates: candidates.map(item => ({ ...item })) }; },
-    notifyActivity() {},
+    notifyActivity(id) { calls.activity.push(id); },
     getCandidates: () => candidates.map(item => ({ ...item })),
+    setSessionLimit(id, limit, updatedAt) { calls.sessionLimitUpdates.push([id, limit, updatedAt]); return { ok: true, count: limit > 0 ? 1 : 0 }; },
     setSessionLimits(limits) { calls.limits = limits; },
+    sessionLimitCount: () => 0,
     dismiss(id, fingerprint) { calls.dismissed.push([id, fingerprint]); return { ok: true }; },
     snooze(id, fingerprint, minutes) { calls.snoozed.push([id, fingerprint, minutes]); return { ok: true, minutes }; },
     stop() { calls.stopped += 1; },
@@ -650,6 +652,13 @@ test('native-host idleCompact RPCs answer status, dismiss, snooze, reject bad in
     const quietStatus = await rpc(2, { method: 'idleCompact.status' });
     assert.equal(quietStatus.ok, true);
     assert.equal(calls.polls, 1, 'poll:true is required to force a sweep');
+
+    await rpc(20, { method: 'state', conversationId: 'conv-a' });
+    assert.deepEqual(calls.activity, [], 'read-only state polls must NOT count as conversation activity');
+
+    const limitUpdate = await rpc(21, { method: 'idleCompact.setSessionLimit', conversationId: 'conv-a', limit: 256_000, updatedAt: T0 + 5000 });
+    assert.equal(limitUpdate.ok, true);
+    assert.deepEqual(calls.sessionLimitUpdates, [['conv-a', 256_000, T0 + 5000]]);
 
     const badDismiss = await rpc(3, { method: 'idleCompact.dismiss', conversationId: '--as-user', fingerprint: 'fp-1' });
     assert.equal(badDismiss.ok, false);
@@ -1638,4 +1647,123 @@ test('Open & fill /compact never snoozes on failed prefill and out-of-order stat
   );
   assert.equal(byTestId(mismatch.body, 'agy-idle-compact-banner').length, 1, 'banner remains visible when prefill has not succeeded');
   mismatch.api().dispose();
+});
+
+test('Open & fill /compact succeeds when findComposer() allocates fresh { box, editor } wrappers around the same editor', async () => {
+  const sharedEditor = { getEditorState: () => ({}), setEditorState: () => true };
+  const otherEditor = { getEditorState: () => ({}), setEditorState: () => true };
+  const cardEl = makeEl('div');
+  const seenCascadeArgs = [];
+  const seenDraftArgs = [];
+  const seenReplaceArgs = [];
+  let editorForCall = sharedEditor;
+  let findCalls = 0;
+
+  const harness = createUiHarness({ candidate: idleCandidate(), draft: '' });
+  harness.ctx.__agyNativeAdapter.findComposer = () => {
+    findCalls += 1;
+    // Always return a brand-new wrapper object just like real lib/native-client.js:findComposer().
+    return { box: { getInputCardElement: () => cardEl }, editor: editorForCall };
+  };
+  harness.ctx.__agyNativeAdapter.composerCascadeId = arg => {
+    seenCascadeArgs.push(arg);
+    return arg === cardEl ? 'conv-a' : '';
+  };
+  harness.ctx.__agyNativeAdapter.readComposerDraft = source => {
+    seenDraftArgs.push(source);
+    return { text: '', snapshot: null };
+  };
+  harness.ctx.__agyNativeAdapter.replaceComposerText = (text, source) => {
+    seenReplaceArgs.push({ text, source });
+    return source === sharedEditor;
+  };
+
+  await flush();
+  byTestId(harness.body, 'agy-idle-compact-fill')[0].click();
+  await flush();
+
+  assert.ok(findCalls >= 2, 'findComposer is checked before and after reading the draft');
+  assert.deepEqual(seenCascadeArgs, [cardEl, cardEl], 'composerCascadeId receives the underlying DOM anchor, not the wrapper');
+  assert.deepEqual(seenDraftArgs, [sharedEditor], 'readComposerDraft receives the underlying lexical editor');
+  assert.equal(seenReplaceArgs.length, 1, 'prefill succeeds despite fresh { box, editor } wrapper objects');
+  assert.equal(seenReplaceArgs[0].text, '/compact');
+  assert.equal(seenReplaceArgs[0].source, sharedEditor);
+  assert.ok(harness.idleRequests().some(r => r.method === 'idleCompact.snooze'));
+  harness.api().dispose();
+
+  // Conversely, if the underlying editor swaps between checks, fail closed without replacing text.
+  const swappedReplace = [];
+  let swapCalls = 0;
+  const swapHarness = createUiHarness({ candidate: idleCandidate(), draft: '' });
+  swapHarness.ctx.__agyNativeAdapter.findComposer = () => {
+    swapCalls += 1;
+    return { box: { getInputCardElement: () => cardEl }, editor: swapCalls === 1 ? sharedEditor : otherEditor };
+  };
+  swapHarness.ctx.__agyNativeAdapter.composerCascadeId = () => 'conv-a';
+  swapHarness.ctx.__agyNativeAdapter.readComposerDraft = () => ({ text: '', snapshot: null });
+  swapHarness.ctx.__agyNativeAdapter.replaceComposerText = (text, source) => {
+    swappedReplace.push({ text, source });
+    return true;
+  };
+  await flush();
+  byTestId(swapHarness.body, 'agy-idle-compact-fill')[0].click();
+  await flush();
+  assert.deepEqual(swappedReplace, [], 'underlying editor swap between read and replace must fail closed');
+  swapHarness.api().dispose();
+});
+
+test('multi-window stale or empty sessionLimits snapshots never erase newer session targets (LWW + tombstones)', async () => {
+  const dir = mkTempDir();
+  try {
+    writeFileSync(join(dir, 'idle-compact-guard-state.json'), JSON.stringify({
+      version: 1, enabledSince: T0, dismissed: [], snoozed: []
+    }), 'utf8');
+    let sessionContextLimitEnabled = true;
+    const guard = createIdleCompactGuard({
+      getSettings: () => ({
+        enabled: true,
+        idleCompactGuard: true,
+        idleCompactMinutes: 20,
+        idleCompactThreshold: 85,
+        sessionContextLimit: sessionContextLimitEnabled,
+        contextLimit: 0
+      }),
+      dataDir: dir,
+      pollIntervalMs: 0,
+      now: () => T0 + 40 * MIN,
+      listConversations: async () => [makeConversation('conv-mw', { updateTime: T0 + 5 * MIN })],
+      parseSessionData: async () => makeSessionData(230_000, 1_000_000)
+    });
+
+    // Window A sets a 256K per-session target at t = T0 + 10_000.
+    const setRes = guard.setSessionLimit('conv-mw', 256_000, T0 + 10_000);
+    assert.equal(setRes.ok, true);
+
+    // Window B sends an empty snapshot, a stale timestamped snapshot, and an untimestamped snapshot.
+    guard.setSessionLimits({});
+    guard.setSessionLimits({ 'conv-mw': { limit: 500_000, updatedAt: T0 + 1_000 } });
+    guard.setSessionLimits({ 'conv-mw': 500_000 });
+
+    const active = await guard.pollOnce();
+    assert.equal(active.candidates.length, 1, 'stale/empty renderer snapshots must not erase the 256K target');
+    assert.equal(active.candidates[0].effectiveMaxTokens, 256_000);
+    assert.equal(active.candidates[0].effectivePercent, 89.8);
+
+    // Disabling sessionContextLimit in global settings suppresses per-session overrides without wiping them.
+    sessionContextLimitEnabled = false;
+    const disabled = await guard.pollOnce();
+    assert.equal(disabled.candidates.length, 0, '230K / 1M is below 85% when sessionContextLimit is off');
+    sessionContextLimitEnabled = true;
+
+    // Window A clears conv-mw back to Global (limit=0 tombstone) at t = T0 + 20_000.
+    guard.setSessionLimit('conv-mw', 0, T0 + 20_000);
+    // Window B's stale 256K snapshot (t = T0 + 10_000) must not resurrect the cleared target.
+    guard.setSessionLimits({ 'conv-mw': { limit: 256_000, updatedAt: T0 + 10_000 } });
+    const cleared = await guard.pollOnce();
+    assert.equal(cleared.candidates.length, 0, 'tombstone blocks stale snapshot resurrection');
+
+    guard.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
