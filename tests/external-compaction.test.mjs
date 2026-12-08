@@ -407,3 +407,95 @@ for (const condition of ['uncompactable', 'failure', 'cancel', 'corrupt source h
     assert.equal(summaries > 0, condition !== 'uncompactable');
   });
 }
+
+test('compaction expands budget and recovers when reasoning model hits finish_reason length', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(28_000)),
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const summaryCaps = [];
+  const f = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (!body.stream) {
+      summaryCaps.push(body.max_completion_tokens ?? null);
+      if (body.max_completion_tokens <= 1024) {
+        return Response.json({
+          choices: [{ finish_reason: 'length', message: { reasoning_content: 'Thinking...', content: 'Partial summary cut' } }],
+          usage: { prompt_tokens: 80, completion_tokens: 1024 }
+        });
+      }
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { reasoning_content: 'Thinking...', content: 'Recovered full handoff.' } }],
+        usage: { prompt_tokens: 80, completion_tokens: 450 }
+      });
+    }
+    return Response.json(answer('openai'));
+  } });
+  const result = await f.run({ contextWindow: 10_000 });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(summaryCaps.some(cap => cap > 0 && cap <= 1024));
+  assert.ok(summaryCaps.some(cap => cap >= 4096));
+});
+
+test('compaction accepts truncated non-empty summary text after budget expansion while regular turns still fail on length', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(28_000)),
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const f = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (!body.stream) {
+      return Response.json({
+        choices: [{ finish_reason: 'length', message: { reasoning_content: 'Deep reasoning', content: 'Goal: finish review. Decisions: kept schema.' } }],
+        usage: { prompt_tokens: 60, completion_tokens: body.max_completion_tokens ?? 4096 }
+      });
+    }
+    return Response.json(answer('openai'));
+  } });
+  const okResult = await f.run({ contextWindow: 10_000 });
+  assert.equal(okResult.ok, true, okResult.error);
+
+  const fNormal = fixture(t, { messages: [user('Regular turn')], fetcher: async () => Response.json({
+    choices: [{ finish_reason: 'length', message: { content: 'Truncated normal turn' } }],
+    usage: { prompt_tokens: 10, completion_tokens: 10 }
+  }) });
+  const failNormal = await fNormal.run();
+  assert.equal(failNormal.ok, false);
+  assert.equal(failNormal.code, 'stream-incomplete');
+});
+
+test('compaction retries without cap when reasoning consumes all tokens with empty text, and fails closed if still empty', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(28_000)),
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const seenCaps = [];
+  const fRecover = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (!body.stream) {
+      seenCaps.push(body.max_completion_tokens ?? null);
+      if (body.max_completion_tokens != null) {
+        return Response.json({
+          choices: [{ finish_reason: 'length', message: { reasoning_content: 'Still thinking...', content: '' } }],
+          usage: { prompt_tokens: 50, completion_tokens: body.max_completion_tokens }
+        });
+      }
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: 'Uncapped handoff succeeded.' } }],
+        usage: { prompt_tokens: 50, completion_tokens: 300 }
+      });
+    }
+    return Response.json(answer('openai'));
+  } });
+  const recovered = await fRecover.run({ contextWindow: 10_000 });
+  assert.equal(recovered.ok, true, recovered.error);
+  assert.ok(seenCaps.includes(null));
+
+  const fEmpty = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (!body.stream) {
+      return Response.json({
+        choices: [{ finish_reason: 'length', message: { reasoning_content: 'Only thoughts', content: '' } }],
+        usage: { prompt_tokens: 50, completion_tokens: 200 }
+      });
+    }
+    return Response.json(answer('openai'));
+  } });
+  const failed = await fEmpty.run({ contextWindow: 10_000 });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.code, 'CONTEXT_COMPACTION_FAILED');
+});
