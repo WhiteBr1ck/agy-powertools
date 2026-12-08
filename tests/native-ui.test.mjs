@@ -5757,6 +5757,75 @@ test('duration carries >= 1h, tokens carry >= 1e9 to B and format zh 万/亿/萬
   p.context.__agyPowertools.dispose();
 });
 
+test('speedShowTotalTokens toggles inline session total tokens beside speed dial', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-speed-tok';
+  const renderedByKind = new Map();
+  let capturedEnv = null;
+  p.context.React = { Fragment: Symbol('Fragment'), createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }), useEffect() {}, useSyncExternalStore: (_, g) => g() };
+  p.context.ReactDOM = { createRoot: mount => ({ render: el => { renderedByKind.set(mount.dataset.agyPowertoolsRoot, el); }, unmount() {} }) };
+  p.context.getComputedStyle = () => ({ display: 'flex' });
+  p.context.HC = ({ children }) => ({ type: 'popover', props: {}, children });
+  p.context.IC = ({ children }) => ({ type: 'trigger', props: {}, children });
+  p.context.JC = props => ({ type: 'dialog', props, children: props.children || [] });
+  p.context.Uy = props => ({ type: 'button', props, children: props.children || [] });
+  p.context.k0 = props => ({ type: 'disclosure', props, children: [props.trigger, ...(props.children || [])] });
+  p.context.Sy = props => ({ type: 'tooltip', props, children: props.children || [] });
+  p.context.dq = props => ({ type: 'icon', props, children: [] });
+  p.context.__agyNativeAdapter.wrap = el => el;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.composerCascadeId = () => 'conv-speed-tok';
+  p.context.__agyPanels = env => { capturedEnv = env; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+
+  const parent = { insertBefore(child) { child.isConnected = true; } };
+  const trigger = { isConnected: true, parentElement: parent, nextSibling: null, closest: sel => sel === '.surface-composer-card' ? {} : null };
+  p.document.querySelectorAll = sel => (sel === '[data-testid="model-selector-trigger"]' ? [trigger] : []);
+
+  let stored = { enabled: true, contextRing: false, speedStats: true, speedShowTotalTokens: false, language: 'zh-CN', tokenUnit: 'compact' };
+  const sampleState = {
+    conversationId: 'conv-speed-tok',
+    contextWindow: { usedPercent: 10, usedTokens: 50000, maxTokens: 500000, categories: [] },
+    telemetry: { totalTokens: 50700000, latestTps: 277.3, tps: 240 }
+  };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') p.context.__agyPowertoolsReceive(req.id, { ...stored });
+      else if (req.method === 'settings.set') { stored = { ...stored, ...req.settings }; p.context.__agyPowertoolsReceive(req.id, { ...stored }); }
+      else if (req.method === 'state') p.context.__agyPowertoolsReceive(req.id, JSON.parse(JSON.stringify(sampleState)));
+      else p.context.__agyPowertoolsReceive(req.id, { ok: true });
+    });
+  };
+  p.context.__agyInitialSettings = { ...stored };
+  vm.runInContext(source, p.context);
+  await new Promise(r => setTimeout(r, 25));
+
+  const collectText = node => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join('');
+    if (typeof node === 'object') {
+      if (typeof node.type === 'function') return collectText(node.type({ ...(node.props || {}), children: node.children }));
+      return collectText(node.children);
+    }
+    return '';
+  };
+  const findByTestId = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) { for (const c of node) { const h = findByTestId(c, id); if (h) return h; } return null; }
+    if (typeof node.type === 'function') return findByTestId(node.type({ ...(node.props || {}), children: node.children }), id);
+    if (node.props?.['data-testid'] === id) return node;
+    return findByTestId(node.children, id);
+  };
+
+  assert.equal(collectText(findByTestId(renderedByKind.get('ring'), 'agy-speed-stats-trigger')).trim(), '277.3 tok/s');
+  await capturedEnv.change({ speedShowTotalTokens: true });
+  assert.equal(collectText(findByTestId(renderedByKind.get('ring'), 'agy-speed-stats-trigger')).trim(), '277.3 tok/s / 50.7M');
+  await capturedEnv.change({ speedShowTotalTokens: false });
+  assert.equal(collectText(findByTestId(renderedByKind.get('ring'), 'agy-speed-stats-trigger')).trim(), '277.3 tok/s');
+  p.context.__agyPowertools.dispose();
+});
+
 test('QuickPopover tracks available width and preserves its content and width during dismissal', () => {
   const panelsCode = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
   const styles = [];

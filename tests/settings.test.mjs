@@ -1517,3 +1517,22 @@ test('outbound request-config overrides default off for new installs while prese
   assert.equal(reset.contextLimit, 0);
   assert.equal(createSettingsStore(directory).get().stageUpdates, false);
 });
+
+test('speedShowTotalTokens defaults off, validates booleans, and stays portable across export/import', () => {
+  const key = 'speedShowTotalTokens';
+  assert.equal(DEFAULT_SETTINGS[key], false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has(key), false);
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-speed-tokens-'));
+  try {
+    const store = createSettingsStore(dir);
+    assert.equal(store.get()[key], false);
+    for (const value of ['on', 1, null]) assert.throws(() => store.set({ [key]: value }), /设置/);
+    assert.equal(store.set({ [key]: true })[key], true);
+    assert.equal(createSettingsStore(dir).get()[key], true);
+    const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.19.21' });
+    assert.equal(exported.settings[key], true);
+    assert.equal(sanitizeImportedSettings(exported).patch[key], true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
