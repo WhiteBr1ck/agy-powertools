@@ -1946,11 +1946,12 @@ test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
 
-  // At 160ms: loading overlay appears with phase="loading" and NO <kbd>Tab</kbd>
+  // At 160ms: loading overlay appears in-place over native placeholder with phase="loading" and NO <kbd>Tab</kbd>
   timers.advance(1);
-  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
   const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
-  assert.match(styleCss, /\[data-agy-ghost-phase="loading"\]\{position:static/);
+  assert.doesNotMatch(styleCss, /\[data-agy-ghost-phase="loading"\]\{[^}]*position\s*:\s*static/);
+  assert.match(styleCss, /\[data-agy-ghost-phase="loading"\]\{[^}]*right:36px/);
   let overlay = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
   assert.ok(overlay);
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'loading');
@@ -2026,6 +2027,51 @@ test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200
   assert.equal(document._listenerCount(), 0);
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+});
+
+test('Loading overlay yields and restores native placeholder when a native composer suggestion appears', async () => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, timers, moInstances, flushMicrotasks } = harness;
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', {}, editor);
+  const inputBox = h('div', { 'data-testid': 'agent-input-box' }, editorWrap);
+  const assistantEl = h('div', { 'data-testid': 'planner-response-text' }, 'Refactored the scheduler.');
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Refactor scheduler'),
+    h('div', { 'data-testid': 'agent-response' }, assistantEl),
+    inputBox
+  );
+  document.body.appendChild(convView);
+
+  harness.setRequestHandler(method => {
+    if (method === 'beta.predictIntent') return new Promise(() => {});
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  await flushMicrotasks();
+
+  timers.advance(160);
+  assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
+
+  const nativeSuggestion = h('span', { 'data-testid': 'composer-inline-suggestion', 'aria-hidden': 'true' }, 'Native continuation');
+  inputBox.appendChild(nativeSuggestion);
+  moInstances[0].trigger([{ type: 'childList', target: inputBox, addedNodes: [nativeSuggestion] }]);
+
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+
+  controller.dispose();
 });
 
 // ---------------------------------------------------------------------------
