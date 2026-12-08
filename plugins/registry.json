@@ -77,6 +77,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-pi",
+      "name": "agy-powertools-mods-pi",
+      "author": "wqfc09",
+      "repoUrl": "https://github.com/wqfc09/agy-powertools-mods-pi",
+      "releasesUrl": "https://github.com/wqfc09/agy-powertools-mods-pi/releases",
+      "category": "subagents",
+      "summary": {
+        "zh-CN": "通过原版 Pi CLI（--mode rpc）将本机 Pi Coding Agent 接入 Powertools 子智能体面板与官方 MCP。",
+        "en": "Bridge the locally installed upstream Pi Coding Agent CLI (--mode rpc) into Powertools Subagents and official MCP."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。仅在用户手动开启信任后以 shell:false 启动本机已安装的 pi CLI（--mode rpc）；适配器自身仅读写私有 plugin_data 目录，不修改 app.asar、Powertools 文件或系统钥匙串。四档权限基于 Pi CLI 的 --tools 工具白名单与 cwd 映射，非路径级文件系统沙箱；若开启写/执行档位，由 Pi CLI 自身按对应工具能力访问本机文件。",
+        "en": "Community-maintained. Spawns local pi CLI (--mode rpc) with shell:false after explicit opt-in; the adapter itself writes only its own plugin_data and never touches app.asar, Powertools, or OS keyrings. The 4 tiers map to Pi CLI --tools allowlists and cwd, not a path-level sandbox; write/exec tiers follow Pi CLI native file access."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
