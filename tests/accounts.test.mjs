@@ -4316,7 +4316,7 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   assert.ok(navEl && navEl.props.className.includes('agy-pill'), 'Page tabs nav keeps agy-pill capsule class');
   assert.deepEqual(
     navEl.children.map(btn => btn.props?.['data-testid']),
-    ['agy-tab-overview', 'agy-tab-requests', 'agy-tab-errors', 'agy-tab-quota', 'agy-tab-pricing', 'agy-tab-settings']
+    ['agy-tab-overview', 'agy-tab-requests', 'agy-tab-errors', 'agy-tab-quota', 'agy-tab-pricing', 'agy-tab-prompts', 'agy-tab-settings']
   );
 
   // Opening with requestedExternalSubagent enters full-screen SubagentWorkspaceView
@@ -5517,11 +5517,11 @@ test('Issues #173 & #174 + PR #162: >3 account popover flex-shrink:0, opt-in bea
   assert.equal(topNav.props.className, 'agy-pill pt-tabs');
   assert.deepEqual(
     topNav.children.map(btn => btn.props?.['data-testid']),
-    ['agy-tab-overview', 'agy-tab-requests', 'agy-tab-errors', 'agy-tab-quota', 'agy-tab-pricing', 'agy-tab-settings']
+    ['agy-tab-overview', 'agy-tab-requests', 'agy-tab-errors', 'agy-tab-quota', 'agy-tab-pricing', 'agy-tab-prompts', 'agy-tab-settings']
   );
   assert.deepEqual(
     topNav.children.map(btn => tabUi.collectText(btn).trim()),
-    ['概览', '请求事件', '错误事件', '账号与额度', '价格', '设置']
+    ['概览', '请求事件', '错误事件', '账号与额度', '价格', 'Prompt 管理', '设置']
   );
   assert.equal(tabUi.find(tabPageTree, 'agy-tab-subagents'), null);
   for (const btn of topNav.children) {
