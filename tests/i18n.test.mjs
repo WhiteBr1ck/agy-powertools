@@ -4135,8 +4135,7 @@ test('Issue #444: autoSwitchAccount FAQ risk warning covers all 13 languages wit
   ctx.__agyLocalization.dispose();
 });
 
-test('Antigravity 2.39+ Electron native OS context menu hook localizes link and composer menus, respects localizeHostUi=false, and restores on dispose', async () => {
-  const vm = await import('node:vm');
+test('Antigravity 2.39+ Electron native OS context menu hook localizes link and composer menus, respects localizeHostUi=false, and restores on dispose', async t => {
   const { nativeSource } = await import('../lib/native-host.mjs');
   const bootSrc = nativeSource('https://127.0.0.1:10524', []);
   assert.ok(
@@ -4152,11 +4151,13 @@ test('Antigravity 2.39+ Electron native OS context menu hook localizes link and 
   const i18nSrc = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
   const uiSrc = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
   let lastDispatchedItems = null;
+  let lastReceiver;
+  const nativeResult = {};
   const origTrb = function trb(a, b) {
     lastDispatchedItems = a;
-    const shown = globalThis.window?.electronNative?.showContextMenu?.(a);
-    if (shown) shown.then(() => b?.(), () => b?.());
-    else b?.();
+    lastReceiver = this;
+    b?.();
+    return nativeResult;
   };
   const hostSettings = { enabled: true, language: 'zh-CN', localizeHostUi: true };
   const document = {
@@ -4225,7 +4226,8 @@ test('Antigravity 2.39+ Electron native OS context menu hook localizes link and 
         { id: 'settings', label: 'Settings' }
       ]
     },
-    { id: 'copy-link', label: 'Copy Link' }
+    { id: 'copy-link', label: 'Copy Link' },
+    { label: 'Settings', submenu: [{ label: 'Copy' }], subItems: [{ label: 'Paste' }] }
   ];
   ctx.__agyScopeHooks.trb(linkMenuInput);
   assert.equal(lastDispatchedItems[0].label, '打开方式');
@@ -4233,6 +4235,9 @@ test('Antigravity 2.39+ Electron native OS context menu hook localizes link and 
   assert.equal(lastDispatchedItems[0].items[1].label, '内置浏览器');
   assert.equal(lastDispatchedItems[0].items[3].label, '设置');
   assert.equal(lastDispatchedItems[1].label, '复制链接');
+  assert.equal(lastDispatchedItems[2].submenu[0].label, '复制');
+  assert.equal(lastDispatchedItems[2].subItems[0].label, '粘贴');
+  assert.equal(linkMenuInput[2].subItems[0].label, 'Paste');
   assert.equal(linkMenuInput[0].label, 'Open In', 'caller input array must not be mutated in place');
 
   const editMenuInput = [
@@ -4243,6 +4248,45 @@ test('Antigravity 2.39+ Electron native OS context menu hook localizes link and 
   ];
   ctx.__agyScopeHooks.trb(editMenuInput);
   assert.deepEqual(lastDispatchedItems.map(i => i.label), ['剪切', '复制', '粘贴', '全选']);
+
+  await t.test('forwards the original menu if a nested descriptor or custom dictionary throws', () => {
+    const unexpectedDescriptor = { get label() { throw new Error('Unreadable descriptor'); } };
+    const nested = [{ label: 'Open In', subItems: [{ label: 'Copy' }, unexpectedDescriptor] }];
+    const receiver = {};
+    let callbacks = 0;
+    assert.equal(ctx.__agyScopeHooks.trb.call(receiver, nested, () => { callbacks++; }), nativeResult);
+    assert.equal(lastDispatchedItems, nested);
+    assert.equal(lastDispatchedItems[0].subItems[0].label, 'Copy');
+    assert.equal(lastReceiver, receiver);
+    assert.equal(callbacks, 1);
+
+    ctx.__agyCustomI18n = ['invalid dictionary entry'];
+    try {
+      ctx.__agyScopeHooks.trb(editMenuInput);
+      assert.equal(lastDispatchedItems, editMenuInput);
+    } finally {
+      delete ctx.__agyCustomI18n;
+    }
+    ctx.__agyScopeHooks.trb(editMenuInput);
+    assert.equal(lastDispatchedItems[0].label, '剪切');
+    assert.throws(() => ctx.__agyScopeHooks.trb(editMenuInput, () => {
+      throw new Error('Native handler failure');
+    }), /Native handler failure/);
+  });
+
+  await t.test('caps recursive translation and passes deeper menu items through by identity', () => {
+    const cyclic = [{ label: 'Copy' }];
+    cyclic[0].items = cyclic;
+    ctx.__agyScopeHooks.trb(cyclic);
+
+    let current = lastDispatchedItems;
+    for (let depth = 0; depth <= 8; depth++) {
+      assert.equal(current[0].label, '复制', `depth ${depth}`);
+      current = current[0].items;
+    }
+    assert.equal(current, cyclic);
+    assert.equal(current[0].label, 'Copy');
+  });
 
   // Respect localizeHostUi = false
   hostSettings.localizeHostUi = false;
