@@ -820,3 +820,171 @@ test('native.prepareScope uses fallback origin during early attach and serialize
   assert.deepEqual(evaluatedOrigins, [origin]);
   assert.deepEqual(JSON.parse(JSON.stringify(replies.get(89))), { ok: true, bridged: true });
 });
+
+test('native-client adapter.cloudCodeService resolves core.cloudCodeService and returns null when absent', () => {
+  const ccs = { retrieveUserQuotaSummary: async () => ({ response: { groups: [] } }) };
+  let activeProviderValue = { core: { authService: {}, cloudCodeService: ccs } };
+  const element = {
+    '__reactFiber$fixture': {
+      tag: 10,
+      type: {},
+      get memoizedProps() { return { value: activeProviderValue }; },
+      return: null
+    }
+  };
+  const ctx = vm.createContext({ document: { querySelector: () => element } });
+  vm.runInContext(clientSource, ctx);
+  assert.equal(ctx.__agyNativeAdapter.cloudCodeService(), ccs);
+
+  activeProviderValue = { core: { authService: {} } };
+  assert.equal(ctx.__agyNativeAdapter.cloudCodeService(), null);
+});
+
+test('native-ui refreshAccount adapts 2.39.0 cloudCodeService(boolean), prefers legacy service(), and surfaces unavailable errors', async t => {
+  const runUiHarness = async adapterOverrides => {
+    let capturedEnv = null;
+    let currentSettings = {
+      enabled: true,
+      multiAccount: false,
+      composerQuota: false,
+      composerQuotaHalo: false,
+      overviewQuota: false,
+      language: 'zh-CN'
+    };
+    const attrs = new Set();
+    const document = {
+      readyState: 'complete',
+      head: { append() {} },
+      body: { append() {}, firstElementChild: null },
+      documentElement: {
+        style: { setProperty() {}, removeProperty() {} },
+        toggleAttribute(name, force) { if (force === undefined ? !attrs.has(name) : force) attrs.add(name); else attrs.delete(name); },
+        removeAttribute(name) { attrs.delete(name); },
+        hasAttribute(name) { return attrs.has(name); }
+      },
+      createElement: () => ({ dataset: {}, style: {}, append() {}, setAttribute() {}, addEventListener() {}, remove() {} }),
+      addEventListener() {},
+      querySelectorAll: () => [],
+      querySelector: () => null
+    };
+    const context = vm.createContext({
+      document,
+      location: { pathname: '/' },
+      AbortController,
+      React: { createElement: () => ({}) },
+      ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+      HC() {},
+      MutationObserver: class { observe() {} disconnect() {} },
+      setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {},
+      __agyInitialSettings: { ...currentSettings },
+      __agyPanels: env => { capturedEnv = env; return { Page: () => null, Sidebar: () => null, AccountSwitcher: () => null, dispose() {} }; },
+      __agyAccounts: { resolveCurrentAccount: () => null },
+      __agyPowertoolsHost: raw => {
+        const req = JSON.parse(raw);
+        queueMicrotask(() => {
+          if (req.method === 'settings.get') {
+            context.__agyPowertoolsReceive(req.id, { ...currentSettings });
+          } else if (req.method === 'settings.set') {
+            currentSettings = { ...currentSettings, ...(req.settings || {}) };
+            context.__agyPowertoolsReceive(req.id, { ...currentSettings });
+          } else {
+            context.__agyPowertoolsReceive(req.id, { ok: true });
+          }
+        });
+      },
+      __agyNativeAdapter: {
+        version: '2.19.21',
+        active: true,
+        installPage: () => true,
+        capabilities: () => ({ email: 'user@example.com', name: 'User', plan: 'Pro', planId: 'pro' }),
+        ...adapterOverrides
+      }
+    });
+    vm.runInContext(uiSource, context);
+    await new Promise(r => setTimeout(r, 15));
+    assert.ok(capturedEnv);
+    return { context, env: capturedEnv };
+  };
+
+  // 1. Antigravity 2.39.0: service() lacks retrieveUserQuotaSummary -> falls back to cloudCodeService(boolean)
+  const ccsCalls1 = [];
+  const quotaPayload = {
+    response: {
+      groups: [{
+        displayName: 'Gemini Models',
+        buckets: [{ bucketId: 'gemini-5h', remaining: { case: 'remainingFraction', value: 0.42 }, resetTime: null }]
+      }]
+    }
+  };
+  const h1 = await runUiHarness({
+    service: () => ({ getUserStatus: async () => ({}) }),
+    cloudCodeService: () => ({
+      retrieveUserQuotaSummary: async arg => {
+        ccsCalls1.push(arg);
+        return quotaPayload;
+      }
+    })
+  });
+  t.after(() => h1.context.__agyPowertools?.dispose?.());
+  await h1.env.change({ composerQuota: true });
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(ccsCalls1, [false]);
+  await h1.env.refreshAccountQuotas();
+  assert.deepEqual(ccsCalls1, [false, true]);
+  assert.equal(h1.context.__agyPowertools.account.groups[0].displayName, 'Gemini Models');
+
+  // 2. service() throws (conversation service not mounted) -> falls back to cloudCodeService(true)
+  const ccsCalls2 = [];
+  const h2 = await runUiHarness({
+    service: () => { throw new Error('Antigravity conversation service is unavailable'); },
+    cloudCodeService: () => ({
+      retrieveUserQuotaSummary: async arg => {
+        ccsCalls2.push(arg);
+        return quotaPayload;
+      }
+    })
+  });
+  t.after(() => h2.context.__agyPowertools?.dispose?.());
+  await h2.env.refreshAccountQuotas();
+  assert.deepEqual(ccsCalls2, [true]);
+  assert.equal(h2.context.__agyPowertools.account.groups.length, 1);
+
+  // 3. Antigravity 2.33-2.38: legacy service().retrieveUserQuotaSummary takes precedence with object args
+  const svcCalls = [];
+  const ccsCalls3 = [];
+  const h3 = await runUiHarness({
+    service: () => ({
+      retrieveUserQuotaSummary: async arg => {
+        svcCalls.push(arg);
+        return quotaPayload;
+      }
+    }),
+    cloudCodeService: () => ({
+      retrieveUserQuotaSummary: async arg => {
+        ccsCalls3.push(arg);
+        return quotaPayload;
+      }
+    })
+  });
+  t.after(() => h3.context.__agyPowertools?.dispose?.());
+  await h3.env.change({ composerQuota: true });
+  await new Promise(r => setTimeout(r, 15));
+  await h3.env.refreshAccountQuotas();
+  assert.deepEqual(JSON.parse(JSON.stringify(svcCalls)), [{}, { forceRefresh: true }]);
+  assert.deepEqual(ccsCalls3, []);
+
+  // 4. Both unavailable -> rethrows service() error if present, otherwise throws quota unavailable error
+  const h4 = await runUiHarness({
+    service: () => { throw new Error('Antigravity conversation service is unavailable'); },
+    cloudCodeService: () => null
+  });
+  t.after(() => h4.context.__agyPowertools?.dispose?.());
+  await assert.rejects(() => h4.env.refreshAccountQuotas(), /Antigravity conversation service is unavailable/);
+
+  const h5 = await runUiHarness({
+    service: () => ({ getUserStatus: async () => ({}) }),
+    cloudCodeService: () => null
+  });
+  t.after(() => h5.context.__agyPowertools?.dispose?.());
+  await assert.rejects(() => h5.env.refreshAccountQuotas(), /Antigravity quota service is unavailable/);
+});
