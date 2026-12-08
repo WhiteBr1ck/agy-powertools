@@ -4134,3 +4134,167 @@ test('Issue #444: autoSwitchAccount FAQ risk warning covers all 13 languages wit
   }
   ctx.__agyLocalization.dispose();
 });
+
+test('Antigravity 2.39+ Electron native OS context menu hook localizes link and composer menus, respects localizeHostUi=false, and restores on dispose', async t => {
+  const { nativeSource } = await import('../lib/native-host.mjs');
+  const bootSrc = nativeSource('https://127.0.0.1:10524', []);
+  assert.ok(
+    bootSrc.includes('resolved.names.nativeContextMenu'),
+    'nativeSource must include resolved.names.nativeContextMenu in installScopeHooks hookVars'
+  );
+
+  // 1. Verify native-bindings.js discovers the 2.39 showContextMenu closure funnel
+  const bindingsSrc = readFileSync(new URL('../lib/native-bindings.js', import.meta.url), 'utf8');
+  assert.ok(bindingsSrc.includes("findOptional('nativeContextMenu'"), 'native-bindings must discover nativeContextMenu');
+
+  // 2. Verify native-ui.js localizes nested OS menu items via __agyScopeHooks and restores on dispose
+  const i18nSrc = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const uiSrc = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+  let lastDispatchedItems = null;
+  let lastReceiver;
+  const nativeResult = {};
+  const origTrb = function trb(a, b) {
+    lastDispatchedItems = a;
+    lastReceiver = this;
+    b?.();
+    return nativeResult;
+  };
+  const hostSettings = { enabled: true, language: 'zh-CN', localizeHostUi: true };
+  const document = {
+    nodeType: 9,
+    head: { append() {}, appendChild() {} },
+    body: { append() {}, appendChild() {} },
+    documentElement: { setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+    createElement: tag => ({ tagName: tag.toUpperCase(), dataset: {}, style: {}, setAttribute() {}, removeAttribute() {}, remove() {} }),
+    createTreeWalker: () => ({ nextNode: () => null }),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+    hasFocus: () => true
+  };
+  const ctx = vm.createContext({
+    console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
+    AbortController, URL, URLSearchParams, queueMicrotask,
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    navigator: { clipboard: { writeText: async () => {} } },
+    window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {}, getComputedStyle: () => ({}) },
+    location: { origin: 'https://127.0.0.1:10524', pathname: '/' },
+    document,
+    __agyInitialSettings: { ...hostSettings },
+    __agyScopeHooks: { trb: origTrb },
+    __agyNativeBindings: { names: { nativeContextMenu: 'trb' } },
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      Fragment: 'fragment',
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect() {},
+      useLayoutEffect() {},
+      useRef: init => ({ current: init }),
+      useSyncExternalStore: (_, get) => get()
+    },
+    ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+    HC: () => null, IC: () => null, JC: () => null, KC: () => null, GC: () => null, dq: () => null,
+    __agyNativeAdapter: {
+      version: '2.20.0-beta.23', active: true, wrap: el => el, installPage: () => true,
+      capabilities: () => ({}), unreadConversations: () => [], runningConversations: () => [], dispose() {}
+    },
+    __agyPowertoolsHost: raw => {
+      const req = JSON.parse(raw);
+      queueMicrotask(() => ctx.__agyPowertoolsReceive?.(req.id, req.method === 'settings.get'
+        ? { ...hostSettings }
+        : { ok: true, settings: { ...hostSettings } }));
+    }
+  });
+  vm.runInContext(i18nSrc, ctx);
+  vm.runInContext(uiSrc, ctx);
+  await new Promise(r => setTimeout(r, 15));
+
+  assert.notEqual(ctx.__agyScopeHooks.trb, origTrb, 'trb hook must be installed');
+
+  const linkMenuInput = [
+    {
+      id: 'link-context-menu-open-in',
+      type: 'submenu',
+      label: 'Open In',
+      items: [
+        { id: 'ext', label: 'External Browser (Default)' },
+        { id: 'builtin', label: 'Built-in Browser' },
+        { type: 'separator' },
+        { id: 'settings', label: 'Settings' }
+      ]
+    },
+    { id: 'copy-link', label: 'Copy Link' },
+    { label: 'Settings', submenu: [{ label: 'Copy' }], subItems: [{ label: 'Paste' }] }
+  ];
+  ctx.__agyScopeHooks.trb(linkMenuInput);
+  assert.equal(lastDispatchedItems[0].label, '打开方式');
+  assert.equal(lastDispatchedItems[0].items[0].label, '外部浏览器（默认）');
+  assert.equal(lastDispatchedItems[0].items[1].label, '内置浏览器');
+  assert.equal(lastDispatchedItems[0].items[3].label, '设置');
+  assert.equal(lastDispatchedItems[1].label, '复制链接');
+  assert.equal(lastDispatchedItems[2].submenu[0].label, '复制');
+  assert.equal(lastDispatchedItems[2].subItems[0].label, '粘贴');
+  assert.equal(linkMenuInput[2].subItems[0].label, 'Paste');
+  assert.equal(linkMenuInput[0].label, 'Open In', 'caller input array must not be mutated in place');
+
+  const editMenuInput = [
+    { id: 'cut', label: 'Cut' },
+    { id: 'copy', label: 'Copy' },
+    { id: 'paste', label: 'Paste' },
+    { id: 'select-all', label: 'Select All' }
+  ];
+  ctx.__agyScopeHooks.trb(editMenuInput);
+  assert.deepEqual(lastDispatchedItems.map(i => i.label), ['剪切', '复制', '粘贴', '全选']);
+
+  await t.test('forwards the original menu if a nested descriptor or custom dictionary throws', () => {
+    const unexpectedDescriptor = { get label() { throw new Error('Unreadable descriptor'); } };
+    const nested = [{ label: 'Open In', subItems: [{ label: 'Copy' }, unexpectedDescriptor] }];
+    const receiver = {};
+    let callbacks = 0;
+    assert.equal(ctx.__agyScopeHooks.trb.call(receiver, nested, () => { callbacks++; }), nativeResult);
+    assert.equal(lastDispatchedItems, nested);
+    assert.equal(lastDispatchedItems[0].subItems[0].label, 'Copy');
+    assert.equal(lastReceiver, receiver);
+    assert.equal(callbacks, 1);
+
+    ctx.__agyCustomI18n = ['invalid dictionary entry'];
+    try {
+      ctx.__agyScopeHooks.trb(editMenuInput);
+      assert.equal(lastDispatchedItems, editMenuInput);
+    } finally {
+      delete ctx.__agyCustomI18n;
+    }
+    ctx.__agyScopeHooks.trb(editMenuInput);
+    assert.equal(lastDispatchedItems[0].label, '剪切');
+    assert.throws(() => ctx.__agyScopeHooks.trb(editMenuInput, () => {
+      throw new Error('Native handler failure');
+    }), /Native handler failure/);
+  });
+
+  await t.test('caps recursive translation and passes deeper menu items through by identity', () => {
+    const cyclic = [{ label: 'Copy' }];
+    cyclic[0].items = cyclic;
+    ctx.__agyScopeHooks.trb(cyclic);
+
+    let current = lastDispatchedItems;
+    for (let depth = 0; depth <= 8; depth++) {
+      assert.equal(current[0].label, '复制', `depth ${depth}`);
+      current = current[0].items;
+    }
+    assert.equal(current, cyclic);
+    assert.equal(current[0].label, 'Copy');
+  });
+
+  // Respect localizeHostUi = false
+  hostSettings.localizeHostUi = false;
+  await ctx.__agyPowertools.syncSettings({ localizeHostUi: false });
+  ctx.__agyScopeHooks.trb(editMenuInput);
+  assert.deepEqual(lastDispatchedItems.map(i => i.label), ['Cut', 'Copy', 'Paste', 'Select All']);
+
+  // Restore original function on dispose
+  ctx.__agyPowertools.dispose();
+  assert.equal(ctx.__agyScopeHooks.trb, origTrb, 'dispose must restore original trb hook');
+});
