@@ -194,21 +194,27 @@ function createSidecarDomSandbox(html, { fetchImpl, clock = Date }) {
 
   const timeouts = [];
   const intervals = [];
+  function eventTarget() {
+    const listeners = new Map();
+    return {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      async trigger(type) {
+        for (const fn of listeners.get(type) || []) await fn();
+      }
+    };
+  }
   const ctx = vm.createContext({
     Date: clock,
     URLSearchParams,
     location: { search: '?token=test-tok', reload() {} },
+    window: eventTarget(),
     document: {
+      ...eventTarget(),
       hidden: false,
       documentElement: { lang: 'zh-CN' },
-      listeners: new Map(),
-      addEventListener(type, fn) {
-        if (!this.listeners.has(type)) this.listeners.set(type, []);
-        this.listeners.get(type).push(fn);
-      },
-      async trigger(type) {
-        for (const fn of this.listeners.get(type) || []) await fn();
-      },
       getElementById: id => elements.get(id) || null
     },
     navigator: { clipboard: { writeText: async () => {} } },
@@ -233,7 +239,7 @@ function createSidecarDomSandbox(html, { fetchImpl, clock = Date }) {
     }
   });
   vm.runInContext(scriptCode, ctx);
-  return { elements, timeouts, intervals, document: ctx.document };
+  return { elements, timeouts, intervals, document: ctx.document, window: ctx.window };
 }
 
 test('Paused sidecar card can re-enable Powertools and reveal restart without a debug connection', async t => {
@@ -1571,11 +1577,14 @@ test('native-host owns the account switch lock through preflight and relaunch, t
   }
 });
 
-test('renderAuxPaneHtml pauses background /api/status polling while hidden, resumes on visibilitychange, and stops hammering dead ports after 3 consecutive errors', async () => {
+test('Aux Pane pauses hidden polling, backs off during restarts, and recovers on window focus', async () => {
+  let now = 0;
   let statusCalls = 0;
-  let updateStatusCalls = 0;
+  const updatePollTimes = [];
   let shouldFail = false;
+  let updateStatus = 'installing';
   const sandbox = createSidecarDomSandbox(renderAuxPaneHtml({ version: '2.20.0', language: 'en' }), {
+    clock: { now: () => now },
     async fetchImpl(url) {
       if (url.startsWith('/api/status')) {
         statusCalls++;
@@ -1583,7 +1592,7 @@ test('renderAuxPaneHtml pauses background /api/status polling while hidden, resu
         return {
           ok: true,
           status: 200,
-          json: async () => ({ healthy: true, enabled: true, language: 'en' })
+          json: async () => ({ healthy: true, enabled: true, language: 'en', version: '2.21.0' })
         };
       }
       if (url.startsWith('/api/update/check')) {
@@ -1601,12 +1610,12 @@ test('renderAuxPaneHtml pauses background /api/status polling while hidden, resu
         };
       }
       if (url.startsWith('/api/update/status')) {
-        updateStatusCalls++;
+        updatePollTimes.push(now);
         if (shouldFail) throw new Error('connect ECONNREFUSED 127.0.0.1:54321');
         return {
           ok: true,
           status: 200,
-          json: async () => ({ status: 'installing', version: '2.21.0' })
+          json: async () => ({ status: updateStatus, version: '2.21.0' })
         };
       }
       throw new Error(`Unexpected URL: ${url}`);
@@ -1618,41 +1627,93 @@ test('renderAuxPaneHtml pauses background /api/status polling while hidden, resu
   const statusInterval = sandbox.intervals.find(i => i.ms === 3000);
   assert.ok(statusInterval, '3000ms status interval registered');
 
-  // 1. Hidden Aux Pane skips background interval polls
   sandbox.document.hidden = true;
   await statusInterval.fn();
-  await statusInterval.fn();
+  await sandbox.window.trigger('focus');
   assert.equal(statusCalls, 1, 'hidden document must skip background /api/status polls');
 
-  // 2. Becoming visible triggers immediate forced refresh
   sandbox.document.hidden = false;
   await sandbox.document.trigger('visibilitychange');
   await new Promise(r => setImmediate(r));
   assert.equal(statusCalls, 2, 'visibilitychange when visible refreshes status immediately');
 
-  // 3. Dead dynamic port after OTA update stops hammering after 3 consecutive errors
   await sandbox.elements.get('check-update-btn').trigger('click');
   await new Promise(r => setImmediate(r));
   await sandbox.elements.get('install-update-btn').trigger('click');
   await new Promise(r => setImmediate(r));
   const updateInterval = sandbox.intervals.find(i => i.ms === 900 && !i.cleared);
   assert.ok(updateInterval, '900ms update progress interval registered');
+  sandbox.document.hidden = true;
+  await updateInterval.fn();
+  assert.deepEqual(updatePollTimes, []);
+  sandbox.document.hidden = false;
 
   shouldFail = true;
   const beforeStatus = statusCalls;
-  for (let i = 0; i < 6; i++) await statusInterval.fn();
-  assert.equal(statusCalls - beforeStatus, 3, '/api/status interval must back off after 3 consecutive failures');
+  for (let i = 0; i < 7; i++) await statusInterval.fn();
+  assert.equal(statusCalls - beforeStatus, 6);
 
-  const beforeUpdate = updateStatusCalls;
-  for (let i = 0; i < 6; i++) {
+  for (now = 900; now <= 18_000; now += 900) {
     if (!updateInterval.cleared) await updateInterval.fn();
+    assert.equal(updateInterval.cleared, now === 18_000, `update polling at ${now}ms`);
   }
-  assert.equal(updateStatusCalls - beforeUpdate, 3, '/api/update/status interval must clear after 3 consecutive failures');
-  assert.equal(updateInterval.cleared, true, 'updatePollTimer cleared after dead-port threshold');
+  assert.deepEqual(updatePollTimes, [900, 1800, 3600, 7200, 10_800, 14_400, 18_000]);
 
-  // 4. Explicit visibilitychange resets error counter and retries when user re-focuses pane
   shouldFail = false;
-  await sandbox.document.trigger('visibilitychange');
+  updateStatus = 'idle';
+  await sandbox.window.trigger('focus');
   await new Promise(r => setImmediate(r));
-  assert.equal(statusCalls, beforeStatus + 4, 'visibilitychange resets dead-port backoff and resumes polling');
+  assert.equal(updatePollTimes.at(-1), now, 'focus restarts the paused update poll');
+  assert.equal(statusCalls, beforeStatus + 7, 'focus immediately retries status');
+  assert.equal(sandbox.elements.get('update-feedback').hidden, true);
+  assert.equal(sandbox.elements.get('check-update-btn').disabled, false);
+  await statusInterval.fn();
+  assert.equal(statusCalls, beforeStatus + 8, 'scheduled status polling continues');
+});
+
+test('Aux Pane controls reset status polling even when the action request fails', async t => {
+  for (const [id, event, endpoint] of [
+    ['check-update-btn', 'click', '/api/update/check'],
+    ['install-update-btn', 'click', '/api/update/install'],
+    ['relaunch-btn', 'click', '/api/relaunch'],
+    ['mac-auto-relaunch-toggle', 'change', '/api/settings'],
+    ['reenable-btn', 'click', '/api/settings']
+  ]) {
+    await t.test(id, async () => {
+      let statusCalls = 0;
+      let actionCalls = 0;
+      const sandbox = createSidecarDomSandbox(renderAuxPaneHtml({ language: 'en' }), {
+        async fetchImpl(url) {
+          const path = url.split('?')[0];
+          if (path === '/api/status') {
+            statusCalls++;
+            return { ok: false };
+          }
+          if (path === endpoint) {
+            actionCalls++;
+            return { ok: false, json: async () => ({}) };
+          }
+          assert.equal(path, '/api/update/check');
+          return { ok: true, json: async () => ({ status: 'available', version: '2.21.0', canInstall: true }) };
+        }
+      });
+      const tick = () => new Promise(resolve => setImmediate(resolve));
+      await tick();
+      if (id === 'install-update-btn') {
+        await sandbox.elements.get('check-update-btn').trigger('click');
+        await tick();
+      }
+      const statusInterval = sandbox.intervals.find(i => i.ms === 3000);
+      for (let i = 0; i < 7; i++) await statusInterval.fn();
+      const paused = statusCalls;
+      await statusInterval.fn();
+      assert.equal(statusCalls, paused);
+
+      await sandbox.elements.get(id).trigger(event);
+      await tick();
+      assert.equal(actionCalls, 1);
+      for (let i = 0; i < 7; i++) await statusInterval.fn();
+      assert.equal(statusCalls - paused, 6, 'the action grants a fresh retry budget');
+    });
+  }
 });
