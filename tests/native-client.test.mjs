@@ -3,6 +3,37 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+test('quota adapter preserves Redux cache age and rejects failed entries and forced cache-only reads', async () => {
+  const groups = [{ displayName: 'Gemini Models', buckets: [] }];
+  const timestamp = 1_795_600_000_000;
+  let entry = { status: 'fulfilled', fulfilledTimeStamp: timestamp, data: { groups } };
+  const store = { getState: () => ({ modelQuotaApi: { queries: { all: entry } } }), dispatch() {} };
+  const element = { '__reactFiber$fixture': { tag: 10, memoizedProps: { value: { store } } } };
+  const context = vm.createContext({ document: { querySelector: () => element } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  const cached = await adapter.retrieveUserQuotaSummary();
+  assert.equal(cached.response.groups, groups);
+  assert.equal(cached.cached, true);
+  assert.equal(cached.fetchedAt, timestamp);
+  await assert.rejects(adapter.retrieveUserQuotaSummary({ forceRefresh: true }), /live quota service is unavailable/);
+
+  entry = { data: { groups } };
+  assert.equal((await adapter.retrieveUserQuotaSummary()).fetchedAt, null);
+  for (const failedEntry of [
+    { data: { groups, readFailed: true } },
+    { data: { groups }, readFailed: true },
+    { data: { groups }, status: 'rejected' },
+    { data: { groups }, error: { message: 'Previous quota read failed' } }
+  ]) {
+    entry = { ...failedEntry, fulfilledTimeStamp: timestamp };
+    for (const forceRefresh of [false, true]) {
+      await assert.rejects(adapter.retrieveUserQuotaSummary({ forceRefresh }), /quota cache read failed/);
+    }
+  }
+});
+
 test('sidebar title prefixes use the creation date and known project without updating the title', () => {
   const createdTime = { seconds: new Date(2026, 11, 1, 12).getTime() / 1000 };
   const state = {
