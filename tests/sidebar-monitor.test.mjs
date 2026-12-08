@@ -2962,7 +2962,7 @@ test('PR #302 (hardened): monitor group right-click wires full real lHc contract
   assert.equal(typeof capturedLhcArgs.opts.onMarkAsReadClick, 'function');
   assert.equal(typeof capturedLhcArgs.opts.onStopClick, 'function');
   assert.equal(typeof capturedLhcArgs.opts.onDeleteClick, 'function');
-  assert.equal(capturedLhcArgs.opts.onArchiveClick, undefined);
+  assert.equal(typeof capturedLhcArgs.opts.onArchiveClick, 'function', 'Running conversations keep Archive alongside Stop to match native sidebar rows');
 
   const allNodes = collectNodes(tree);
   assert.ok(allNodes.some(n => n.props?.['data-testid'] === 'agy-export-markdown-menu-item'));
@@ -3751,4 +3751,204 @@ test('dismiss, clear-read, and clearRetained block stale resurrection while allo
   monitor.sync(true);
   assert.equal(monitor.getGroupItems().find(i => i.id === 'c-hard')?.status, 'read');
   monitor.dispose();
+});
+
+test('ConversationContextMenu localizes Copy submenu items (respecting localizeHostUi), prevents premature mousedown focus-out close, and fires Copy Conversation ID', async () => {
+  const listeners = new Map();
+  const document = {
+    nodeType: 9,
+    head: { append() {}, appendChild() {} },
+    body: { append() {}, appendChild() {} },
+    documentElement: { setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+    createElement: tag => ({ tagName: tag.toUpperCase(), dataset: {}, style: {}, setAttribute() {}, removeAttribute() {}, select() {}, remove() {} }),
+    createTreeWalker: () => ({ nextNode: () => null }),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+    hasFocus: () => true
+  };
+
+  const copiedValues = [];
+  let unmountedCount = 0;
+  let states = [];
+  let stateCursor = 0;
+  let latestRootTree = null;
+  let reRender = null;
+  let convMenuMounting = false;
+  let layoutEffects = [];
+  let layoutDone = false;
+
+  const uiSrc = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+  const i18nSrc = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const hostSettings = { enabled: true, sidebarRunningGroup: true, language: 'zh-CN', localizeHostUi: true };
+  const uiCtx = vm.createContext({
+    console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
+    AbortController, URL, URLSearchParams, queueMicrotask,
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    navigator: { clipboard: { writeText: async v => { copiedValues.push(v); } } },
+    window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {}, getComputedStyle: () => ({}) },
+    location: { origin: 'https://127.0.0.1:5000', pathname: '/' },
+    document,
+    __agyInitialSettings: { ...hostSettings },
+    __agyNativeBindings: {
+      names: { menu: 'lHc' },
+      convActions: () => ({ handleStop: () => {}, handleArchive: () => {} })
+    },
+    lHc: id => [
+      { id: 'rename', label: 'Rename', onClick: () => {} },
+      {
+        id: 'copy',
+        type: 'submenu',
+        label: 'Copy',
+        items: [
+          { id: 'copy-0', label: 'Conversation Name', onClick: () => copiedValues.push(`name:${id}`) },
+          { id: 'copy-1', label: 'Conversation ID', onClick: () => copiedValues.push(id) },
+          { id: 'copy-2', label: 'Project Name', onClick: () => copiedValues.push(`proj:${id}`) }
+        ]
+      }
+    ],
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      Fragment: 'fragment',
+      useState: init => {
+        if (!convMenuMounting) return [typeof init === 'function' ? init() : init, () => {}];
+        const idx = stateCursor++;
+        if (states.length <= idx) states.push(typeof init === 'function' ? init() : init);
+        return [states[idx], val => { states[idx] = typeof val === 'function' ? val(states[idx]) : val; reRender?.(); }];
+      },
+      useEffect: () => {},
+      useLayoutEffect: fn => { if (convMenuMounting && !layoutDone) layoutEffects.push(fn); },
+      useRef: init => {
+        if (!convMenuMounting) return { current: init };
+        const idx = stateCursor++;
+        if (states.length <= idx) states.push({ current: init });
+        return states[idx];
+      },
+      useSyncExternalStore: (_, getSnap) => getSnap()
+    },
+    ReactDOM: {
+      createRoot: host => {
+        if (host?.dataset?.agyPowertoolsRoot !== 'conv-menu') {
+          return { render() {}, unmount() {} };
+        }
+        return {
+          render(tree) {
+            states = [];
+            layoutDone = false;
+            reRender = () => {
+              stateCursor = 0;
+              convMenuMounting = true;
+              try {
+                latestRootTree = expand(tree);
+              } finally {
+                convMenuMounting = false;
+              }
+              if (!layoutDone && layoutEffects.length) {
+                layoutDone = true;
+                const fns = layoutEffects;
+                layoutEffects = [];
+                for (const fn of fns) { try { fn(); } catch {} }
+              }
+            };
+            reRender();
+          },
+          unmount() { unmountedCount += 1; }
+        };
+      }
+    },
+    HC: props => ({ type: 'HC', props, children: props.children }),
+    IC: props => ({ type: 'IC', props, children: props.children }),
+    JC: props => ({ type: 'JC', props, children: props.children }),
+    KC: props => ({ type: 'KC', props, children: props.children }),
+    GC: props => ({ type: 'GC', props, children: props.children }),
+    dq: props => ({ type: 'dq', props, children: [] }),
+    __agySidebarMonitor: () => ({
+      sync() {}, RunningGroup: () => null, dispose() {}, getRunningItems: () => [],
+      getGroupItems: () => [], clearRetained: () => true, hideHoverCard() {}
+    }),
+    __agyNativeAdapter: {
+      version: '2.20.0-beta.23', active: true, wrap: el => el, installPage: () => true,
+      capabilities: () => ({}),
+      conversationSummary: id => ({ id, title: 'Demo Chat', status: 'unread', archived: false, pinned: false, markedAsUnread: true }),
+      unreadConversations: () => [{ id: 'conv-uuid-42', status: 'unread', markedAsUnread: true }],
+      runningConversations: () => [],
+      dispose() {}
+    },
+    __agyPowertoolsHost: raw => {
+      const req = JSON.parse(raw);
+      queueMicrotask(() => uiCtx.__agyPowertoolsReceive?.(req.id, req.method === 'settings.get'
+        ? { ...hostSettings }
+        : { ok: true, settings: { ...hostSettings } }));
+    }
+  });
+  function expand(node) {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map(expand) };
+  }
+  vm.runInContext(i18nSrc, uiCtx);
+  vm.runInContext(uiSrc, uiCtx);
+  await new Promise(r => setTimeout(r, 15));
+
+  const openMenu = () => {
+    for (const fn of listeners.get('contextmenu') || []) {
+      fn({
+        clientX: 120, clientY: 160,
+        preventDefault() {}, stopPropagation() {},
+        target: { closest: sel => sel.includes('.pt-run-item') ? { getAttribute: () => 'conv-uuid-42' } : null }
+      });
+    }
+  };
+  openMenu();
+  assert.ok(latestRootTree, 'Context menu must mount');
+  const menuNodes = collectNodes(latestRootTree);
+  const copyTrigger = menuNodes.find(n => n.props?.['data-testid'] === 'agy-conv-sub-copy');
+  assert.ok(copyTrigger, 'Copy submenu trigger must render');
+  const copyWrapper = menuNodes.find(n => typeof n.props?.onMouseEnter === 'function' && collectNodes(n).includes(copyTrigger));
+  copyWrapper.props.onMouseEnter({ currentTarget: { getBoundingClientRect: () => ({ left: 100, right: 280, top: 160 }) } });
+
+  const withSubNodes = collectNodes(latestRootTree);
+  const subBox = withSubNodes.find(n => n.props?.['data-testid'] === 'agy-conv-context-submenu');
+  assert.ok(subBox, 'Submenu container must render after hovering Copy');
+
+  const textOf = n => typeof n === 'string' ? n : (Array.isArray(n) ? n.map(textOf).join('') : (n && typeof n === 'object' ? textOf(n.children) : ''));
+  const subText = textOf(subBox);
+  assert.ok(subText.includes('会话名称'), `Expected 会话名称 in submenu: ${subText}`);
+  assert.ok(subText.includes('会话 ID'), `Expected 会话 ID in submenu: ${subText}`);
+  assert.ok(subText.includes('项目名称'), `Expected 项目名称 in submenu: ${subText}`);
+
+  const copyIdBtn = withSubNodes.find(n => n.props?.['data-testid'] === 'agy-conv-subitem-copy-1');
+  assert.ok(copyIdBtn, 'Conversation ID submenu button must exist');
+  let mouseDownPrevented = false;
+  copyIdBtn.props.onMouseDown({ preventDefault() { mouseDownPrevented = true; }, stopPropagation() {} });
+  assert.equal(mouseDownPrevented, true, 'onMouseDown must preventDefault to stop FloatingFocusManager focus-out');
+
+  const hcNode = withSubNodes.find(n => n.type === 'HC');
+  let closeCancelled = false;
+  hcNode.props.onOpenChange(false, { cancel() { closeCancelled = true; } });
+  assert.equal(closeCancelled, true, 'HC.onOpenChange(false) must be cancelled while submenu is active');
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(unmountedCount, 0, 'Menu root must NOT unmount before mouseup/click completes');
+
+  copyIdBtn.props.onClick({});
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(copiedValues, ['conv-uuid-42']);
+  assert.equal(unmountedCount, 1, 'Menu root unmounts cleanly after submenu action runs');
+
+  // When localizeHostUi is false, native lHc menu labels stay in English
+  hostSettings.localizeHostUi = false;
+  await uiCtx.__agyPowertools.syncSettings({ localizeHostUi: false });
+  openMenu();
+  const enNodes = collectNodes(latestRootTree);
+  const enCopyTrigger = enNodes.find(n => n.props?.['data-testid'] === 'agy-conv-sub-copy');
+  assert.ok(textOf(enCopyTrigger).includes('Copy'), 'Host menu item stays English when localizeHostUi=false');
+
+  uiCtx.__agyPowertools.dispose();
 });
