@@ -3910,3 +3910,78 @@ test('Issue #443 & #447: all Antigravity v2.38 start-screen greetings/personas a
   ctx.__agyLocalization.dispose();
   assert.deepEqual(nodes.map(n => n.nodeValue), originals);
 });
+
+test('Issue #470: localizeHostUi=false keeps native host DOM and Swarm boot source in English while Powertools UI localizes across all 13 languages', async () => {
+  const { swarmI18nSource } = await import('../lib/native-host.mjs');
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const makeNode = value => ({
+    nodeType: 3,
+    nodeValue: value,
+    isConnected: true,
+    parentElement: {
+      tagName: 'SPAN',
+      closest: () => null,
+      matches: () => false,
+      childNodes: []
+    }
+  });
+  const nodes = [makeNode('Conversations'), makeNode('Settings')];
+  const doc = {
+    nodeType: 9,
+    body: { nodeType: 1, closest: () => null, matches: () => false, getAttribute: () => null, hasAttribute: () => false, querySelectorAll: () => [] },
+    createTreeWalker: () => {
+      let i = 0;
+      return { nextNode: () => nodes[i++] || null };
+    },
+    querySelectorAll: () => []
+  };
+  const ctx = vm.createContext({
+    document: doc,
+    localStorage: { getItem: () => 'zh-CN', setItem() {} },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyInitialSettings: { enabled: true, language: 'zh-CN', localizeHostUi: false },
+    __agyToZhTw: toZhTw
+  });
+  vm.runInContext(source, ctx);
+
+  // Cold boot with localizeHostUi=false must NOT translate native host DOM nodes
+  assert.equal(ctx.__agyLocalization.language, 'en');
+  assert.deepEqual(nodes.map(n => n.nodeValue), ['Conversations', 'Settings']);
+
+  // Powertools own UI strings still localize across all 13 languages without forbidden dots
+  const { uiText } = ctx.__agyI18n;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+  const labelZh = '汉化 Antigravity 原生界面';
+  const labelEn = 'Localize Antigravity native UI';
+  const descZh = '默认开启。关闭后保持 Antigravity 原生界面为英文，仅将上方所选语言应用于 Powertools 自身界面。';
+  const descEn = 'On by default. Turn off to keep Antigravity native UI in English and apply the selected language only to Powertools itself.';
+  for (const lang of SUPPORTED_LANGUAGES) {
+    ctx.__agyLocalePack = getLocalePack(lang);
+    const label = uiText(labelZh, labelEn, lang);
+    const desc = uiText(descZh, descEn, lang);
+    assert.doesNotMatch(label, forbiddenDot, `${lang}: forbidden dot in label`);
+    assert.doesNotMatch(desc, forbiddenDot, `${lang}: forbidden dot in desc`);
+    if (lang === 'en') {
+      assert.equal(label, labelEn);
+      assert.equal(desc, descEn);
+    } else if (lang === 'zh-CN') {
+      assert.equal(label, labelZh);
+      assert.equal(desc, descZh);
+    } else if (lang === 'zh-TW') {
+      assert.equal(label, toZhTw(labelZh));
+      assert.equal(desc, toZhTw(descZh));
+    } else {
+      assert.notEqual(label, labelEn, `${lang}: missing translation for ${labelEn}`);
+      assert.notEqual(desc, descEn, `${lang}: missing translation for ${descEn}`);
+    }
+  }
+
+  // Swarm boot source applies 'en' when localizeHostUi=false and 'zh-CN' when localizeHostUi=true
+  const swarmOff = swarmI18nSource({ enabled: true, language: 'zh-CN', localizeHostUi: false });
+  assert.match(swarmOff, /globalThis\.__agyLocalization\?\.apply\("en",false\)/);
+  const swarmOn = swarmI18nSource({ enabled: true, language: 'zh-CN', localizeHostUi: true });
+  assert.match(swarmOn, /globalThis\.__agyLocalization\?\.apply\("zh-CN",false\)/);
+
+  ctx.__agyLocalization.dispose();
+});

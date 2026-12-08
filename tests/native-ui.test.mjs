@@ -17871,3 +17871,49 @@ test('Issue #447: composerHideVoiceButton toggles data-agy-hide-voice root attri
   p.context.__agyPowertools.dispose();
   assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-voice'), false);
 });
+
+test('Issue #470: toggling localizeHostUi updates localizer without changing Powertools language', async () => {
+  const p = page(true);
+  const settings = { enabled: true, language: 'zh-CN', localizeHostUi: true };
+  p.context.__agyInitialSettings = settings;
+  const applyCalls = [];
+  p.context.__agyLocalization = {
+    language: 'zh-CN',
+    apply(lang, persist) {
+      this.language = lang;
+      applyCalls.push({ lang, persist });
+    },
+    rescan() {},
+    dispose() {},
+    originalText: el => el?.textContent || ''
+  };
+  let env;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = e => { env = e; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyPowertoolsHost = raw => {
+    const { id, method, settings: patch } = JSON.parse(raw);
+    if (method === 'settings.set') Object.assign(settings, patch);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { ...settings }));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(env.options().language, 'zh-CN');
+  assert.equal(env.options().localizeHostUi, true);
+  assert.equal(p.context.__agyLocalization.language, 'zh-CN');
+
+  applyCalls.length = 0;
+  await env.change({ localizeHostUi: false });
+  assert.equal(env.options().language, 'zh-CN');
+  assert.equal(env.options().localizeHostUi, false);
+  assert.equal(p.context.__agyLocalization.language, 'en');
+  assert.deepEqual(applyCalls.at(-1), { lang: 'en', persist: false });
+
+  await env.change({ localizeHostUi: true });
+  assert.equal(env.options().language, 'zh-CN');
+  assert.equal(env.options().localizeHostUi, true);
+  assert.equal(p.context.__agyLocalization.language, 'zh-CN');
+  assert.deepEqual(applyCalls.at(-1), { lang: 'zh-CN', persist: true });
+
+  p.context.__agyPowertools.dispose();
+});

@@ -22,6 +22,7 @@ import {
   matchPromptEnhanceHotkey,
   NON_PORTABLE_SETTING_KEYS,
   normalizePromptEnhanceHotkey,
+  resolveHostUiLanguage,
   resolveTranslateTargetLang,
   sanitizeImportedSettings,
   SETTINGS_EXPORT_FORMAT,
@@ -2228,4 +2229,36 @@ test('Issue #447: composerHideVoiceButton defaults false, validates booleans, an
   });
   assert.deepEqual(imported.patch, { composerHideVoiceButton: true });
   assert.equal(store.reset().composerHideVoiceButton, false);
+});
+
+test('Issue #470: localizeHostUi defaults true, validates booleans, stays portable across export/import, and decouples host UI from Powertools/translation language', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-localize-host-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.localizeHostUi, true);
+  assert.equal(store.get().localizeHostUi, true);
+  assert.equal(store.set({ language: 'zh-CN', localizeHostUi: false }).localizeHostUi, false);
+  assert.equal(createSettingsStore(dir).get().localizeHostUi, false);
+
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const bad of ['true', 'false', 1, 0, null, {}]) {
+    assert.throws(() => store.set({ localizeHostUi: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  assert.equal(resolveHostUiLanguage({ enabled: true, language: 'zh-CN', localizeHostUi: true }), 'zh-CN');
+  assert.equal(resolveHostUiLanguage({ enabled: true, language: 'zh-CN', localizeHostUi: false }), 'en');
+  assert.equal(resolveHostUiLanguage({ enabled: false, language: 'zh-CN', localizeHostUi: true }), 'en');
+  assert.equal(resolveTranslateTargetLang({ language: 'zh-CN', localizeHostUi: false, betaTranslateTargetLang: '' }), 'zh-CN');
+  assert.equal(resolveTranslateTargetLang({ language: 'en', localizeHostUi: false, betaTranslateTargetLang: 'zh-CN' }), 'zh-CN');
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(exported.settings.localizeHostUi, false);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { localizeHostUi: false }
+  });
+  assert.deepEqual(imported.patch, { localizeHostUi: false });
+  assert.equal(store.reset().localizeHostUi, true);
 });
