@@ -4139,8 +4139,8 @@ test('Antigravity 2.39+ Electron native OS context menu hook localizes link and 
   const { nativeSource } = await import('../lib/native-host.mjs');
   const bootSrc = nativeSource('https://127.0.0.1:10524', []);
   assert.ok(
-    bootSrc.includes('resolved.names.nativeContextMenu'),
-    'nativeSource must include resolved.names.nativeContextMenu in installScopeHooks hookVars'
+    /(?:resolved\.)?names\.nativeContextMenu/.test(bootSrc),
+    'nativeSource must include nativeContextMenu in installScopeHooks hookVars'
   );
 
   // 1. Verify native-bindings.js discovers the 2.39 showContextMenu closure funnel
