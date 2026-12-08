@@ -74,6 +74,7 @@ test('PreToolUse hook script: fast no-op for non-matching tools, captures authen
     assert.equal(wakeHook?.enabled, true);
     assert.ok(Array.isArray(wakeHook?.PreToolUse) && wakeHook.PreToolUse.length === 1);
     const matcherRe = new RegExp(wakeHook.PreToolUse[0].matcher);
+    assert.equal(matcherRe.test('call_mcp_tool'), true);
     assert.equal(matcherRe.test('mcp_tool'), true);
     assert.equal(matcherRe.test('mcp_agy-powertools_external_external_worker_run'), true);
     assert.equal(matcherRe.test('external_wait_workers'), true);
@@ -85,7 +86,7 @@ test('PreToolUse hook script: fast no-op for non-matching tools, captures authen
       toolCall: { id: 'tc_1', name: 'run_command', args: { CommandLine: 'npm test' } }
     }, dataDir);
     assert.equal(nonMatch1.status, 0);
-    assert.equal(nonMatch1.stdout.trim(), '{}');
+    assert.equal(nonMatch1.stdout.trim(), '{"decision":"allow"}');
     assert.equal(existsSync(join(dataDir, 'external-wakeup', 'owner-claims.json')), false);
 
     const nonMatch2 = runHookProcess({
@@ -93,7 +94,7 @@ test('PreToolUse hook script: fast no-op for non-matching tools, captures authen
       toolCall: { id: 'tc_2', name: 'mcp_tool', args: { ToolName: 'some_other_mcp_tool', Arguments: '{}' } }
     }, dataDir);
     assert.equal(nonMatch2.status, 0);
-    assert.equal(nonMatch2.stdout.trim(), '{}');
+    assert.equal(nonMatch2.stdout.trim(), '{"decision":"allow"}');
     assert.equal(existsSync(join(dataDir, 'external-wakeup', 'owner-claims.json')), false);
 
     // 3. Matching direct MCP tool name records authentic owner claim
@@ -106,7 +107,7 @@ test('PreToolUse hook script: fast no-op for non-matching tools, captures authen
       }
     }, dataDir);
     assert.equal(directRes.status, 0);
-    assert.equal(directRes.stdout.trim(), '{}');
+    assert.equal(directRes.stdout.trim(), '{"decision":"allow"}');
 
     // 4. Matching wrapped mcp_tool with JSON-string Arguments records claim cleanly
     const wrappedRes = runHookProcess({
@@ -124,7 +125,7 @@ test('PreToolUse hook script: fast no-op for non-matching tools, captures authen
       }
     }, dataDir);
     assert.equal(wrappedRes.status, 0);
-    assert.equal(wrappedRes.stdout.trim(), '{}');
+    assert.equal(wrappedRes.stdout.trim(), '{"decision":"allow"}');
 
     const claimsFile = JSON.parse(readFileSync(join(dataDir, 'external-wakeup', 'owner-claims.json'), 'utf8'));
     assert.equal(claimsFile.claims.length, 2);

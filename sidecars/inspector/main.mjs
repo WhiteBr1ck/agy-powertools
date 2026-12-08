@@ -238,7 +238,9 @@ if (isDirectRun) {
       generation,
       wakeToken,
       env: process.env
-    })
+    }),
+    onExternalFocus: ({ sessionId, childThreadId }) => stop.focusExternalSubagent?.({ sessionId, childThreadId }),
+    onUiTypography: () => stop.getUiTypography?.()
   });
   let shuttingDown = false;
   for (const event of ['SIGINT', 'SIGTERM']) {
