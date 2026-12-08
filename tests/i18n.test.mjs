@@ -4108,6 +4108,33 @@ test('Issue #452: native-i18n pauses MutationObserver when host UI is English an
   assert.equal(uiTextNode.nodeValue, 'Settings');
 });
 
+test('Issue #479: follow-up permission copy is available in all 13 languages', () => {
+  const ctx = vm.createContext({
+    document: { nodeType: 9, body: null, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] },
+    localStorage: { getItem: () => 'en', setItem() {} },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyInitialSettings: { enabled: true, language: 'en' },
+    __agyToZhTw: toZhTw
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), ctx);
+  for (const lang of SUPPORTED_LANGUAGES) {
+    ctx.__agyLocalePack = getLocalePack(lang);
+    for (const [zh, tw, en] of [
+      ['下条消息生效', '下條訊息生效', 'Applies on next message'],
+      ['超出设置中的权限上限', '超出設定中的權限上限', 'Above the permission limit in Settings'],
+      ['工作区权限无效', '工作區權限無效', 'Invalid workspace permission']
+    ]) {
+      const actual = ctx.__agyI18n.uiText(zh, en, lang);
+      const expected = ({ en, 'zh-CN': zh, 'zh-TW': tw })[lang] ?? getLocalePack(lang)?.uiEntries?.[en];
+      assert.ok(expected, `${lang}: ${en}`);
+      assert.equal(actual, expected);
+      assert.doesNotMatch(actual, /[\u00b7\u2022\u2027\u30fb]/u);
+    }
+  }
+  ctx.__agyLocalization.dispose();
+});
+
 test('Issue #444: autoSwitchAccount FAQ risk warning covers all 13 languages without forbidden dots', () => {
   const source = readFileSync('lib/native-i18n.js', 'utf8');
   const ctx = vm.createContext({

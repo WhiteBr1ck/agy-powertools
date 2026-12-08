@@ -3902,6 +3902,23 @@ test('Codex grants full access only with opt-in, rechecks the resume ceiling, an
   const fullResume = await service.continueWorker({ sessionId: full.sessionId, prompt: 'Continue' });
   assert.equal(fullResume.effectivePermission, 'full-access');
   assert.equal(recordedExecCalls.at(-1).sessionId, 'thread_service_tier_1');
+  const readOnly = await runThroughMcp({ permission: 'read-only' });
+  const settingsBeforeOverride = readFileSync(settingsPath, 'utf8');
+  for (const permission of ['workspace-write', 'workspace-exec', 'full-access', 'read-only']) {
+    const continued = await service.continueWorker({ sessionId: readOnly.sessionId, prompt: 'Use follow-up permission', permission });
+    assert.equal(continued.effectivePermission, permission);
+    assert.equal(continued.permissionClamped, false);
+    assert.equal(recordedExecCalls.at(-1).permission, permission);
+    assert.equal(service.getSessionDetail({ sessionId: readOnly.sessionId }).session.permission, permission);
+    assert.equal(service.getWorkerStatus({ sessionId: readOnly.sessionId }).recent[0].permission, permission);
+  }
+  for (const permission of ['unrestricted', ['full-access']]) {
+    const callsBefore = recordedExecCalls.length;
+    const invalid = await service.continueWorker({ sessionId: readOnly.sessionId, prompt: 'Reject invalid permission', permission });
+    assert.equal(invalid.code, 'invalid-permission');
+    assert.equal(recordedExecCalls.length, callsBefore);
+  }
+  assert.equal(readFileSync(settingsPath, 'utf8'), settingsBeforeOverride);
   writeFileSync(settingsPath, JSON.stringify({ ...settings, externalAllowModelOverride: true }), 'utf8');
   assert.equal((await runThroughMcp({ target: 'provider1::gpt-test', permission: 'full-access' })).code, 'unsupported-permission');
   writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
@@ -3911,10 +3928,13 @@ test('Codex grants full access only with opt-in, rechecks the resume ceiling, an
     const session = await runThroughMcp({ permission: 'full-access' });
     settings.externalPermission = ceiling;
     writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
-    const resumed = await service.continueWorker({ sessionId: session.sessionId, prompt: 'Continue under lower ceiling' });
-    assert.equal(resumed.effectivePermission, ceiling);
-    assert.equal(resumed.permissionClamped, true);
-    assert.equal(recordedExecCalls.at(-1).permission, ceiling);
+    for (const permission of [undefined, 'full-access']) {
+      const resumed = await service.continueWorker({ sessionId: session.sessionId, prompt: 'Continue under lower ceiling', permission });
+      assert.equal(resumed.effectivePermission, ceiling);
+      assert.equal(resumed.permissionClamped, true);
+      assert.equal(recordedExecCalls.at(-1).permission, ceiling);
+      assert.equal(service.getSessionDetail({ sessionId: session.sessionId }).session.permission, ceiling);
+    }
     settings.externalPermission = 'full-access';
     writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
   }

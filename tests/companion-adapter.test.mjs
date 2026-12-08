@@ -485,20 +485,27 @@ test('real companion adapter end-to-end: zero auto-exec until trusted, probe, as
     assert.equal(runEcho.permission, 'workspace-write');
     assert.equal(runEcho.resumedFrom, '');
 
-    // 5. Continue worker resumes with saved adapterSessionId
+    // 5. Continue worker uses the saved adapterSessionId and records the adapter's effective permission.
+    settingsStore.set({ externalPermission: 'full-access' });
     const resumeRes = await service.continueWorker({
       sessionId: runRes.sessionId,
       prompt: 'follow up',
-      cwd: workspaceDir
+      cwd: workspaceDir,
+      permission: 'full-access'
     });
     assert.equal(resumeRes.ok, true);
+    assert.equal(resumeRes.permissionClamped, true);
+    assert.equal(resumeRes.effectivePermission, 'workspace-exec');
     const resumeEcho = JSON.parse(resumeRes.text);
     assert.equal(resumeEcho.resumedFrom, 'cur_sess_001');
+    assert.equal(resumeEcho.permission, 'workspace-exec');
 
     const detail = service.getSessionDetail({ sessionId: runRes.sessionId });
     assert.equal(detail.ok, true);
     assert.equal(detail.session.backend, 'companion');
+    assert.equal(detail.session.permission, 'workspace-exec');
     assert.equal(detail.session.turns.length, 2);
+    settingsStore.set({ externalPermission: 'workspace-write' });
 
     // 6. Abort running companion worker cleanly
     const ac = new AbortController();

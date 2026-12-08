@@ -9619,12 +9619,14 @@ test('v2.18.0 native-host RPCs wire 4-protocol providers and full External Subag
     const workerDetail = await rpc('external.workers.detail', { sessionId: 'sub_1' });
     assert.equal(workerDetail.ok, true);
     assert.equal(workerDetail.session.sessionId, 'sub_1');
-    const workerSendFast = await rpc('external.workers.send', { sessionId: 'sub_1', prompt: 'quick check' });
+    const workerSendFast = await rpc('external.workers.send', { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write' });
     assert.equal(workerSendFast.ok, true);
     assert.equal(workerSendFast.started, true);
+    assert.deepEqual(extCalls.at(-1).opts, { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write' });
     const workerSendLong = await rpc('external.workers.send', { sessionId: 'sub_1', prompt: 'long-turn' });
     assert.equal(workerSendLong.ok, true);
     assert.equal(workerSendLong.started, true);
+    assert.deepEqual(extCalls.at(-1).opts, { sessionId: 'sub_1', prompt: 'long-turn' });
     releasePendingTurn?.();
     const workerSendBgReject = await rpc('external.workers.send', { sessionId: 'sub_1', prompt: 'reject-bg' });
     assert.equal(workerSendBgReject.ok, true);
@@ -9705,7 +9707,7 @@ test('v2.18.0 native-ui env exposes External Subagents RPC & navigation helpers 
   await env.listExternalWorkers({ forceCodexCatalog: true });
   await env.getExternalWorkerStatus({ sessionId: 'sub_1' });
   await env.getExternalWorkerDetail('sub_1');
-  await env.sendExternalWorkerMessage('sub_1', 'please run tests');
+  await env.sendExternalWorkerMessage('sub_1', 'please run tests', 'workspace-exec');
   await env.abortExternalWorker('sub_1');
   await env.clearExternalWorkers();
   await env.deleteExternalWorker('sub_1');
@@ -9726,6 +9728,7 @@ test('v2.18.0 native-ui env exposes External Subagents RPC & navigation helpers 
   assert.equal(calls[2].sessionId, 'sub_1');
   assert.equal(calls[3].sessionId, 'sub_1');
   assert.equal(calls[4].sessionId, 'sub_1');
+  assert.equal(calls[4].permission, 'workspace-exec');
   assert.equal(calls[4].prompt, 'please run tests');
   assert.equal(calls[5].sessionId, 'sub_1');
   assert.equal(calls[7].sessionId, 'sub_1');

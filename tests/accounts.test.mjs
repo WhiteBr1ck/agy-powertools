@@ -469,7 +469,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     listExternalWorkers: opts => (hooks.listExternalWorkers ? hooks.listExternalWorkers(opts) : Promise.resolve({ ok: true, enabled: false, codex: { available: false, version: '', source: '', path: '', defaultModel: '', defaultEffort: '', models: [] }, providers: [], activeWorkers: [], recentWorkers: [] })),
     getExternalWorkerStatus: opts => (hooks.getExternalWorkerStatus ? hooks.getExternalWorkerStatus(opts) : Promise.resolve({ ok: true, active: [], recent: [] })),
     getExternalWorkerDetail: id => (hooks.getExternalWorkerDetail ? hooks.getExternalWorkerDetail(id) : Promise.resolve({ ok: true, session: null })),
-    sendExternalWorkerMessage: (id, prompt) => (hooks.sendExternalWorkerMessage ? hooks.sendExternalWorkerMessage(id, prompt) : Promise.resolve({ ok: true, started: true, sessionId: id })),
+    sendExternalWorkerMessage: (id, prompt, permission) => (hooks.sendExternalWorkerMessage ? hooks.sendExternalWorkerMessage(id, prompt, permission) : Promise.resolve({ ok: true, started: true, sessionId: id })),
     abortExternalWorker: id => (hooks.abortExternalWorker ? hooks.abortExternalWorker(id) : Promise.resolve({ ok: true, sessionId: id, signaled: true })),
     clearExternalWorkers: opts => (hooks.clearExternalWorkers ? hooks.clearExternalWorkers(opts) : Promise.resolve({ ok: true, cleared: 0 })),
     deleteExternalWorker: id => (hooks.deleteExternalWorker ? hooks.deleteExternalWorker(id) : Promise.resolve({ ok: true, deleted: true })),
@@ -5193,6 +5193,78 @@ test('Issue #228 follow-up: custom provider thinking levels match model capabili
   assert.ok(ui.find(pane, 'agy-setting-externalWorkerEffort-high'));
   assert.equal(ui.find(pane, 'agy-setting-externalWorkerEffort-medium'), null);
   assert.equal(ui.find(pane, 'agy-setting-externalWorkerEffort-xhigh'), null);
+});
+
+test('Issue #479: Subagent permission selection is immediate, scoped to the session, and bounded by settings', async () => {
+  const sessionA = { sessionId: 'perm_a', backend: 'codex', permission: 'read-only', status: 'completed' };
+  const sessionB = { sessionId: 'perm_b', backend: 'api', permission: 'workspace-exec', status: 'completed' };
+  const changes = [];
+  const sends = [];
+  let failSend = true;
+  const status = () => ({ ok: true, active: [], recent: [sessionA, sessionB] });
+  const detail = id => [sessionA, sessionB].find(session => session.sessionId === id);
+  const ui = createPanelHarness(null, { externalSubagents: true, externalPermission: 'workspace-write' }, {
+    onChange: patch => changes.push(patch),
+    externalWorkers: status,
+    externalWorkerDetail: detail,
+    getExternalWorkerStatus: async () => status(),
+    getExternalWorkerDetail: async id => ({ ok: true, session: detail(id) }),
+    sendExternalWorkerMessage: async (id, prompt, permission) => {
+      sends.push({ id, prompt, permission });
+      if (failSend) return { ok: false, error: 'Worker busy' };
+      detail(id).permission = permission;
+      return { ok: true, started: true };
+    }
+  });
+  let selectedId = sessionA.sessionId;
+  const render = () => ui.renderDockedSubagentPane({ initialSessionId: selectedId });
+  const badge = tree => ui.collectText(ui.find(tree, 'agy-subws-perm')).trim();
+  const openPicker = () => {
+    ui.find(render(), 'agy-subws-perm').props.onClick();
+    return render();
+  };
+  const option = (tree, permission) => ui.find(tree, 'agy-subws-perm-option-' + permission);
+
+  assert.equal(badge(render()), '只读');
+  let picker = openPicker();
+  assert.equal(option(picker, 'read-only').props['aria-selected'], true);
+  assert.equal(option(picker, 'workspace-exec').props.disabled, true);
+  assert.equal(option(picker, 'full-access').props.disabled, true);
+  option(picker, 'full-access').props.onClick();
+  assert.equal(badge(render()), '只读');
+  option(picker, 'workspace-write').props.onClick();
+  assert.equal(badge(render()), '编辑代码');
+  picker = openPicker();
+  assert.equal(option(picker, 'workspace-write').props['aria-selected'], true);
+  assert.equal(option(picker, 'read-only').props['aria-selected'], false);
+  ui.find(picker, 'agy-subws-perm').props.onClick();
+
+  selectedId = sessionB.sessionId;
+  ui.setOptions({ externalPermission: 'full-access' });
+  assert.equal(badge(render()), '编辑与命令');
+  picker = openPicker();
+  assert.equal(option(picker, 'full-access'), null);
+  ui.find(picker, 'agy-subws-perm').props.onClick();
+  selectedId = sessionA.sessionId;
+  assert.equal(badge(render()), '编辑代码');
+
+  ui.find(render(), 'agy-ext-subagent-input').props.onChange({ target: { value: 'Follow up' } });
+  ui.find(render(), 'agy-ext-subagent-send').props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(badge(render()), '编辑代码');
+  assert.deepEqual(sends, [{ id: 'perm_a', prompt: 'Follow up', permission: 'workspace-write' }]);
+  assert.equal(sessionA.permission, 'read-only');
+
+  failSend = false;
+  ui.setOptions({ externalPermission: 'read-only' });
+  assert.equal(badge(render()), '只读');
+  ui.find(render(), 'agy-ext-subagent-send').props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sends.at(-1), { id: 'perm_a', prompt: 'Follow up', permission: 'read-only' });
+  assert.equal(sessionA.permission, 'read-only');
+  ui.setOptions({ externalPermission: 'full-access' });
+  assert.equal(badge(render()), '只读');
+  assert.deepEqual(changes, []);
 });
 
 test('Docked Subagent Pane, Native Markdown/ErrorBoundary fallback, Native k0 Collapsible, Native User Bubble, and Escape handling work cleanly', () => {

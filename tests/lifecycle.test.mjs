@@ -79,6 +79,57 @@ test('update verification preserves the compatibility error in state and worker 
   assert.equal(existsSync(join(s.paths.data, 'install-recovery.json')), false);
 });
 
+test('Issue #479: lifecycle installs the wakeup hook with absolute paths and a verified receipt', async t => {
+  const s = sandbox('agy hook 路径-');
+  t.after(s.clean);
+  await installPlugin({ bundle: original, home: s.home, stop });
+
+  const hooksBytes = readFileSync(join(s.paths.installed, 'hooks.json'));
+  const config = JSON.parse(hooksBytes);
+  const sourceConfig = JSON.parse(readFileSync(resolve('hooks.json'), 'utf8'));
+  assert.deepEqual(config['agy-powertools-telemetry'], sourceConfig['agy-powertools-telemetry']);
+  const hook = config['agy-powertools/external-wakeup'].PreToolUse[0];
+  const { command } = hook.hooks[0];
+  const scriptPath = join(s.paths.installed, 'scripts', 'external-worker-hook.mjs');
+  assert.ok(command.includes(scriptPath));
+  assert.ok(!command.includes('staging'));
+  const receipt = JSON.parse(readFileSync(join(s.paths.installed, '.agy-install.json'), 'utf8'));
+  assert.equal(receipt.files.find(file => file.path === 'hooks.json').sha256, sha256(hooksBytes));
+  assert.match('call_mcp_tool', new RegExp(hook.matcher));
+
+  const opts = {
+    cwd: s.root,
+    env: { ...process.env, PATH: '', PLUGIN_DATA: s.paths.data },
+    input: JSON.stringify({
+      conversationId: 'conv-lifecycle',
+      toolCall: { name: 'call_mcp_tool', args: { ToolName: 'external_worker_run', Arguments: { prompt: 'Run hook' } } }
+    }),
+    encoding: 'utf8',
+    timeout: 5000,
+    windowsHide: true
+  };
+  // Match the Antigravity hook runner's outer quoting on Windows.
+  const result = process.platform === 'win32'
+    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/s', '/c', `"${command}"`], { ...opts, windowsVerbatimArguments: true })
+    : spawnSync('/bin/sh', ['-c', command], opts);
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+  assert.equal(result.stdout, '{"decision":"allow"}\n');
+  const claims = JSON.parse(readFileSync(join(s.paths.data, 'external-wakeup', 'owner-claims.json'), 'utf8'));
+  assert.equal(claims.claims[0].conversationId, 'conv-lifecycle');
+});
+
+test('Issue #479: staged hook uses the installer Node path and POSIX shell quoting for macOS', async t => {
+  const s = sandbox("agy hook's path-");
+  t.after(s.clean);
+  const execPath = join(s.root, "Node's folder", 'bin', 'node');
+  await installPlugin({ bundle: original, home: s.home, stop, platform: 'darwin', execPath });
+  const config = JSON.parse(readFileSync(join(s.paths.installed, 'hooks.json'), 'utf8'));
+  const { command } = config['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0];
+  assert.ok(command.startsWith(`'${execPath.replaceAll("'", "'\\''")}' `));
+  assert.ok(command.includes("Node'\\''s folder"));
+  assert.ok(command.includes("agy hook'\\''s path-"));
+});
+
 test('install replaces obsolete files, preserves settings and other plugins, and records a usable backup',async()=>{
   const s=sandbox();try{
     await installPlugin({bundle:older,home:s.home,stop});mkdirSync(s.paths.data,{recursive:true});const settings='{"language":"zh-CN","contextLimit":1000000}';writeFileSync(join(s.paths.data,'settings.json'),settings);writeFileSync(join(s.paths.installed,'obsolete.txt'),'old');
