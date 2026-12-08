@@ -20,7 +20,7 @@
     "enabled": true,
     "PreToolUse": [
       {
-        "matcher": "call_mcp_tool|mcp_tool|.*external_worker_run.*|.*external_wait_workers.*",
+        "matcher": "call_mcp_tool|mcp_tool|.*external_worker_run.*|.*external_wait_workers.*|.*external_stop_worker.*",
         "hooks": [
           {
             "type": "command",

@@ -35,6 +35,7 @@ import {
   probeWakeupCapability,
   readBatch,
   readExternalNativeWakeupSetting,
+  readExternalWakeupPolicy,
   resolveVerifiedWakeOwner,
   supersedeAutoSingleBatches,
   suppressBatchesForShutdown
@@ -312,6 +313,29 @@ export const TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: 'external_stop_worker',
+    description: 'Stop a running background external worker by sessionId (sends graceful interrupt such as Codex turn/interrupt, terminates the subprocess, and cancels pending single-worker wakeups). Use only when the user explicitly asks to stop/cancel a worker or when the delegated task is obsolete. Cross-conversation stops are blocked by default unless force: true is explicitly passed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'The sessionId of the external worker to stop.'
+        },
+        reason: {
+          type: 'string',
+          description: 'Optional short reason recorded in the stop receipt.'
+        },
+        force: {
+          type: 'boolean',
+          description: 'Allow stopping a worker attributed to another conversation when explicitly requested by the user (default false).'
+        }
+      },
+      required: ['sessionId'],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -348,7 +372,20 @@ function formatYieldMessage(wakeInfo = null) {
   if (!wakeInfo) return STILL_RUNNING_MESSAGE;
   if (wakeInfo.wakeArmed) {
     const batchPart = wakeInfo.batchId ? ` (batchId: ${wakeInfo.batchId})` : '';
-    return `Worker is running in the background with native wakeup armed${batchPart}. Stop polling and end your turn now; Antigravity will automatically wake you via <SYSTEM_MESSAGE> when finished, then collect the result with external_wait_workers({ batchId }) or external_worker_run({ sessionId, waitOnly: true }).`;
+    if (wakeInfo.wakeMode === 'hybrid') {
+      if (wakeInfo.heartbeatIntervalSec > 0) {
+        return `Worker is running in the background in hybrid wakeup mode${batchPart}: native completion push is armed with a ${wakeInfo.heartbeatIntervalSec}s fallback progress wakeup ceiling. You may optionally set a shorter Antigravity native schedule timer (< ${wakeInfo.heartbeatIntervalSec}s) with TimerCondition: "any" (auto-cancelled on completion or fallback; checking in resets the ${wakeInfo.heartbeatIntervalSec}s fallback), or simply end your turn to rely on the ${wakeInfo.heartbeatIntervalSec}s fallback and completion push.`;
+      }
+      return `Worker is running in the background in hybrid wakeup mode${batchPart}: native completion push is armed. You may optionally set your own Antigravity native schedule timer with TimerCondition: "any" (auto-cancelled when the worker finishes), or simply end your turn to wait for completion push.`;
+    }
+    const progressPart = wakeInfo.heartbeatIntervalSec > 0
+      ? ` Periodic progress wakeups are also scheduled every ${wakeInfo.heartbeatIntervalSec}s while running.`
+      : '';
+    return `Worker is running in the background with native wakeup armed${batchPart}.${progressPart} Stop polling and end your turn now (do NOT start a schedule timer); Antigravity will automatically wake you via <SYSTEM_MESSAGE> when finished, then collect the result with external_wait_workers({ batchId }) or external_worker_run({ sessionId, waitOnly: true }).`;
+  }
+  if (wakeInfo.wakeMode === 'agent_timer') {
+    const batchPart = wakeInfo.batchId ? ` (batchId: ${wakeInfo.batchId})` : '';
+    return `Worker is running in the background${batchPart}. Wakeup mode is set to Agent timer (native push disabled): set your own Antigravity native schedule timer (e.g., 180-240s to keep prompt cache warm), then inspect or collect with external_wait_workers({ batchId, waitMs: 0 }) or external_worker_run({ sessionId, waitOnly: true }) and repeat schedule if still running.`;
   }
   const reason = wakeInfo.wakeFallbackReason ? ` (${wakeInfo.wakeFallbackReason})` : '';
   return `Worker is still running in the background; native push wakeup is unavailable${reason}. Prefer Antigravity native schedule (a single timer) or a bounded wait instead of tight polling, then call external_wait_workers or external_worker_run({ sessionId, waitOnly: true }) to continue waiting without restarting.`;
@@ -410,6 +447,7 @@ function buildStillRunningPayload(sessionId, worker = null, job = null, wakeInfo
       ...(wakeInfo.batchId ? { batchId: wakeInfo.batchId } : {}),
       wakeArmed: Boolean(wakeInfo.wakeArmed),
       wakeMode: wakeInfo.wakeMode,
+      ...(wakeInfo.heartbeatIntervalSec > 0 ? { heartbeatIntervalSec: wakeInfo.heartbeatIntervalSec } : {}),
       ...(wakeInfo.wakeFallbackReason ? { wakeFallbackReason: wakeInfo.wakeFallbackReason } : {})
     } : {}),
     ...(pendingInput ? { pendingInput } : {}),
@@ -611,7 +649,9 @@ export function createExternalAgentMcpServer({
   pluginRoot = PLUGIN_ROOT,
   now = () => Date.now(),
   writeMessage: writeMessageFn,
-  maxFinishedJobs = MAX_FINISHED_BACKGROUND_JOBS
+  maxFinishedJobs = MAX_FINISHED_BACKGROUND_JOBS,
+  maxHeartbeatTicks = 10,
+  heartbeatIntervalMsOverride = 0
 } = {}) {
   const service = injectedService || createExternalAgentService({ dataDir });
   const backgroundJobs = new Map();
@@ -620,7 +660,76 @@ export function createExternalAgentMcpServer({
   let clientSupportsUi = false;
   const ownedBatchIds = new Set();
   const inFlightWakes = new Set();
+  const batchHeartbeatTimers = new Map();
   let shuttingDown = false;
+
+  function clearBatchHeartbeat(batchId) {
+    const entry = batchHeartbeatTimers.get(batchId);
+    if (!entry) return;
+    if (entry.timer) clearInterval(entry.timer);
+    batchHeartbeatTimers.delete(batchId);
+  }
+
+  function clearAllBatchHeartbeats() {
+    for (const entry of batchHeartbeatTimers.values()) {
+      if (entry?.timer) clearInterval(entry.timer);
+    }
+    batchHeartbeatTimers.clear();
+  }
+
+  function armBatchHeartbeat(batch, intervalSec) {
+    clearBatchHeartbeat(batch.batchId);
+    const delayMs = heartbeatIntervalMsOverride > 0
+      ? Math.max(10, Number(heartbeatIntervalMsOverride))
+      : Math.max(60_000, Number(intervalSec) * 1000);
+    if (!(delayMs > 0) || shuttingDown) return;
+    const capTicks = Math.max(1, Number(maxHeartbeatTicks) || 10);
+    const state = { timer: null, ticks: 0 };
+    state.timer = setInterval(() => {
+      if (shuttingDown) {
+        clearBatchHeartbeat(batch.batchId);
+        return;
+      }
+      const latest = readBatch({ dataDir, batchId: batch.batchId });
+      if (!latest || latest.state !== 'armed' || latest.generation !== batch.generation) {
+        clearBatchHeartbeat(batch.batchId);
+        return;
+      }
+      const snap = snapshotBatchMembers(latest.members || [], latest.until || 'all');
+      if (snap.pendingCount === 0) {
+        clearBatchHeartbeat(batch.batchId);
+        return;
+      }
+      state.ticks += 1;
+      const tick = state.ticks;
+      if (tick >= capTicks) {
+        clearBatchHeartbeat(batch.batchId);
+      }
+      const task = dispatchWakeViaSidecarOrLocal({
+        dataDir,
+        runtimeDir,
+        batchId: latest.batchId,
+        generation: latest.generation,
+        wakeToken: latest.wakeToken,
+        kind: 'progress',
+        progressMeta: {
+          pendingCount: snap.pendingCount,
+          completedCount: snap.completedCount,
+          totalCount: snap.pendingCount + snap.completedCount,
+          tick,
+          maxTicks: capTicks
+        },
+        env,
+        fetchFn,
+        execFileFn,
+        now
+      }).catch(() => {});
+      inFlightWakes.add(task);
+      task.finally(() => inFlightWakes.delete(task));
+    }, delayMs);
+    state.timer.unref?.();
+    batchHeartbeatTimers.set(batch.batchId, state);
+  }
 
   const writeMessage = typeof writeMessageFn === 'function'
     ? writeMessageFn
@@ -781,6 +890,7 @@ export function createExternalAgentMcpServer({
           now
         });
         if (!evalRes.shouldDispatch || shuttingDown) continue;
+        clearBatchHeartbeat(evalRes.batchId);
         const retryDelays = [250, 750];
         for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
           if (shuttingDown) break;
@@ -816,13 +926,15 @@ export function createExternalAgentMcpServer({
     autoSingleWorker = false
   }) {
     const cleanBatchId = normalizeBatchId(batchId);
-    const settingEnabled = readExternalNativeWakeupSetting(dataDir);
+    const policy = readExternalWakeupPolicy(dataDir);
     let wakeFallbackReason = '';
     let canPush = false;
 
     if (notifyOnComplete === false) {
       wakeFallbackReason = 'notify_disabled';
-    } else if (!settingEnabled) {
+    } else if (policy.mode === 'agent-timer') {
+      wakeFallbackReason = 'agent_timer_mode';
+    } else if (!policy.enabled) {
       wakeFallbackReason = 'setting_disabled';
     } else if (!ownerVerified || !ownerConversationId) {
       wakeFallbackReason = 'owner_unverified';
@@ -849,17 +961,24 @@ export function createExternalAgentMcpServer({
       });
       ownedBatchIds.add(batch.batchId);
       if (!autoSingleWorker) {
-        supersedeAutoSingleBatches({
+        const sup = supersedeAutoSingleBatches({
           dataDir,
           excludeBatchId: batch.batchId,
           sessionIds: members.map(m => m.sessionId),
           now
         });
+        for (const supId of (sup?.supersededBatchIds || [])) clearBatchHeartbeat(supId);
+      }
+      if (policy.intervalSec >= 60) {
+        armBatchHeartbeat(batch, policy.intervalSec);
+      } else {
+        clearBatchHeartbeat(batch.batchId);
       }
       return {
         batchId: batch.batchId,
         wakeArmed: true,
-        wakeMode: 'push',
+        wakeMode: policy.mode === 'hybrid' ? 'hybrid' : 'push',
+        heartbeatIntervalSec: policy.intervalSec,
         wakeFallbackReason: ''
       };
     }
@@ -879,12 +998,14 @@ export function createExternalAgentMcpServer({
       });
       fallbackBatchId = batch.batchId;
       ownedBatchIds.add(batch.batchId);
+      clearBatchHeartbeat(batch.batchId);
     }
 
     return {
       batchId: fallbackBatchId,
       wakeArmed: false,
-      wakeMode: 'schedule_fallback',
+      wakeMode: policy.mode === 'agent-timer' ? 'agent_timer' : 'schedule_fallback',
+      heartbeatIntervalSec: 0,
       wakeFallbackReason
     };
   }
@@ -1361,8 +1482,14 @@ export function createExternalAgentMcpServer({
     });
 
     const pendingMessage = wakeInfo.wakeArmed
-      ? `Batch ${wakeInfo.batchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") has native wakeup armed. Stop polling and end your turn now; Antigravity will automatically send one coalesced <SYSTEM_MESSAGE> when ready, then call external_wait_workers({ batchId: "${wakeInfo.batchId}" }).`
-      : `Batch ${wakeInfo.batchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") is running; native push wakeup is unavailable (${wakeInfo.wakeFallbackReason}). Use Antigravity native schedule (a single timer) or bounded wait, then call external_wait_workers({ batchId: "${wakeInfo.batchId}" }).`;
+      ? (wakeInfo.wakeMode === 'hybrid'
+        ? (wakeInfo.heartbeatIntervalSec > 0
+          ? `Batch ${wakeInfo.batchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") is running in hybrid wakeup mode: completion push is armed with a ${wakeInfo.heartbeatIntervalSec}s fallback progress wakeup ceiling. You may optionally schedule a shorter check-in timer (< ${wakeInfo.heartbeatIntervalSec}s) with TimerCondition: "any" (auto-cancelled on completion or fallback; checking in resets the fallback), or end your turn to rely on the ${wakeInfo.heartbeatIntervalSec}s fallback and completion push.`
+          : `Batch ${wakeInfo.batchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") is running in hybrid wakeup mode: completion push is armed. You may optionally schedule your own check-in timer with TimerCondition: "any" (auto-cancelled on completion), or end your turn to wait for completion push.`)
+        : `Batch ${wakeInfo.batchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") has native wakeup armed.${wakeInfo.heartbeatIntervalSec > 0 ? ` Periodic progress wakeups are also scheduled every ${wakeInfo.heartbeatIntervalSec}s.` : ''} Stop polling and end your turn now (do NOT start a schedule timer); Antigravity will automatically send one coalesced <SYSTEM_MESSAGE> when ready, then call external_wait_workers({ batchId: "${wakeInfo.batchId}" }).`)
+      : (wakeInfo.wakeMode === 'agent_timer'
+        ? `Batch ${wakeInfo.batchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") is running in Agent timer mode (native push disabled). Use Antigravity native schedule to set your own check-in timer (e.g., 180-240s to preserve prompt cache), then call external_wait_workers({ batchId: "${wakeInfo.batchId}", waitMs: 0 }) and repeat schedule if still running.`
+        : `Batch ${wakeInfo.batchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") is running; native push wakeup is unavailable (${wakeInfo.wakeFallbackReason}). Use Antigravity native schedule (a single timer) or bounded wait, then call external_wait_workers({ batchId: "${wakeInfo.batchId}" }).`);
 
     return {
       ok: true,
@@ -1376,6 +1503,7 @@ export function createExternalAgentMcpServer({
       missing: snap.missing,
       wakeArmed: wakeInfo.wakeArmed,
       wakeMode: wakeInfo.wakeMode,
+      ...(wakeInfo.heartbeatIntervalSec > 0 ? { heartbeatIntervalSec: wakeInfo.heartbeatIntervalSec } : {}),
       wakeFallbackReason: wakeInfo.wakeFallbackReason,
       message: pendingMessage
     };
@@ -1884,7 +2012,8 @@ export function createExternalAgentMcpServer({
       });
     }
 
-    const nativeWakeupEnabled = readExternalNativeWakeupSetting(dataDir);
+    const wakePolicy = readExternalWakeupPolicy(dataDir);
+    const nativeWakeupEnabled = wakePolicy.enabled && wakePolicy.mode !== 'agent-timer';
     const wakeProbe = await probeWakeupCapability({ dataDir, runtimeDir, env, fetchFn, pluginRoot });
 
     return {
@@ -1892,12 +2021,136 @@ export function createExternalAgentMcpServer({
       activeWorkers,
       wakeupCapability: {
         enabled: nativeWakeupEnabled,
+        ...(wakePolicy.mode !== 'push' ? { mode: wakePolicy.mode } : {}),
+        ...(wakePolicy.intervalSec > 0 ? { intervalSec: wakePolicy.intervalSec } : {}),
         nativePushAvailable: Boolean(nativeWakeupEnabled && wakeProbe.nativePushAvailable),
         via: wakeProbe.via,
         sidecarAvailable: wakeProbe.sidecarAvailable,
         preToolHookConfigured: wakeProbe.preToolHookConfigured
       },
       backgroundWaitHint: LIST_WORKERS_WAIT_HINT
+    };
+  }
+
+  async function handleExternalStopWorker(args = {}) {
+    const sid = normalizeSafeSessionId(args.sessionId || '');
+    if (!sid) {
+      return { ok: false, code: 'invalid-session-id', error: 'Invalid or missing sessionId.' };
+    }
+    const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0, 200) : '';
+    const force = args.force === true;
+    const job = backgroundJobs.get(sid) || null;
+    const live = readLiveWorker(sid);
+    const disk = readDiskDetail(sid);
+
+    if (!job && !live && !disk) {
+      return {
+        ok: false,
+        code: 'session-not-found',
+        sessionId: sid,
+        error: `External worker session not found: ${sid}`
+      };
+    }
+
+    const role = String(live?.role || job?.role || disk?.role || sid);
+    const model = String(live?.model || disk?.model || '');
+    const targetOwnerId = normalizeConversationId(
+      job?.verifiedOwnerId || job?.parentConversationId || live?.parentConversationId || disk?.parentConversationId || ''
+    );
+    const callerOwner = resolveVerifiedWakeOwner({
+      dataDir,
+      toolName: 'external_stop_worker',
+      sessionId: sid,
+      env,
+      now
+    });
+    const callerOwnerId = callerOwner?.verified ? normalizeConversationId(callerOwner.conversationId) : '';
+    const nowTs = now();
+    const startedAt = Number(live?.startedAt || job?.startedAt || disk?.startedAt || 0);
+    const durationMs = Math.max(
+      Number(live?.durationMs || disk?.durationMs || 0),
+      startedAt > 0 ? Math.max(0, nowTs - startedAt) : 0
+    );
+    const touchedFiles = Array.isArray(live?.touchedFiles)
+      ? live.touchedFiles
+      : (Array.isArray(disk?.touchedFiles) ? disk.touchedFiles : []);
+    const isLiveActive = Boolean(live && (live.status === 'running' || live.status === 'starting' || live.status === 'needs_input'));
+    const isActive = Boolean((job && !job.done) || isLiveActive);
+    const currentStatus = isActive
+      ? (live?.status || 'running')
+      : String(live?.status || disk?.status || (job?.done ? (job.result?.status || 'completed') : 'completed'));
+
+    if (!force && callerOwnerId && targetOwnerId && callerOwnerId !== targetOwnerId) {
+      return {
+        ok: false,
+        code: 'cross-conversation-denied',
+        sessionId: sid,
+        role,
+        ...(model ? { model } : {}),
+        status: currentStatus,
+        durationMs,
+        error: `Worker "${role}" (${sid}) belongs to another conversation. Pass force: true only if the user explicitly requested stopping it across conversations.`
+      };
+    }
+
+    if (!isActive) {
+      return {
+        ok: true,
+        sessionId: sid,
+        role,
+        ...(model ? { model } : {}),
+        status: currentStatus,
+        stopped: false,
+        alreadyStopped: true,
+        durationMs,
+        touchedFiles,
+        message: `External worker "${role}" (${sid}) has already finished with status "${currentStatus}".`
+      };
+    }
+
+    inputBroker.cancelInput(sid, 'aborted');
+    const armed = listArmedBatchesForSession({
+      dataDir,
+      sessionId: sid,
+      runId: job?.runId || live?.runId || '',
+      altRunId: job?.serviceRunId || ''
+    });
+    for (const batch of armed) {
+      if (Array.isArray(batch.members) && batch.members.length <= 1) {
+        clearBatchHeartbeat(batch.batchId);
+        markBatchAcked({ dataDir, batchId: batch.batchId, now });
+      }
+    }
+
+    const abortRes = (typeof service.abortWorker === 'function')
+      ? service.abortWorker({ sessionId: sid })
+      : { ok: false, code: 'abort-unavailable', error: 'Abort unavailable' };
+    if (abortRes?.ok === false) {
+      return {
+        ok: false,
+        code: abortRes.code || 'abort-failed',
+        sessionId: sid,
+        role,
+        ...(model ? { model } : {}),
+        status: currentStatus,
+        durationMs,
+        error: abortRes.error || `Failed to stop worker: ${sid}`
+      };
+    }
+
+    return {
+      ok: true,
+      sessionId: sid,
+      role,
+      ...(model ? { model } : {}),
+      status: 'aborted',
+      stopped: true,
+      alreadyStopped: false,
+      inProcess: Boolean(abortRes?.inProcess),
+      ...(reason ? { reason } : {}),
+      durationMs,
+      touchedFiles,
+      message: `Stopped external worker "${role}" (${sid}).`
     };
   }
 
@@ -1953,6 +2206,8 @@ export function createExternalAgentMcpServer({
         });
       } else if (name === 'external_wait_workers') {
         payload = await handleExternalWaitWorkers(args, { signal });
+      } else if (name === 'external_stop_worker') {
+        payload = await handleExternalStopWorker(args);
       } else if (name === 'ui_get_worker_snapshot') {
         const sid = normalizeSafeSessionId(args.sessionId || '');
         const live = sid ? readLiveWorker(sid) : null;
@@ -2144,6 +2399,7 @@ export function createExternalAgentMcpServer({
           || tool.name === 'external_ask'
           || tool.name === 'external_worker_run'
           || tool.name === 'external_wait_workers'
+          || tool.name === 'external_stop_worker'
           ? { ...tool, _meta: { ui: { resourceUri: MCP_APP_CARD_URI } } }
           : tool
       ));
@@ -2225,6 +2481,7 @@ export function createExternalAgentMcpServer({
 
   async function shutdown({ abortActive = true, graceMs = 150, settleTimeoutMs = 500 } = {}) {
     shuttingDown = true;
+    clearAllBatchHeartbeats();
     inputBroker.clearAll('shutdown');
     try {
       suppressBatchesForShutdown({

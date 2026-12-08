@@ -385,6 +385,8 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       externalSubagents: false,
       externalWorkerTarget: '',
       externalAllowModelOverride: false,
+      externalWakeupMode: 'push',
+      externalWakeupIntervalSec: 0,
       externalPermission: 'read-only',
       externalWorkerEffort: '',
       externalCodexEffort: '',
@@ -801,7 +803,7 @@ test('scripts/external-agent-mcp.mjs exposes exact 3 clean Direct-API tools and 
 
       const listToolsRes = await sendRpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
       const toolNames = listToolsRes.result.tools.map(t => t.name);
-      assert.deepEqual(toolNames, ['external_list_workers', 'external_ask', 'external_worker_run', 'external_wait_workers']);
+      assert.deepEqual(toolNames, ['external_list_workers', 'external_ask', 'external_worker_run', 'external_wait_workers', 'external_stop_worker']);
       const listTool = listToolsRes.result.tools.find(t => t.name === 'external_list_workers');
       const askTool = listToolsRes.result.tools.find(t => t.name === 'external_ask');
       const runTool = listToolsRes.result.tools.find(t => t.name === 'external_worker_run');
@@ -1871,7 +1873,8 @@ test('scripts/external-agent-mcp.mjs real stdio JSON-RPC supports fast 1-call co
         'external_list_workers',
         'external_ask',
         'external_worker_run',
-        'external_wait_workers'
+        'external_wait_workers',
+        'external_stop_worker'
       ]);
 
       // 2. Fast worker completes in 1 call before waitMs
@@ -2134,7 +2137,8 @@ test('createExternalAgentMcpServer handles timeout decoupling, request cancellat
       'external_list_workers',
       'external_ask',
       'external_worker_run',
-      'external_wait_workers'
+      'external_wait_workers',
+      'external_stop_worker'
     ]);
 
     // 1. Mock service tests: timeout defaults/clamping, detached signal, duplicate call coalescing, progress scoping, pruning

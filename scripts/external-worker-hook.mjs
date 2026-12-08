@@ -42,6 +42,9 @@ function canonicalToolName(raw) {
   if (lower === 'external_wait_workers' || /(?:^|[_:/. -])external_wait_workers$/.test(lower)) {
     return 'external_wait_workers';
   }
+  if (lower === 'external_stop_worker' || /(?:^|[_:/. -])external_stop_worker$/.test(lower)) {
+    return 'external_stop_worker';
+  }
   return '';
 }
 

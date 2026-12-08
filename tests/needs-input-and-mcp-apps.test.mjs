@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { clearCodexCaches, dispatchCodexExecution } from '../lib/codex-bridge.mjs';
+import { createExternalAgentService } from '../lib/external-agent.mjs';
 import { createWorkerInputBroker } from '../lib/worker-input-broker.mjs';
 import {
   buildInlineReceiptSpec,
@@ -65,6 +67,108 @@ test('evaluateBatchWakeup treats needs_input as wake-eligible so parent agent is
     });
     assert.equal(evalRes.shouldDispatch, true);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('End-to-end bidirectional needs_input: Codex app-server requestUserInput yields needs_input immediately over MCP and resumes on follow-up prompt', async () => {
+  clearCodexCaches();
+  const dir = mkdtempSync(join(tmpdir(), 'agy-e2e-needs-input-'));
+  try {
+    const dataDir = join(dir, 'data');
+    const ws = join(dir, 'ws');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(ws, { recursive: true });
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'codex::default',
+      externalPermission: 'workspace-write'
+    }), 'utf8');
+
+    const fakeCodex = join(dir, 'fake-codex-input.mjs');
+    writeFileSync(fakeCodex, `#!/usr/bin/env node
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+rl.on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ id: msg.id, result: { serverInfo: { name: 'codex', version: '0.170.0' } } });
+  } else if (msg.method === 'thread/start') {
+    send({ id: msg.id, result: { thread: { id: 'thr_bidir_1', sessionId: 'thr_bidir_1' } } });
+  } else if (msg.method === 'turn/start') {
+    send({ id: msg.id, result: { turn: { id: 'turn_bidir_1', status: 'inProgress' } } });
+    send({
+      id: 77,
+      method: 'item/tool/requestUserInput',
+      params: {
+        threadId: 'thr_bidir_1',
+        turnId: 'turn_bidir_1',
+        autoResolutionMs: 15000,
+        questions: [{
+          id: 'mig_mode',
+          question: 'Choose migration strategy',
+          options: [{ label: 'safe-blue-green' }, { label: 'in-place' }]
+        }]
+      }
+    });
+  } else if (msg.id === 77) {
+    const picked = msg.result?.answers?.mig_mode?.answers?.[0] || 'none';
+    send({ method: 'item/completed', params: {
+      threadId: 'thr_bidir_1',
+      item: { id: 'm1', type: 'agentMessage', text: 'Migration completed with ' + picked }
+    }});
+    send({ method: 'turn/completed', params: { threadId: 'thr_bidir_1', turn: { status: 'completed' } } });
+  }
+});
+`, 'utf8');
+    chmodSync(fakeCodex, 0o755);
+
+    const service = createExternalAgentService({
+      dataDir,
+      listCodexModelsFn: async () => ({
+        available: true,
+        path: fakeCodex,
+        fromPath: false,
+        defaultModel: 'gpt-6.2-sol',
+        models: []
+      }),
+      runCodexExecFn: opts => dispatchCodexExecution({
+        ...opts,
+        spawnFn: (_bin, args, spawnOpts) => spawn(process.execPath, [fakeCodex, ...args], spawnOpts)
+      })
+    });
+
+    const mcp = createExternalAgentMcpServer({ service, dataDir });
+
+    // 1. Launch with normal waitMs: yields IMMEDIATELY when Codex asks requestUserInput (does not block 30s)
+    const startMs = Date.now();
+    const firstCall = await mcp.handleToolCall({
+      name: 'external_worker_run',
+      arguments: { prompt: 'Run DB migration', cwd: ws, waitMs: 30_000 }
+    });
+    const firstPayload = JSON.parse(firstCall.content[0].text);
+    assert.equal(firstPayload.ok, true);
+    assert.equal(firstPayload.status, 'needs_input');
+    assert.equal(firstPayload.stillRunning, true);
+    assert.ok(Date.now() - startMs < 5000, 'should yield immediately on needs_input rather than waiting full waitMs');
+    assert.equal(firstPayload.liveSnapshot?.pendingInput?.prompt, 'Choose migration strategy');
+    assert.deepEqual(firstPayload.liveSnapshot?.pendingInput?.options, ['safe-blue-green', 'in-place']);
+
+    // 2. Reply via external_worker_run({ sessionId, prompt }) -> broker delivers answer to live app-server -> turn completes
+    const secondCall = await mcp.handleToolCall({
+      name: 'external_worker_run',
+      arguments: { sessionId: firstPayload.sessionId, prompt: 'safe-blue-green', cwd: ws, waitMs: 10_000 }
+    });
+    const secondPayload = JSON.parse(secondCall.content[0].text);
+    assert.equal(secondPayload.ok, true);
+    assert.equal(secondPayload.status, 'completed');
+    assert.equal(secondPayload.text, 'Migration completed with safe-blue-green');
+
+    await mcp.shutdown({ abortActive: false });
+  } finally {
+    clearCodexCaches();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -702,6 +806,375 @@ test('ui_get_worker_snapshot reports stale cleanly and ui_resume_worker resumes 
     assert.equal(resumedCalls[0].cwd, dir);
 
     await server.shutdown({ abortActive: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('externalWakeupMode supports agent-timer freedom and push periodic progress keepalive without consuming completion wake', async () => {
+  const { normalizeSettings } = await import('../lib/settings.mjs');
+  const { readExternalWakeupPolicy } = await import('../lib/external-wakeup.mjs');
+
+  // 1. Settings validation & clamping
+  assert.equal(normalizeSettings({ externalWakeupMode: 'agent-timer' }).externalWakeupMode, 'agent-timer');
+  assert.equal(normalizeSettings({ externalWakeupMode: 'hybrid' }).externalWakeupMode, 'hybrid');
+  assert.equal(normalizeSettings({ externalWakeupMode: 'bogus' }).externalWakeupMode, 'push');
+  assert.equal(normalizeSettings({ externalWakeupIntervalSec: 0 }).externalWakeupIntervalSec, 0);
+  assert.equal(normalizeSettings({ externalWakeupIntervalSec: 25 }).externalWakeupIntervalSec, 60);
+  assert.equal(normalizeSettings({ externalWakeupIntervalSec: 240 }).externalWakeupIntervalSec, 240);
+  assert.equal(normalizeSettings({ externalWakeupIntervalSec: 9999 }).externalWakeupIntervalSec, 3600);
+
+  // 2. agent-timer mode disables automatic push and instructs agent to set its own schedule timer
+  const dirAgent = mkdtempSync(join(tmpdir(), 'agy-wake-agent-timer-'));
+  try {
+    writeFileSync(join(dirAgent, 'settings.json'), JSON.stringify({
+      externalSubagents: true,
+      externalWakeupMode: 'agent-timer',
+      externalWakeupIntervalSec: 240
+    }), 'utf8');
+    assert.deepEqual(readExternalWakeupPolicy(dirAgent), { enabled: true, mode: 'agent-timer', intervalSec: 240 });
+
+    const responses = [];
+    let releaseWorker;
+    const server = createExternalAgentMcpServer({
+      dataDir: dirAgent,
+      env: { ...process.env, ANTIGRAVITY_CONVERSATION_ID: 'conv_timer_1', ANTIGRAVITY_AGENTAPI_EXE: '/bin/echo', ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:5387' },
+      writeMessage: msg => responses.push(msg),
+      service: {
+        runWorker: () => new Promise(resolve => {
+          releaseWorker = () => resolve({ ok: true, sessionId: 'codex_at_1', status: 'completed', text: 'done' });
+        }),
+        getWorkerStatus: () => ({ ok: true, found: false }),
+        getSessionDetail: () => ({ ok: false })
+      }
+    });
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'external_worker_run', arguments: { prompt: 'Long task', cwd: dirAgent, waitMs: 0 } }
+    });
+    const payload = JSON.parse(responses.find(r => r.id === 1).result.content[0].text);
+    assert.equal(payload.wakeArmed, false);
+    assert.equal(payload.wakeMode, 'agent_timer');
+    assert.equal(payload.wakeFallbackReason, 'agent_timer_mode');
+    releaseWorker();
+    await server.shutdown({ abortActive: false });
+  } finally {
+    rmSync(dirAgent, { recursive: true, force: true });
+  }
+
+  // 3. push mode with non-zero intervalSec sends periodic External Worker Progress AND still delivers final External Worker Ready
+  const dirPush = mkdtempSync(join(tmpdir(), 'agy-wake-push-interval-'));
+  try {
+    writeFileSync(join(dirPush, 'settings.json'), JSON.stringify({
+      externalSubagents: true,
+      externalWakeupMode: 'push',
+      externalWakeupIntervalSec: 240
+    }), 'utf8');
+
+    const sentMessages = [];
+    const responses = [];
+    let finishWorker;
+    const server = createExternalAgentMcpServer({
+      dataDir: dirPush,
+      env: {
+        ...process.env,
+        ANTIGRAVITY_CONVERSATION_ID: 'conv_push_1',
+        ANTIGRAVITY_AGENTAPI_EXE: '/fake/agy',
+        ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:5387'
+      },
+      execFileFn: (_exe, args, _opts, cb) => {
+        const titleIdx = args.indexOf('--title');
+        sentMessages.push({ title: titleIdx >= 0 ? args[titleIdx + 1] : '', content: args[args.length - 1] });
+        cb(null, { stdout: '', stderr: '' });
+      },
+      heartbeatIntervalMsOverride: 30,
+      maxHeartbeatTicks: 2,
+      writeMessage: msg => responses.push(msg),
+      service: {
+        allocateSessionId: () => 'codex_hb_1',
+        runWorker: () => new Promise(resolve => {
+          finishWorker = () => resolve({ ok: true, sessionId: 'codex_hb_1', status: 'completed', role: 'Deep Worker', text: 'all done' });
+        }),
+        getWorkerStatus: () => ({ ok: true, found: true, worker: { sessionId: 'codex_hb_1', status: 'running', role: 'Deep Worker' } }),
+        getSessionDetail: () => ({ ok: false })
+      }
+    });
+
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'external_worker_run', arguments: { prompt: 'Run long job', cwd: dirPush, role: 'Deep Worker', waitMs: 0 } }
+    });
+    const yieldPayload = JSON.parse(responses.find(r => r.id === 1).result.content[0].text);
+    assert.equal(yieldPayload.wakeArmed, true);
+    assert.equal(yieldPayload.wakeMode, 'push');
+    assert.equal(yieldPayload.heartbeatIntervalSec, 240);
+
+    // Wait for 2 progress heartbeats (capped at maxHeartbeatTicks=2)
+    await new Promise(r => setTimeout(r, 110));
+    const progressMsgs = sentMessages.filter(m => m.title === 'External Worker Progress');
+    assert.equal(progressMsgs.length, 2, `Expected 2 capped progress heartbeats, got ${progressMsgs.length}`);
+    assert.ok(progressMsgs[0].content.includes('"event":"external_worker_progress"'));
+
+    // Now finish the worker -> final External Worker Ready must still be dispatched!
+    finishWorker();
+    await new Promise(r => setTimeout(r, 60));
+    const readyMsgs = sentMessages.filter(m => m.title === 'External Worker Ready');
+    assert.equal(readyMsgs.length, 1, 'Completion wake must still fire after periodic progress heartbeats');
+
+    await server.shutdown({ abortActive: false });
+  } finally {
+    rmSync(dirPush, { recursive: true, force: true });
+  }
+
+  // 4. hybrid mode arms completion push + fallback ceiling while allowing main agent shorter TimerCondition: "any" timer
+  const dirHybrid = mkdtempSync(join(tmpdir(), 'agy-wake-hybrid-'));
+  try {
+    writeFileSync(join(dirHybrid, 'settings.json'), JSON.stringify({
+      externalSubagents: true,
+      externalWakeupMode: 'hybrid',
+      externalWakeupIntervalSec: 240
+    }), 'utf8');
+    assert.deepEqual(readExternalWakeupPolicy(dirHybrid), { enabled: true, mode: 'hybrid', intervalSec: 240 });
+
+    const sentMessages = [];
+    const responses = [];
+    let finishHybrid;
+    const server = createExternalAgentMcpServer({
+      dataDir: dirHybrid,
+      env: {
+        ...process.env,
+        ANTIGRAVITY_CONVERSATION_ID: 'conv_hybrid_1',
+        ANTIGRAVITY_AGENTAPI_EXE: '/fake/agy',
+        ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:5387'
+      },
+      execFileFn: (_exe, args, _opts, cb) => {
+        const titleIdx = args.indexOf('--title');
+        sentMessages.push({ title: titleIdx >= 0 ? args[titleIdx + 1] : '', content: args[args.length - 1] });
+        cb(null, { stdout: '', stderr: '' });
+      },
+      heartbeatIntervalMsOverride: 30,
+      maxHeartbeatTicks: 1,
+      writeMessage: msg => responses.push(msg),
+      service: {
+        allocateSessionId: () => 'codex_hyb_1',
+        listWorkers: async () => ({ ok: true, enabled: true, activeWorkers: [], recentWorkers: [] }),
+        runWorker: () => new Promise(resolve => {
+          finishHybrid = () => resolve({ ok: true, sessionId: 'codex_hyb_1', status: 'completed', role: 'Hybrid Worker', text: 'hybrid done' });
+        }),
+        getWorkerStatus: () => ({ ok: true, found: true, worker: { sessionId: 'codex_hyb_1', status: 'running', role: 'Hybrid Worker' } }),
+        getSessionDetail: () => ({ ok: false })
+      }
+    });
+
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'external_list_workers', arguments: {} }
+    });
+    const listPayload = JSON.parse(responses.find(r => r.id === 10).result.content[0].text);
+    assert.equal(listPayload.wakeupCapability.enabled, true);
+    assert.equal(listPayload.wakeupCapability.mode, 'hybrid');
+    assert.equal(listPayload.wakeupCapability.intervalSec, 240);
+
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'external_worker_run', arguments: { prompt: 'Hybrid task', cwd: dirHybrid, role: 'Hybrid Worker', waitMs: 0 } }
+    });
+    const runPayload = JSON.parse(responses.find(r => r.id === 11).result.content[0].text);
+    assert.equal(runPayload.wakeArmed, true);
+    assert.equal(runPayload.wakeMode, 'hybrid');
+    assert.equal(runPayload.heartbeatIntervalSec, 240);
+    assert.match(runPayload.message, /TimerCondition: "any"/);
+
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: { name: 'external_wait_workers', arguments: { batchId: runPayload.batchId, waitMs: 0 } }
+    });
+    const waitPayload = JSON.parse(responses.find(r => r.id === 12).result.content[0].text);
+    assert.equal(waitPayload.wakeArmed, true);
+    assert.equal(waitPayload.wakeMode, 'hybrid');
+    assert.equal(waitPayload.heartbeatIntervalSec, 240);
+
+    await new Promise(r => setTimeout(r, 70));
+    assert.equal(sentMessages.filter(m => m.title === 'External Worker Progress').length, 1);
+
+    finishHybrid();
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(sentMessages.filter(m => m.title === 'External Worker Ready').length, 1);
+
+    await server.shutdown({ abortActive: false });
+  } finally {
+    rmSync(dirHybrid, { recursive: true, force: true });
+  }
+});
+
+test('external_stop_worker stops active worker, suppresses single-worker wakeups, guards cross-chat stops, and builds inline receipt cards', async () => {
+  const { readBatch } = await import('../lib/external-wakeup.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-stop-worker-'));
+  try {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+      externalSubagents: true,
+      externalWakeupMode: 'push',
+      externalWakeupIntervalSec: 0
+    }), 'utf8');
+
+    const abortedIds = [];
+    const responses = [];
+    let settleWorker;
+    let workerRunning = true;
+    const server = createExternalAgentMcpServer({
+      dataDir: dir,
+      env: {
+        ...process.env,
+        ANTIGRAVITY_CONVERSATION_ID: 'conv_owner_A',
+        ANTIGRAVITY_AGENTAPI_EXE: '/fake/agy',
+        ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:5387'
+      },
+      execFileFn: (_exe, _args, _opts, cb) => cb(null, { stdout: '', stderr: '' }),
+      writeMessage: msg => responses.push(msg),
+      service: {
+        allocateSessionId: () => 'codex_stop_1',
+        runWorker: () => new Promise(resolve => {
+          settleWorker = (status = 'aborted') => {
+            workerRunning = false;
+            resolve({ ok: status === 'completed', sessionId: 'codex_stop_1', status, role: 'Refactor Worker', model: 'gpt-6.2-sol', text: '' });
+          };
+        }),
+        abortWorker: ({ sessionId }) => {
+          abortedIds.push(sessionId);
+          if (sessionId === 'codex_stop_1') settleWorker('aborted');
+          return { ok: true, sessionId, inProcess: true };
+        },
+        getWorkerStatus: ({ sessionId }) => {
+          if (sessionId === 'codex_stop_1') {
+            return {
+              ok: true,
+              found: true,
+              worker: {
+                sessionId: 'codex_stop_1',
+                parentConversationId: 'conv_owner_A',
+                role: 'Refactor Worker',
+                model: 'gpt-6.2-sol',
+                status: workerRunning ? 'running' : 'aborted',
+                durationMs: 12000
+              }
+            };
+          }
+          if (sessionId === 'codex_other_chat') {
+            return {
+              ok: true,
+              found: true,
+              worker: {
+                sessionId: 'codex_other_chat',
+                parentConversationId: 'conv_owner_B',
+                role: 'Other Chat Worker',
+                status: 'running',
+                durationMs: 5000
+              }
+            };
+          }
+          return { ok: true, found: false };
+        },
+        getSessionDetail: () => ({ ok: false })
+      }
+    });
+
+    // Initialize with UI support so structuredContent._cardSpec is generated
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: { extensions: { 'io.modelcontextprotocol/ui': {} } } }
+    });
+
+    // 1. Launch active worker in conv_owner_A (arms a single-worker wakeup batch)
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'external_worker_run', arguments: { prompt: 'Work', cwd: dir, role: 'Refactor Worker', waitMs: 0 } }
+    });
+    const runRes = JSON.parse(responses.find(r => r.id === 2).result.content[0].text);
+    assert.equal(runRes.wakeArmed, true);
+    assert.equal(readBatch({ dataDir: dir, batchId: runRes.batchId })?.state, 'armed');
+
+    // 2. Cross-conversation stop without force is denied with error receipt card
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'external_stop_worker', arguments: { sessionId: 'codex_other_chat' } }
+    });
+    const crossResp = responses.find(r => r.id === 3).result;
+    const crossPayload = JSON.parse(crossResp.content[0].text);
+    assert.equal(crossResp.isError, true);
+    assert.equal(crossPayload.code, 'cross-conversation-denied');
+    assert.equal(crossResp.structuredContent?._cardView, 'receipt');
+    assert.equal(crossResp.structuredContent?._cardSpec?.icon, 'error');
+    assert.equal(abortedIds.length, 0);
+
+    // 3. Cross-conversation stop WITH force: true succeeds
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'external_stop_worker', arguments: { sessionId: 'codex_other_chat', force: true, reason: 'User requested' } }
+    });
+    const forcePayload = JSON.parse(responses.find(r => r.id === 4).result.content[0].text);
+    assert.equal(forcePayload.ok, true);
+    assert.equal(forcePayload.stopped, true);
+    assert.deepEqual(abortedIds, ['codex_other_chat']);
+
+    // 4. Stopping own active worker aborts it, marks single-worker wakeup batch acked, and returns warn receipt card
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'external_stop_worker', arguments: { sessionId: 'codex_stop_1', reason: 'Task cancelled' } }
+    });
+    const stopResp = responses.find(r => r.id === 5).result;
+    const stopPayload = JSON.parse(stopResp.content[0].text);
+    assert.equal(stopPayload.ok, true);
+    assert.equal(stopPayload.stopped, true);
+    assert.equal(stopPayload.status, 'aborted');
+    assert.equal(readBatch({ dataDir: dir, batchId: runRes.batchId })?.state, 'acked');
+    assert.equal(stopResp.structuredContent?._cardView, 'receipt');
+    assert.equal(stopResp.structuredContent?._cardSpec?.icon, 'warn');
+    assert.match(stopResp.structuredContent?._cardSpec?.label || '', /Refactor Worker/);
+
+    // 5. Calling stop again on the already-aborted worker is idempotent with info receipt
+    await server.dispatchMessage({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'external_stop_worker', arguments: { sessionId: 'codex_stop_1' } }
+    });
+    const idemResp = responses.find(r => r.id === 6).result;
+    const idemPayload = JSON.parse(idemResp.content[0].text);
+    assert.equal(idemPayload.ok, true);
+    assert.equal(idemPayload.alreadyStopped, true);
+    assert.equal(idemPayload.stopped, false);
+    assert.equal(idemResp.structuredContent?._cardSpec?.icon, 'info');
+
+    // 6. Verify English receipt label formatting
+    const enSpec = buildMcpCardSpec({
+      toolName: 'external_stop_worker',
+      payload: stopPayload,
+      locale: 'en'
+    });
+    assert.equal(enSpec?.view, 'receipt');
+    assert.equal(enSpec?.label, 'Stopped Refactor Worker');
+
+    await server.shutdown({ abortActive: false });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

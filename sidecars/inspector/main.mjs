@@ -232,11 +232,13 @@ if (isDirectRun) {
     version,
     stop: stopWithFlush,
     health: runtimeHealth,
-    onExternalWake: ({ batchId, generation, wakeToken }) => handleSidecarExternalWake({
+    onExternalWake: ({ batchId, generation, wakeToken, kind, progressMeta }) => handleSidecarExternalWake({
       dataDir: paths.data,
       batchId,
       generation,
       wakeToken,
+      kind,
+      progressMeta,
       env: process.env
     }),
     onExternalFocus: ({ sessionId, childThreadId }) => stop.focusExternalSubagent?.({ sessionId, childThreadId }),

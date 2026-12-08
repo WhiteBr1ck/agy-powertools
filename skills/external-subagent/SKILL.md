@@ -18,7 +18,7 @@ Use this skill to delegate local-codebase subtasks or second-opinion reviews dir
 
 ## 2. Available MCP Tools (`agy-powertools_external`)
 
-Call these 4 tools directly with `call_mcp_tool`:
+Call these 5 tools directly with `call_mcp_tool`:
 
 1. `external_list_workers`
    - Checks whether external subagents are enabled (`enabled: true/false`), inspects the user's configured default target, effort, model-override lock (`configured.allowModelOverride`), permission ceiling, and native reactive `wakeupCapability` (`enabled`, `nativePushAvailable`, `via`, `sidecarAvailable`, `preToolHookConfigured`), reports local OpenAI Codex availability plus its dynamic `codex.models` catalog (with exact case-sensitive slugs and per-model `supportedReasoningEfforts`), reports local Claude Code availability on demand (`includeClaudeCatalog: true` or when a `claude::*` target is configured), lists Direct-API providers, and returns live `activeWorkers` (with `runId` and `stillRunning: true`) and `recentWorkers` (with context window occupancy and output speed telemetry).
@@ -34,6 +34,10 @@ Call these 4 tools directly with `call_mcp_tool`:
    - Await or inspect a batch of one or more background workers and arm a single coalesced native Antigravity reactive wakeup when members are still running.
    - Arguments: optional `batchId`, optional `members: [{ sessionId, runId? }]`, optional `until` (`"all"` default, or `"any"`), optional `waitMs` (default `0` to inspect and arm immediately; positive values clamped to `50..150000` for bounded synchronous wait), and optional `notifyOnComplete` (defaults to `true`).
    - Returns `{ ok, batchId, until, ready, pendingCount, completedCount, results, pending, missing, wakeArmed, wakeMode, wakeFallbackReason, message }`.
+5. `external_stop_worker`
+   - Stop a running background external worker by `sessionId` (sends graceful interrupt such as Codex `turn/interrupt`, terminates the subprocess, and cancels pending single-worker wakeups).
+   - Arguments: `sessionId` (required), plus optional `reason` and `force` (default `false`; cross-conversation stops are blocked unless `force: true` is explicitly requested by the user).
+   - Call only when the user explicitly asks to stop/cancel a worker or when the delegated task is obsolete; returns idempotently (`alreadyStopped: true`) if the worker already finished.
 
 ## 3. Target Formats and Exact Model Slugs
 
@@ -56,14 +60,22 @@ Call these 4 tools directly with `call_mcp_tool`:
 Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. External workers run decoupled in the background (`timeoutMs` default `1800000` = 30 min, up to `3600000` = 60 min; Codex 15-minute inactivity watchdog; Claude Code 90-second default watchdog; override with `idleTimeoutMs`).
 
 - **Fast tasks (< `waitMs`)**: complete inline in a single call and return `{ ok: true, status: "completed", text, touchedFiles, ... }`.
-- **Native reactive wakeup (`wakeArmed: true`, `wakeMode: "push"`)**:
-  - Whenever `external_worker_run` or `external_wait_workers` returns `wakeArmed: true`, **stop polling and end your turn immediately**.
-  - Do NOT call `waitOnly: true` in a loop and do NOT start a timer.
-  - Antigravity will automatically wake this conversation via a `<SYSTEM_MESSAGE>` containing safe structured metadata (`batchId`, `ready` session IDs, statuses) once the worker or batch finishes.
-  - After waking up, call `external_wait_workers({ batchId })` (or `external_worker_run({ sessionId, waitOnly: true })` for a single worker) to collect the complete results.
-- **Graceful `schedule` fallback (`wakeArmed: false`, `wakeMode: "schedule_fallback"`)**:
-  - When native push wakeup is disabled in Settings (`setting_disabled`), Sidecar / `agentapi` is unavailable (`sidecar_unavailable` / `agentapi_unavailable`), or conversation ownership could not be host-verified (`owner_unverified`), the tool returns `wakeArmed: false`, `wakeMode: "schedule_fallback"`, and `wakeFallbackReason`.
-  - Prefer setting a single Antigravity native `schedule` timer (or a bounded `external_wait_workers` wait) and then checking with `external_wait_workers({ batchId })` or `external_worker_run({ sessionId, waitOnly: true })` instead of repeated 120s polling loops.
+- **Automatic wakeup mode matrix (follow `wakeMode`, `wakeArmed`, and `heartbeatIntervalSec` returned by the tool)**:
+  1. **`wakeMode: "push"`, `wakeArmed: true`, no `heartbeatIntervalSec` (Completion push only — default)**:
+     - **Stop polling and end your turn immediately.** Do NOT loop `waitOnly: true` and do NOT start a `schedule` timer.
+     - Antigravity will automatically wake you via `external_worker_ready` when the worker or batch finishes; then collect results with `external_wait_workers({ batchId })` or `external_worker_run({ sessionId, waitOnly: true })`.
+  2. **`wakeMode: "push"`, `wakeArmed: true`, `heartbeatIntervalSec > 0` (User-locked periodic progress + completion push)**:
+     - The periodic interval is controlled exclusively by the user's Settings (`externalWakeupIntervalSec`); it cannot be overridden via MCP arguments.
+     - **Stop polling and end your turn immediately** — do NOT start a `schedule` timer (avoid double wakeups).
+     - When woken by `external_worker_progress`, call `external_wait_workers({ batchId, waitMs: 0 })` once (using the `batchId` from the wakeup envelope, which exists for both single-worker and multi-worker runs), post a brief 1-line progress update, and end your turn again without adding a `schedule` timer. Powertools keeps pushing until completion (`external_worker_ready`).
+  3. **`wakeMode: "hybrid"`, `wakeArmed: true` (Main-agent timer + completion push + optional `heartbeatIntervalSec` fallback ceiling)**:
+     - Native completion push is armed, and if `heartbeatIntervalSec > 0`, a fallback progress wakeup ceiling is also armed.
+     - You may **optionally** set your own Antigravity native `schedule` timer **with `TimerCondition: "any"`** (required so Antigravity automatically cancels your timer on early completion or fallback push, avoiding duplicate wakeups).
+     - When `heartbeatIntervalSec > 0`, only set a `schedule` timer if you want a **shorter** check-in (`DurationSeconds < heartbeatIntervalSec`); otherwise simply end your turn and rely on the fallback ceiling + completion push.
+     - Checking in with `external_wait_workers({ batchId, waitMs: 0 })` (or `external_worker_run({ sessionId, waitOnly: true, waitMs: 0 })`) automatically resets the fallback ceiling timer; if still running, you may either set another shorter `TimerCondition: "any"` timer or end your turn to rely on the fallback.
+  4. **`wakeMode: "agent_timer"` or `"schedule_fallback"` (`wakeArmed: false`)**:
+     - Native push (including completion push) is disabled by Settings (`externalWakeupMode: "agent-timer"`) or unavailable (`setting_disabled` / `sidecar_unavailable` / `agentapi_unavailable` / `owner_unverified`).
+     - Use Antigravity's native `schedule` tool (`DurationSeconds`, e.g., `180–240s` with `TimerCondition: "any"` to keep prompt cache warm) to choose your own check-in cadence, then inspect or collect with `external_wait_workers({ batchId, waitMs: 0 })` or `external_worker_run({ sessionId, waitOnly: true, waitMs: 0 })`. **If still running on check-in, schedule another timer** rather than ending your turn idle.
 - **Never re-send the prompt or treat `stillRunning: true` as a failure**: re-sending the prompt is unnecessary because the worker is still making progress in the background.
 
 ## 5. Parallel Batch Workflow and Multi-Turn Follow-Ups
