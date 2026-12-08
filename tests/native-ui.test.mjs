@@ -4651,6 +4651,17 @@ test('overview native title tooltips preserve original English key across langua
   fire('focusin', { target: previewRow });
   assert.equal(pop.children[0].textContent, 'Preview');
 
+  // Issue #470: toggling localizeHostUi refreshes an already-open promoted native tooltip immediately without blur/refocus
+  fire('focusin', { target: preTranslatedRow });
+  assert.equal(pop.dataset.open, 'true');
+  assert.equal(pop.children[0].textContent, '已修改文件');
+  await env.change({ localizeHostUi: false });
+  assert.equal(pop.dataset.open, 'true');
+  assert.equal(pop.children[0].textContent, 'Modified Files');
+  await env.change({ localizeHostUi: true });
+  assert.equal(pop.dataset.open, 'true');
+  assert.equal(pop.children[0].textContent, '已修改文件');
+
   ctx.__agyPowertools.dispose();
   assert.equal(disabledRow.getAttribute('title'), 'Side Questions');
   assert.equal(disabledRow.hasAttribute('data-pt-tip'), false);
@@ -17914,6 +17925,211 @@ test('Issue #470: toggling localizeHostUi updates localizer without changing Pow
   assert.equal(env.options().localizeHostUi, true);
   assert.equal(p.context.__agyLocalization.language, 'zh-CN');
   assert.deepEqual(applyCalls.at(-1), { lang: 'zh-CN', persist: true });
+
+  p.context.__agyPowertools.dispose();
+});
+
+test('Issue #470: native Worked for button respects localizeHostUi on cold boot and live toggle while Completion tooltip stays in Powertools language', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-worked-470';
+  const settings = {
+    enabled: true,
+    language: 'zh-CN',
+    localizeHostUi: false,
+    timing: true,
+    contextRing: false,
+    progress: false,
+    responseBranch: false,
+    turnMeta: false,
+    messageEdit: false
+  };
+  p.context.__agyInitialSettings = { ...settings };
+  const makeBox = (extra = {}) => {
+    const attrs = new Map();
+    const box = {
+      tagName: 'DIV',
+      nodeType: 1,
+      isConnected: true,
+      dataset: {},
+      style: {},
+      children: [],
+      textContent: '',
+      className: '',
+      get firstChild() { return this.children[0] || null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      insertBefore(node, before) {
+        node.parentElement = this;
+        node.isConnected = true;
+        node.remove = () => {
+          const i = this.children.indexOf(node);
+          if (i >= 0) this.children.splice(i, 1);
+          node.isConnected = false;
+        };
+        const idx = before ? this.children.indexOf(before) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, node);
+        else this.children.push(node);
+        return node;
+      },
+      ...extra
+    };
+    return box;
+  };
+  const labelSpan = makeBox({ textContent: 'Worked for 8m 28s' });
+  const updateSpan = makeBox({ textContent: '4 updates' });
+  const trigger = makeBox({
+    textContent: 'Worked for 8m 28s 4 updates',
+    querySelectorAll: sel => sel === 'span' ? [labelSpan, updateSpan] : []
+  });
+  const response = makeBox({
+    id: 'resp-worked-1',
+    turnIdx: 0,
+    querySelector: sel => sel === '[data-testid="worked-for-collapsible"]' ? trigger : null,
+    querySelectorAll: () => []
+  });
+  trigger.closest = sel => sel === '[data-testid="agent-response"]' ? response : null;
+  labelSpan.closest = sel => sel === '[data-testid="agent-response"]' ? response : null;
+  updateSpan.closest = sel => sel === '[data-testid="agent-response"]' ? response : null;
+  p.document.querySelectorAll = sel => sel === '[data-testid="agent-response"]' ? [response] : [];
+  p.context.__agyNativeAdapter.wrap = el => el;
+  p.context.__agyNativeAdapter.fiber = el => (
+    typeof el?.turnIdx === 'number'
+      ? { memoizedProps: { container: { steps: [{ step: { case: 'userInput' }, metadata: { stepIndex: el.turnIdx * 10 } }] } }, return: null }
+      : null
+  );
+  p.context.HU = m => m?.stepIndex;
+  p.context.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    Fragment: 'fragment',
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: fn => { fn(); },
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+  p.context.HC = ({ children }) => children;
+  p.context.IC = ({ children }) => children;
+  p.context.JC = ({ children, ...props }) => ({ type: 'div', props, children });
+  p.context.KC = ({ children }) => children;
+  p.context.Uy = 'button';
+  p.context.dq = 'icon';
+  p.context.Sy = ({ children }) => children;
+  let renderedCompletion = null;
+  const collectText = node => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join(' ');
+    if (typeof node.type === 'function') return collectText(node.type({ ...(node.props || {}), children: node.children }));
+    return collectText(node.children || node.props?.children);
+  };
+  p.context.ReactDOM = {
+    createRoot(mount) {
+      return {
+        render(el) { if (mount.dataset?.agyPowertoolsRoot === 'completion') renderedCompletion = el; },
+        unmount() {}
+      };
+    }
+  };
+  p.context.__agyI18n = {
+    t: s => s,
+    uiText: (zh, en, lang) => lang === 'en' ? en : zh
+  };
+  let env;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.responseIndex = () => 0;
+  p.context.__agyPanels = e => { env = e; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  const convState = {
+    conversationId: 'conv-worked-470',
+    stateRev: 1,
+    turns: [{
+      turnNumber: 1,
+      stepIndexStart: 0,
+      stepIndexEnd: 2,
+      status: 'completed',
+      durationMs: 508000,
+      completedAtIso: '2026-12-08T10:00:00.000Z',
+      toolCallCount: 0
+    }],
+    settings
+  };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'settings.set') Object.assign(settings, req.settings);
+    const reply = req.method === 'state' ? { ...convState, settings: { ...settings } } : { ...settings };
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, reply));
+  };
+
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setTimeout(resolve, 25));
+
+  // Cold boot with language=zh-CN and localizeHostUi=false keeps native Worked for in English
+  assert.equal(labelSpan.textContent, 'Worked for 8m 28s 4 updates');
+  assert.equal(updateSpan.textContent, '');
+  // Powertools' own Completion tooltip remains in Powertools language (zh-CN)
+  assert.match(collectText(renderedCompletion), /完成于/);
+
+  // Live toggle localizeHostUi -> true updates native Worked for span to Chinese immediately
+  await env.change({ localizeHostUi: true });
+  assert.equal(labelSpan.textContent, '用时 8分28秒 4 条进度');
+
+  // Live toggle localizeHostUi -> false reverts native Worked for span back to English immediately
+  await env.change({ localizeHostUi: false });
+  assert.equal(labelSpan.textContent, 'Worked for 8m 28s 4 updates');
+
+  p.context.__agyPowertools.dispose();
+});
+
+test('Issue #470: syncSettings updates an open Hub window on non-conversation route "/" immediately', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/';
+  const settings = { enabled: true, language: 'zh-CN', localizeHostUi: true };
+  p.context.__agyInitialSettings = { ...settings };
+  const applyCalls = [];
+  const packRequests = [];
+  p.context.__agyLocalization = {
+    language: 'zh-CN',
+    apply(lang, persist) {
+      this.language = lang;
+      applyCalls.push({ lang, persist });
+    },
+    rescan() {},
+    dispose() {},
+    originalText: el => el?.textContent || ''
+  };
+  let env;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = e => { env = e; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'i18n.pack') {
+      packRequests.push(req.language);
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, { pack: { lang: req.language, entries: {} }, custom: [] }));
+      return;
+    }
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, { ...settings }));
+  };
+
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.context.__agyLocalization.language, 'zh-CN');
+
+  // Hub on "/" receives host broadcast without any conversation state polling
+  applyCalls.length = 0;
+  await p.context.__agyPowertools.syncSettings({ enabled: true, language: 'zh-CN', localizeHostUi: false });
+  assert.equal(env.options().localizeHostUi, false);
+  assert.equal(env.options().language, 'zh-CN');
+  assert.equal(p.context.__agyLocalization.language, 'en');
+  assert.deepEqual(applyCalls.at(-1), { lang: 'en', persist: false });
+
+  // Switching Powertools language to 'fr' while localizeHostUi=false fetches French pack yet keeps host UI in English
+  await p.context.__agyPowertools.syncSettings({ enabled: true, language: 'fr', localizeHostUi: false });
+  assert.deepEqual(packRequests, ['fr']);
+  assert.equal(env.options().language, 'fr');
+  assert.equal(env.options().localizeHostUi, false);
+  assert.equal(p.context.__agyLocalization.language, 'en');
 
   p.context.__agyPowertools.dispose();
 });

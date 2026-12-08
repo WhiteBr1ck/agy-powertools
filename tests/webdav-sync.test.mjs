@@ -287,3 +287,33 @@ test('all supported locales cover every WebDAV label and error without forbidden
     if (language !== 'en') assert.notEqual(messages.upload, getWebdavMessages('en').upload, language);
   }
 });
+
+test('Issue #470: localizeHostUi round-trips through WebDAV portable settings, strict snapshots, merge/replace, and legacy snapshots', async t => {
+  const portable = portableSettings({ ...DEFAULT_SETTINGS, language: 'fr', localizeHostUi: false });
+  assert.equal(portable.language, 'fr');
+  assert.equal(portable.localizeHostUi, false);
+  assert.deepEqual(portableSettings({ language: 'fr', localizeHostUi: false }, { strict: true }), { language: 'fr', localizeHostUi: false });
+  assert.throws(() => portableSettings({ localizeHostUi: 'false' }, { strict: true }), { code: 'webdavSnapshot' });
+
+  const { service, settings, puts, publish, preview } = fixture(t);
+  settings.set({ language: 'fr', localizeHostUi: false });
+  assert.deepEqual(await service.dispatch('upload'), { duplicate: false });
+  const [[uploadedFile]] = puts;
+
+  settings.set({ language: 'zh-CN', localizeHostUi: true });
+  const review = await preview(uploadedFile);
+  assert(review.modes.merge.diff.settings.includes('localizeHostUi'));
+  assert(review.modes.replace.diff.settings.includes('localizeHostUi'));
+  const applied = await service.dispatch('apply', { file: uploadedFile, previewToken: review.previewToken, mode: 'merge' });
+  assert.equal(applied.restored, true);
+  assert.equal(settings.get().language, 'fr');
+  assert.equal(settings.get().localizeHostUi, false);
+
+  // Legacy snapshot omitting localizeHostUi remains valid and merges without failing
+  const legacyFile = publish({ settings: { compact: false } });
+  const legacyPreview = await preview(legacyFile);
+  const legacyApplied = await service.dispatch('apply', { file: legacyFile, previewToken: legacyPreview.previewToken, mode: 'merge' });
+  assert.equal(legacyApplied.restored, true);
+  assert.equal(settings.get().compact, false);
+  assert.equal(settings.get().localizeHostUi, false);
+});

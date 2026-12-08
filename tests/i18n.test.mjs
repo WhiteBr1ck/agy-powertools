@@ -3954,7 +3954,7 @@ test('Issue #470: localizeHostUi=false keeps native host DOM and Swarm boot sour
   const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
   const labelZh = '汉化 Antigravity 原生界面';
   const labelEn = 'Localize Antigravity native UI';
-  const descZh = '默认开启。关闭后保持 Antigravity 原生界面为英文，仅将上方所选语言应用于 Powertools 自身界面。';
+  const descZh = '默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。';
   const descEn = 'On by default. Turn off to keep Antigravity native UI in English and apply the selected language only to Powertools itself.';
   for (const lang of SUPPORTED_LANGUAGES) {
     ctx.__agyLocalePack = getLocalePack(lang);
@@ -3969,13 +3969,17 @@ test('Issue #470: localizeHostUi=false keeps native host DOM and Swarm boot sour
       assert.equal(label, labelZh);
       assert.equal(desc, descZh);
     } else if (lang === 'zh-TW') {
-      assert.equal(label, toZhTw(labelZh));
-      assert.equal(desc, toZhTw(descZh));
+      assert.equal(label, '漢化 Antigravity 原生介面');
+      assert.equal(desc, '預設開啟。關閉後保持 Antigravity 原生介面為英文，僅將所選語言應用於 Powertools 自身介面。');
     } else {
       assert.notEqual(label, labelEn, `${lang}: missing translation for ${labelEn}`);
       assert.notEqual(desc, descEn, `${lang}: missing translation for ${descEn}`);
     }
   }
+
+  // Settings search keywords cover Traditional Chinese query "漢化"
+  const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  assert.match(panelsSrc, /id:'localizeHostUi'[\s\S]*?'漢化'/);
 
   // Swarm boot source applies 'en' when localizeHostUi=false and 'zh-CN' when localizeHostUi=true
   const swarmOff = swarmI18nSource({ enabled: true, language: 'zh-CN', localizeHostUi: false });
