@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { connectCdp, declaredNativeNames } from '../lib/native-host.mjs';
 import { createNativeDeclarationCache } from '../lib/native-cache.mjs';
-import { exportClosedBundleScope, installClosedBundleHooks } from '../lib/native-scope-bridge.mjs';
+import { bridgeAndHookClosedBundleScope, exportClosedBundleScope, installClosedBundleHooks } from '../lib/native-scope-bridge.mjs';
 
 const bindingsSource = readFileSync(new URL('../lib/native-bindings.js', import.meta.url), 'utf8');
 
@@ -544,4 +544,127 @@ test('Antigravity 2.39.0 quota adapter falls back from conversationService to co
   assert.equal(r4.response.groups[0].displayName, 'Legacy');
   assert.equal(legacyCalls.length, 1);
   assert.equal(legacyCalls[0].forceRefresh, true);
+});
+
+test('bridgeAndHookClosedBundleScope exports cached symbols and hooks all 4 IIFE functions in a single Debugger pause', async t => {
+  const childScript = `
+    globalThis.React = { forwardRef: fn => ({ $$typeof: Symbol.for('react.forward_ref'), render: fn }), memo: fn => ({ $$typeof: Symbol.for('react.memo'), type: fn }) };
+    globalThis.ReactDOM = { createRoot: () => ({ render() {}, unmount() {} }) };
+    ${bindingsSource}
+
+    (function(){'use strict';
+      var M = { CascadeConfigSchema: { typeName: 'CascadeConfig' } };
+      var ag = { ConversationAnnotationsSchema: { typeName: 'ConversationAnnotations' } };
+      function hd(schema, base) { return { ...base, cloned: schema.typeName }; }
+      function Dc(schema, init) { var d = Object.create({}); d.$typeName=schema.typeName; var m = schema.members; var o = 'oneof'; return { ...init, $typeName: d.$typeName, _m: m, _o: o }; }
+      function kS({defaultOpen:a,matchTriggerWidth:b,disableMobileSheet:c}) { return [a, b, c]; }
+      function lS({asChild:a}) { var x = {startDragTracking:1,cls:'popover-trigger-element'}; return [a, x]; }
+      function mS({arrowNavigable:a,matchTriggerWidth:b,collisionAvoidance:c}) { return [a, b, c]; }
+      function nS({asChild:a}) { var x = {isMobile:1,setIsOpen:1}; return [a, x]; }
+      var jS = globalThis.React.forwardRef(({tooltipPlace:a,secondaryAction:b}) => ({cls:'main-row-trigger',a,b}));
+      var $G = globalThis.React.forwardRef(({paddingClassName:a,asChild:b}) => ({computedAriaLabel:a,b}));
+      var GT = ({onCheckedChange:a}) => ({role:"switch",'aria-describedby':a});
+      var DT = ({label:a,rightElement:b,extraContent:c,descriptionId:d}) => [a, b, c, d];
+      var CT = ({children:a}) => ({className:"agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border",a});
+      var ET = ({headerRight:a,defaultCollapsed:b,forceExpanded:c}) => [a, b, c];
+      var ky = ({name:a}) => ({className:'google-symbols',icon:'Icon',a});
+      var y2 = ({trigger:a,triggerVisible:b,onCollapseComplete:c,defaultExpanded:d}) => [a, b, c, d];
+      var YG = globalThis.React.memo(() => null); YG.displayName = 'CompactTooltipBaseUi';
+      function MK({ownsHighlight:a,onHighlightExit:b,onSearchQueryChange:c}) { return [a, b, c]; }
+      function NK({asChild:a,openOnHover:b,closeDelay:c}) { return ["data-no-drag", a, b, c]; }
+      function OK({collisionBoundary:a,pad:b,alignOffset:c,keepMounted:d}) { return [a, b, c, d]; }
+      function PK({highlighted:a,selected:b,action:c,description:d,managedHighlight:f}) { return [a, b, c, d, f]; }
+      function IM(a) { return a?.sourceTrajectoryStepInfo?.stepIndex ?? -1; }
+      function hid(a) {
+        var b = a.config, c = a.modelConfigOverride; a = a.lookupCustomModelInfo;
+        if (!c) return b;
+        b=hd(M.CascadeConfigSchema,b);
+        b.customModelInfoOverride=a;
+        b.checkpointConfig=void 0;
+        return b;
+      }
+      function xsd(a) {
+        var {getStepRendererConfig:g,hasBeenCollapsed:k} = a;
+        return {leadingSteps:[],body:{type:'collapsible',g,k}};
+      }
+      function VId(a,{onRenameClick:b,onRestoreClick:c,onCreateGroup:d}) {
+        return [{ id: 'native-item', a, b, c, d }];
+      }
+      function m5c(args) {
+        var x = args?.onlyShowFirstFewConvos;
+        return [{ type: 'show-more', id: 'show-more-1', label: 'See all (5)', x }];
+      }
+      function Wu(a, b) {
+        b = typeof b === 'string' ? JSON.parse(b) : b;
+        a._dirtyElements=1; a._dirtyLeaves=1; a._parsed=!0;
+        return b;
+      }
+      var rz = (a) => JSON.stringify({version:1,mode:'singleParagraph',type:"root",a});
+      function Lwa(path) { return function(opts) { return { path, opts }; }; }
+      function __appRoot() {
+        return [M, ag, hd, Dc, kS, lS, mS, nS, jS, $G, GT, DT, CT, ET, ky, y2, YG, MK, NK, OK, PK, IM, hid, xsd, VId, m5c, Wu, rz];
+      }
+      globalThis.createFileRoute = Lwa;
+      globalThis.__callInternalHooks = function() {
+        return {
+          resolved: hid({ config: { base: 1 }, modelConfigOverride: { ok: 1 } }),
+          segment: xsd({ getStepRendererConfig: 1, hasBeenCollapsed: false }),
+          menu: VId('conv-1', { onRenameClick: 1, onRestoreClick: 1, onCreateGroup: 1 }),
+          sidebar: m5c({ onlyShowFirstFewConvos: {} }),
+          appRootLen: __appRoot().length
+        };
+      };
+    }).call(this);
+    setInterval(() => {}, 10000);
+  `;
+
+  const harness = await launchInspectChild(childScript);
+  t.after(() => harness.close());
+  const { client } = harness;
+
+  let debuggerEnables = 0;
+  const origSend = client.send.bind(client);
+  client.send = (method, params) => {
+    if (method === 'Debugger.enable') debuggerEnables += 1;
+    return origSend(method, params);
+  };
+
+  const cachedResolved = ['M', 'ag', 'hd', 'Dc', 'kS', 'lS', 'mS', 'nS', 'jS', '$G', 'GT', 'DT', 'CT', 'ET', 'ky', 'y2', 'YG', 'MK', 'NK', 'OK', 'PK', 'IM', 'hid', 'xsd', 'VId', 'm5c', 'Wu', 'rz'];
+  const cachedHooks = ['hid', 'xsd', 'VId', 'm5c'];
+
+  const fastRes = await bridgeAndHookClosedBundleScope(client, { exportNames: cachedResolved, hookNames: cachedHooks });
+  assert.equal(fastRes.ok, true);
+  assert.equal(fastRes.mode, 'callFrameFast');
+  assert.equal(debuggerEnables, 1, 'Fast path must enable V8 Debugger exactly ONCE for both export and hooks');
+  assert.deepEqual(fastRes.hooked.sort(), ['VId', 'hid', 'm5c', 'xsd']);
+  assert.deepEqual(fastRes.failed, []);
+
+  // Candidate-only resolution verifies every signature without touching global eval
+  const resolvedRes = await client.send('Runtime.evaluate', {
+    expression: `(() => {
+      const r = __agyResolveNativeBindings([], { candidateNames: ${JSON.stringify(cachedResolved)}, skipGlobalEval: true });
+      return { names: r.names, hasI: Boolean(r.bindings.I?.CascadeConfigSchema) };
+    })()`,
+    returnByValue: true
+  });
+  assert.equal(resolvedRes.exceptionDetails, undefined);
+  assert.equal(resolvedRes.result.value.hasI, true);
+  assert.equal(resolvedRes.result.value.names.resolve, 'hid');
+
+  // Verify hooks actively intercept internal closure calls
+  const hookedCall = await client.send('Runtime.evaluate', {
+    expression: `(() => {
+      const origHid = globalThis.__agyScopeHooks.hid;
+      globalThis.__agyScopeHooks.hid = arg => ({ ...origHid(arg), fastHooked: true });
+      return globalThis.__callInternalHooks().resolved.fastHooked;
+    })()`,
+    returnByValue: true
+  });
+  assert.equal(hookedCall.result.value, true);
+
+  // Hot-reload on same window reuses trampolines inside a single pause
+  const reFast = await bridgeAndHookClosedBundleScope(client, { exportNames: cachedResolved, hookNames: cachedHooks });
+  assert.equal(reFast.ok, true);
+  assert.deepEqual(reFast.hooked, []);
+  assert.deepEqual(reFast.reused.sort(), ['VId', 'hid', 'm5c', 'xsd']);
 });
