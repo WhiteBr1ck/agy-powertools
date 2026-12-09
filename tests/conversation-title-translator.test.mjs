@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -1528,6 +1528,87 @@ test('Issue #420: auto-translates new pinned and mid-flight pinned conversations
     });
     assert.equal(manualTranslateCalls, 0);
     assert.deepEqual(manualFixture.updates, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #491: watcher ignores .db-shm, 0-byte .db-wal, historical .db files, and ListConversations scan bursts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-491-'));
+  try {
+    let curNow = Date.parse('2026-12-09T10:00:00Z');
+    const enabledSince = curNow;
+    // Create a historical subagent .db (older than enabledSince) and a 0-byte .db-wal on disk
+    const oldDb = join(dir, 'subagent-old.db');
+    writeFileSync(oldDb, 'sqlite-dummy');
+    const oldDate = new Date(enabledSince - 3600_000);
+    utimesSync(oldDb, oldDate, oldDate);
+    writeFileSync(join(dir, 'subagent-zero.db-wal'), '');
+
+    const store = new Map();
+    let listCalls = 0;
+    let watchCb = null;
+    const watcher = { closed: false, unref() {}, on() {}, close() { this.closed = true; } };
+    const tickMicro = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); };
+
+    const renamer = createConversationTitleAutoRenamer({
+      getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: enabledSince, betaThinkingEngine: 'free' }),
+      translator: { async translate({ text }) { return { ok: true, text: `译:${text}` }; } },
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-491' },
+      dataDir: dir,
+      conversationsDir: dir,
+      watchDir: (_p, _opts, cb) => { watchCb = cb; return watcher; },
+      pollIntervalMs: 4000,
+      now: () => curNow,
+      fetcher: async (url) => {
+        const method = String(url).split('/').pop();
+        if (method === 'ListConversations') {
+          listCalls += 1;
+          // Simulate ListConversations opening historical subagent DBs during the scan
+          watchCb?.('rename', 'subagent-in-scan.db-shm');
+          watchCb?.('change', 'subagent-in-scan.db');
+          return { ok: true, status: 200, async json() { return { conversations: [...store.values()] }; } };
+        }
+        throw new Error(`Unexpected ${method}`);
+      }
+    });
+
+    renamer.sync();
+    await tickMicro();
+    assert.equal(listCalls, 1);
+
+    // Tail events arriving within post-ListConversations cooldown window (500ms after poll) must not re-trigger
+    curNow += 500;
+    watchCb('rename', 'subagent-tail.db-shm');
+    watchCb('change', 'subagent-tail.db');
+    curNow += 10_000;
+    t.mock.timers.tick(10_000);
+    await tickMicro();
+    assert.equal(listCalls, 1, 'ListConversations self-generated scan noise must not re-trigger polling');
+
+    // Even after cooldown expires, .db-shm, 0-byte .db-wal, and historical .db files must trigger zero RPCs
+    watchCb('rename', 'unlisted-subagent-123.db-shm');
+    watchCb('change', 'subagent-zero.db-wal');
+    watchCb('change', 'subagent-old.db');
+    curNow += 30_000;
+    t.mock.timers.tick(30_000);
+    await tickMicro();
+    assert.equal(listCalls, 1, '.db-shm, 0-byte .db-wal, and historical .db files must trigger zero RPCs');
+
+    // A genuinely new conversation outside cooldown STILL wakes the renamer immediately
+    store.set('brand-new-conv', {
+      id: 'brand-new-conv',
+      metadata: { createTime: new Date(curNow).toISOString() },
+      annotations: { title: '' }
+    });
+    watchCb('rename', 'brand-new-conv.pb');
+    curNow += 2000;
+    t.mock.timers.tick(2000);
+    await tickMicro();
+    assert.equal(listCalls, 2, 'Brand new conversation must still wake polling normally');
+
+    renamer.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
