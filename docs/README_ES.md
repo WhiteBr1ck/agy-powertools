@@ -139,6 +139,10 @@ Powertools mantiene dos canales de lanzamiento, **Estable** y **Beta**, que comp
 2. Cambia **Canal de actualización** a **Beta** o **Estable** y haz clic en **Buscar actualizaciones** para instalar.
 3. Volver de Beta a Estable **no fuerza una degradación de versión**. El plugin permanece en la compilación actual hasta que se publique una versión Estable más reciente. Cambiar de canal conserva la configuración, las cuentas guardadas y el historial local de uso.
 
+### Novedades de v2.21 Beta
+
+- La **biblioteca de prompts** está activada de forma predeterminada. Inserta prompts desde el menú `+` del compositor o guarda el texto seleccionado con un clic derecho.
+
 ### Novedades en v2.20.0 Estable
 
 Las siguientes funciones de `v2.20.0-beta.x` ya forman parte de `v2.20.0` Estable (las próximas funciones experimentales llegarán primero a `v2.21.0-beta.x`):
@@ -245,7 +249,8 @@ Todas las opciones se aplican al instante en las 6 pestañas por categorías de 
 | Ajuste | Predeterminado | Descripción |
 | --- | --- | --- |
 | Fusionar fuentes de uso externas | CLI activado / demás desactivadas | Fusiona el uso de `agy` CLI; Beta añade interruptor independiente para CLI, T3 Code ACP local y modelos de verificación previa de seguridad |
-| Base de costo / Unidad de tokens / Divisa | Estándar / `K/M/B` / `USD` | Elige tarifas estándar/promocionales, unidades compactas/chinas y 16 divisas con tipos de cambio en vivo |
+| Unidad de tokens / Divisa | `K/M/B` / `USD` | Estimaciones con las tarifas públicas estándar de la API, unidades compactas o chinas y 16 divisas con tipos de cambio actualizados |
+| Biblioteca de prompts | Activada | Elige «Insertar prompt» en el menú `+` del compositor. Haz clic derecho en el texto seleccionado y elige «Guardar como prompt» |
 | Anillo de contexto / Velocidad y estadísticas | Activado | Desglose de contexto e indicador de velocidad con estilos semántico, discreto o solo icono |
 | Indicador de cuota en el compositor | Desactivado | Muestra la cuota `Automático`, `5h`, `Semanal` o concéntrica `5h + Semanal` junto al anillo de contexto |
 | Progreso de tareas / Cuota en Resumen | Activado / Desactivado | Esfera 3D (alternable por separado), barra de progreso de 20 puntos, lista de pasos y cuotas de cuenta/Codex |
@@ -312,11 +317,26 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)** (por [`@Arcueid77`](https://github.com/Arcueid77), [Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)): Asistente opcional de bandeja del sistema para Windows x64 que oculta ventanas minimizadas de Antigravity y las restaura al instante.
 - **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)** (por [`@buguoshixc`](https://github.com/buguoshixc), [Releases](https://github.com/buguoshixc/agent-commander/releases)): Conecta agentes de programación ACP/CLI locales (DSH, Qoder Desktop/CLI, OpenCode, Gemini CLI) con los subagentes de Powertools y el MCP oficial.
 
-**Crear una extensión complementaria**: Consulta la [Guía de creación de plugins complementarios](COMPANION_PLUGINS.md). Las nuevas extensiones deben seguir la convención de nombres de directorio e identificador `agy-powertools-mods-<slug>`, instalarse junto a Powertools en `~/.gemini/config/plugins/` sin modificar archivos de Powertools, marcar las raíces DOM inyectadas con `data-agy-ext-root` y leer en modo de solo lectura las variables CSS de tema compartidas y los metadatos de proveedores. Abre una pull request añadiendo tu entrada a `plugins/registry.json` para aparecer en el directorio de Configuración.
+**Crear una extensión complementaria**: Consulta la [Guía de creación de plugins complementarios](COMPANION_PLUGINS.md).
 
 ---
 
 ## Registro de cambios
+
+### v2.21.0-beta.1
+
+**Nuevas funciones**
+- **prompts** El menú nativo `+` del compositor incluye «Insertar prompt», con un panel compacto de dos columnas para buscar, agrupar, previsualizar, añadir, editar y eliminar prompts, además de importar y exportar en JSON. Haz clic derecho en cualquier texto seleccionado y elige «Guardar como prompt» para guardarlo (basado en PR #460)
+- **sidebar** El grupo de seguimiento de la barra lateral permite mostrar cada entrada en una sola línea. El tono del título, el espaciado y el comportamiento al expandir o contraer coinciden con la barra lateral nativa de Antigravity 2.39 (#480)
+- **proxy** El proxy independiente incluye un ajuste para que los subagentes externos puedan prescindir del proxy del complemento (#481)
+
+**Correcciones**
+- **quota** La estimación del importe de la cuota semanal sigue visible cuando faltan precios de algunas solicitudes y vuelve a actualizarse si el registro de uso llega con retraso. Se añadieron las tarifas públicas estándar de Gemini 3.5 / 3.7 Flash y se retiró el selector de la oferta de lanzamiento vencida
+- **i18n** Los menús contextuales nativos del sistema en Antigravity 2.39 están disponibles en los 13 idiomas (PR #486). Se corrigieron los clics que no respondían y las etiquetas con idiomas mezclados en el submenú de seguimiento de la barra lateral (PR #484)
+- **subagents** Los cambios de permisos al hacer preguntas de seguimiento se aplican a la sesión activa del subagente externo. Se restauró la reactivación automática nativa (#479). Se reconoce la ventana de contexto de un millón de tokens de DeepSeek V4 y se evita el bloqueo si falla la compresión anticipada del contexto (PR #483)
+- **ui** El indicador de carga de la predicción de intención aparece en el compositor sin añadir una línea (#480)
+- **update** Se mejoraron la recuperación tras una actualización interrumpida y la comprobación del estado del cliente (#477), así como la recuperación ante fallos de inicio de Antigravity 2.39 y la protección de los datos de cuota guardados (#478). El aviso muestra el motivo cuando falla el cambio de cuenta (PR #482)
+- **sidecar** Se pausan las consultas en segundo plano cuando la ventana está oculta y se amplía el intervalo de reintento si el puerto no responde (PR #485)
 
 ### v2.20.0
 

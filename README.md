@@ -139,6 +139,10 @@ Powertools 提供 **稳定版（Stable）** 与 **测试版（Beta）** 两条�
 2. 将 **更新渠道** 切换为 **测试版 (Beta)** 或 **稳定版 (Stable)**，然后点击 **检查更新** 即可安装对应版本。
 3. 从测试版切回稳定版时**不会强制降级**，客户端会保留当前版本，待更高版本号的稳定版发布后自动汇合。切换渠道不影响个人设置、已保存账号与本地用量记录。
 
+### v2.21 测试版新功能
+
+- **提示词库**默认开启。可从输入框的 `+` 菜单插入提示词，也可右键保存选中的文字。
+
 ### v2.20.0 稳定版主要新增功能
 
 以下原 `v2.20.0-beta.x` 测试版功能现已合入 `v2.20.0` 稳定版（后续新特性将在 `v2.21.0-beta.x` 渠道优先体验）：
@@ -245,7 +249,8 @@ sh ./install.sh
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | 合并统计其他来源用量 | CLI 开启 / 其余关闭 | 合并 `agy` CLI 用量；Beta 支持独立开关 CLI、接入本机 T3 Code / Orca ACP 与安全预检模型 |
-| 费用口径 / 计数单位 / 显示币种 | 标准价 / `K/M/B` / `USD` | 支持国际或中文 `万/亿` 单位以及 16 种币种实时汇率显示 |
+| 计数单位 / 显示币种 | `K/M/B` / `USD` | 费用按公开 API 标准费率估算，支持国际或中文 `万/亿` 单位及 16 种币种的实时汇率 |
+| 提示词库 | 开启 | 在输入框的 `+` 菜单选择「插入提示词」。选中文本后右键选择「保存为 Prompt」 |
 | 上下文圆环 / 速度与统计 | 开启 | 输入框旁显示上下文拆解与速度码表，支持语义彩色、静谧灰与仅图标模式 |
 | 输入框额度指示器 | 关闭 | 在上下文圆环旁显示 `自动`、`5 小时`、`周限额` 或 `5 小时 + 周限额` 双环 |
 | 任务进度 / 概览显示额度 | 开启 / 关闭 | 右侧概览显示 3D 状态球（可单独关闭）、点阵进度条、步骤清单与账号 / Codex 额度 |
@@ -312,11 +317,26 @@ sh ./install.sh
 - **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)**（作者 [`@Arcueid77`](https://github.com/Arcueid77)，[Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)）：Windows x64 托盘助手，按需将最小化的 Antigravity 窗口隐藏到系统托盘并一键恢复原窗口。
 - **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)**（作者 [`@buguoshixc`](https://github.com/buguoshixc)，[Releases](https://github.com/buguoshixc/agent-commander/releases)）：通过标准 ACP/CLI 协议将本机 DSH、Qoder Desktop/CLI、OpenCode、Gemini CLI 等编码 Agent 接入 Powertools 子智能体与官方 MCP。
 
-**开发自己的伴生扩展**：详见 [社区伴生插件开发指南](docs/COMPANION_PLUGINS.md)。新插件需遵循 `agy-powertools-mods-<slug>` 目录与 ID 命名规范，与 `agy-powertools` 平级并排安装在 `~/.gemini/config/plugins/` 下（不修改本体文件），为自定义注入根节点添加 `data-agy-ext-root` 标记并只读复用主题 CSS 变量与供应商元数据；完成后可通过 Pull Request 在 `plugins/registry.json` 提交收录申请。
+**开发自己的伴生扩展**：详见 [社区伴生插件开发指南](docs/COMPANION_PLUGINS.md)。
 
 ---
 
 ## 更新日志
+
+### v2.21.0-beta.1
+
+**新功能**
+- **prompts** 在输入框原生 `+` 菜单新增「插入提示词」与紧凑双栏浮层（搜索、分组、预览、原地增删改及 JSON 导入导出），并支持选中任意文本右键「保存为 Prompt」（基于 PR #460）
+- **sidebar** 监控分组新增「监控列表单行显示」选项，标题颜色、分组间距与展开收起动效对齐 Antigravity 2.39 原生侧栏（#480）
+- **proxy** 独立代理（免 TUN）新增「外部子智能体继承独立代理」开关，关闭后外部子智能体不继承插件代理（#481）
+
+**问题修复**
+- **quota** 修复少量未定价请求导致账号周额度金额估算变为 `-` 以及延迟记账误锁估算的问题，补齐 Gemini 3.5 / 3.7 Flash 公开标准费率，并移除已过期的首发优惠口径选项
+- **i18n** 适配 Antigravity 2.39 原生系统右键菜单 13 种语言翻译（PR #486），并修复侧栏监控子菜单点击失灵与中英文混杂问题（PR #484）
+- **subagents** 修复外部子智能体续问权限弹窗未按当前会话生效及官方原生自动唤醒失效问题（#479）；识别 DeepSeek V4 的 1M 上下文并修复预压缩失败卡住状态的问题（PR #483）
+- **ui** 意图预测加载提示改为输入框原位显示，不再把输入框撑高一行（#480）
+- **update** 强化应用内更新中断恢复与运行状态校验（#477），优化 Antigravity 2.39 启动挂接异常恢复与额度缓存保护（#478），并在切号失败横幅中展示具体原因（PR #482）
+- **sidecar** 窗口隐藏或端口断开时暂停并退避后台轮询，降低闲置开销（PR #485）
 
 ### v2.20.0
 

@@ -22,6 +22,7 @@ import {
   matchPromptEnhanceHotkey,
   NON_PORTABLE_SETTING_KEYS,
   normalizePromptEnhanceHotkey,
+  normalizeSettings,
   resolveHostUiLanguage,
   resolveTranslateTargetLang,
   sanitizeImportedSettings,
@@ -53,6 +54,22 @@ test('local HTML preview is opt-in and portable', t => {
   assert.equal(exported.settings.localHtmlPreview, true);
   assert.equal(sanitizeImportedSettings(exported).patch.localHtmlPreview, true);
   assert.equal(settings.reset().localHtmlPreview, false);
+});
+
+test('Prompt Library defaults to enabled and persists as a portable boolean', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-prompt-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const settings = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.promptManager, true);
+  assert.equal(settings.get().promptManager, true);
+  assert.equal(normalizeSettings({ promptManager: 'false' }).promptManager, true);
+  assert.throws(() => settings.set({ promptManager: 'false' }), /设置/);
+  settings.set({ promptManager: false });
+  assert.equal(createSettingsStore(directory).get().promptManager, false);
+  const exported = exportSettingsPayload(settings.get());
+  assert.equal(exported.settings.promptManager, false);
+  assert.equal(sanitizeImportedSettings(exported).patch.promptManager, false);
+  assert.equal(settings.reset().promptManager, true);
 });
 
 test('settings persist, merge safely, and reject unknown options without changing saved data', () => {
@@ -186,12 +203,16 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().proxyUrl, '');
     assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1');
     assert.equal(store.get().proxyForceHttp1, false);
-    store.set({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897/', proxyBypass: '192.168.0.0/16', proxyForceHttp1: true });
+    assert.equal(store.get().proxyExternalSubagents, true);
+    assert.equal(normalizeSettings({ proxyExternalSubagents: 'false' }).proxyExternalSubagents, true);
+    store.set({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897/', proxyBypass: '192.168.0.0/16', proxyForceHttp1: true, proxyExternalSubagents: false });
     assert.equal(store.get().proxyEnabled, true);
     assert.equal(store.get().proxyUrl, 'http://127.0.0.1:7897');
     assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1,192.168.0.0/16');
     assert.equal(store.get().proxyForceHttp1, true);
+    assert.equal(store.get().proxyExternalSubagents, false);
     store.set({ proxyEnabled: false, proxyUrl: '', proxyBypass: 'localhost,127.0.0.1,::1', proxyForceHttp1: false });
+    assert.equal(store.get().proxyExternalSubagents, false);
     assert.equal(store.get().sidebarProjectLimit, 0);
     store.set({ sidebarProjectLimit: 3 }); assert.equal(store.get().sidebarProjectLimit, 3);
     store.set({ sidebarProjectLimit: -1 }); assert.equal(store.get().sidebarProjectLimit, -1);
@@ -2103,6 +2124,22 @@ test('sidebarRunningGroupKeepRead defaults off for existing settings and exports
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('sidebarRunningGroupCompact defaults off, persists, and supports settings export and import', t => {
+  const key = 'sidebarRunningGroupCompact';
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-compact-monitor-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  createSettingsStore(dir).set({ sidebarRunningGroup: true });
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS[key], false);
+  assert.equal(store.get()[key], false);
+  for (const value of ['true', 1, null]) assert.throws(() => store.set({ [key]: value }), /设置/);
+  store.set({ [key]: true });
+  assert.equal(createSettingsStore(dir).get()[key], true);
+  const exported = exportSettingsPayload(store.get());
+  assert.equal(exported.settings[key], true);
+  assert.equal(sanitizeImportedSettings(exported).patch[key], true);
 });
 
 

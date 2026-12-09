@@ -139,6 +139,10 @@ Powertools 提供 **穩定版（Stable）** 與 **測試版（Beta）** 兩條�
 2. 將 **更新管道** 切換為 **測試版 (Beta)** 或 **穩定版 (Stable)**，然後點擊 **檢查更新** 即可安裝對應版本。
 3. 從測試版切回穩定版時**不會強制降級**，用戶端會保留目前版本，待更高版本號的穩定版發布後自動匯合。切換管道不影響個人設定、已儲存帳號與本機用量記錄。
 
+### v2.21 測試版新功能
+
+- **提示詞庫**預設開啟。可從輸入框的 `+` 選單插入提示詞，也可按滑鼠右鍵儲存選取的文字。
+
 ### v2.20.0 穩定版主要新增功能
 
 以下原 `v2.20.0-beta.x` 測試版功能現已合入 `v2.20.0` 穩定版（後續新特性將在 `v2.21.0-beta.x` 管道優先體驗）：
@@ -245,7 +249,8 @@ sh ./install.sh
 | 設定項 | 預設值 | 說明 |
 | --- | --- | --- |
 | 合併統計其他來源用量 | CLI 開啟 / 其餘關閉 | 合併 `agy` CLI 用量；Beta 支援獨立開關 CLI、接入本機 T3 Code ACP 與安全預檢模型 |
-| 費用口徑 / 計數單位 / 顯示幣別 | 標準價 / `K/M/B` / `USD` | 支援國際或中文 `萬/億` 單位以及 16 種幣別即時匯率顯示 |
+| 計數單位 / 顯示幣別 | `K/M/B` / `USD` | 費用按公開 API 標準費率估算，支援國際或中文 `萬/億` 單位及 16 種幣別的即時匯率 |
+| 提示詞庫 | 開啟 | 在輸入框的 `+` 選單選擇「插入提示詞」。選取文字後按滑鼠右鍵，選擇「儲存為提示詞」 |
 | 上下文圓環 / 速度與統計 | 開啟 | 輸入框旁顯示上下文拆解與速度儀表，支援語意彩色、靜謐灰與僅圖示模式 |
 | 輸入框額度指示器 | 關閉 | 在上下文圓環旁顯示 `自動`、`5 小時`、`週限額` 或 `5 小時 + 週限額` 雙環 |
 | 任務進度 / 概覽顯示額度 | 開啟 / 關閉 | 右側概覽顯示 3D 狀態球（可單獨關閉）、點陣進度條、步驟清單與帳號 / Codex 額度 |
@@ -312,11 +317,26 @@ sh ./install.sh
 - **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)**（作者 [`@Arcueid77`](https://github.com/Arcueid77)，[Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)）：Windows x64 系統列助手，按需將最小化的 Antigravity 視窗隱藏至系統列並一鍵還原原視窗。
 - **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)**（作者 [`@buguoshixc`](https://github.com/buguoshixc)，[Releases](https://github.com/buguoshixc/agent-commander/releases)）：透過標準 ACP/CLI 協定將本機 DSH、Qoder Desktop/CLI、OpenCode、Gemini CLI 等程式碼 Agent 接入 Powertools 子智能體與官方 MCP。
 
-**開發自己的伴生擴充套件**：詳見 [社群伴生外掛開發指南](COMPANION_PLUGINS.md)。新外掛須遵循 `agy-powertools-mods-<slug>` 目錄與 ID 命名規範，與 `agy-powertools` 同層並排安裝於 `~/.gemini/config/plugins/` 下（不修改本體檔案），為自訂注入根節點加上 `data-agy-ext-root` 標記並以唯讀方式複用主題 CSS 變數與供應商中繼資料；完成後可透過 Pull Request 在 `plugins/registry.json` 提交收錄申請。
+**開發自己的伴生擴充套件**：詳見 [社群伴生外掛開發指南](COMPANION_PLUGINS.md)。
 
 ---
 
 ## 更新日誌
+
+### v2.21.0-beta.1
+
+**新功能**
+- **prompts** 在輸入框的原生 `+` 選單加入「插入提示詞」，提供精簡的雙欄浮動面板，可搜尋、分組、預覽、直接新增、編輯或刪除提示詞，以及匯入和匯出 JSON。選取任何文字後也可按滑鼠右鍵，選擇「儲存為提示詞」（以 PR #460 為基礎）
+- **sidebar** 側欄監控群組新增「監控清單單行顯示」選項，標題色調、區塊間距與展開收合動畫比照 Antigravity 2.39 原生側欄（#480）
+- **proxy** 獨立代理（免 TUN）新增「外部子智慧體繼承獨立代理」開關，關閉後外部子智慧體可略過外掛的代理伺服器（#481）
+
+**問題修正**
+- **quota** 修正少量請求缺少費率時帳號每週額度的費用估算顯示 `-`，以及用量延遲入帳時估算卡住的問題。補上 Gemini 3.5 / 3.7 Flash 的公開標準費率，並移除已過期的首發優惠費率選項
+- **i18n** 為 Antigravity 2.39 的原生系統右鍵選單提供 13 種語言翻譯（PR #486），並修正側欄監控子選單點擊無效及標籤混用語言的問題（PR #484）
+- **subagents** 追問時的權限變更只套用於目前的外部子智慧體工作階段，並恢復原生自動喚醒（#479）。支援 DeepSeek V4 的 100 萬個 Token 上下文視窗，並修正提前壓縮上下文失敗後卡住的問題（PR #483）
+- **ui** 在輸入框原位顯示意圖預測的載入提示，維持輸入框高度（#480）
+- **update** 改善應用程式內更新中斷時的復原與執行狀態檢查（#477），改善 Antigravity 2.39 啟動異常時的復原及額度快取保護（#478），並在帳號切換失敗的橫幅顯示具體原因（PR #482）
+- **sidecar** 視窗隱藏時暫停背景輪詢，連接埠無法連線時延長重試間隔，減少閒置時的資源用量（PR #485）
 
 ### v2.20.0
 
