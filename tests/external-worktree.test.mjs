@@ -227,6 +227,18 @@ test('assertContainedWorktreePath canonicalizes symlinked bases and rejects syml
     true
   );
 
+  // An alias above the base models system temp paths such as macOS /var or Windows short names.
+  const aliasParent = path.join(root, 'alias-parent');
+  createDirLink(root, aliasParent);
+  const aliasedTarget = path.join(aliasParent, 'real-base', 'bucket', 'sessA');
+  assert.equal(samePath(assertContainedWorktreePath(aliasedTarget, baseLink), path.join(realBase, 'bucket', 'sessA')), true);
+  const unexpectedBaseAlias = path.join(root, 'unexpected-base-alias');
+  createDirLink(realBase, unexpectedBaseAlias);
+  await assertRejectsCode(
+    () => assertContainedWorktreePath(path.join(unexpectedBaseAlias, 'bucket', 'sessA'), baseLink),
+    'worktree-path-escape'
+  );
+
   // A deleted leaf is still resolved through its nearest existing ancestor.
   const canonicalRealBase = canonicalizePath(realBase);
   const deletedLeaf = path.join(baseLink, 'bucket', 'sessDeleted');
