@@ -6020,6 +6020,116 @@ test('Issue #228: 4-protocol reasoningEffort mapping omits fields on empty/defau
   assert.deepEqual(resolveProtocolReasoningParams('openai', 'gpt-5', 'medium'), { reasoning_effort: 'medium' });
 });
 
+test('read_file image attachments encode natively across all 4 protocols, keeping OpenAI tool batches contiguous', () => {
+  const endpoints = {
+    openai: { protocol: 'openai', baseUrl: 'https://api.openai.com/v1' },
+    'openai-responses': { protocol: 'openai-responses', baseUrl: 'https://api.openai.com/v1' },
+    anthropic: { protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
+    gemini: { protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' }
+  };
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAFklEQVR4nGP4z8Dwn4GBgYGBgYGBAQAaHgP9U0kAAAAASUVORK5CYII=';
+  const jpeg = '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAACAAEBAREA/8QAFAABAQAAAAAAAAAAAAAAAAAAAAv/2gAIAQEAAD8AtwA/9k=';
+
+  // One assistant turn with TWO tool calls: the batch must remain contiguous.
+  const toolMessages = [
+    { role: 'user', content: 'Look at the screenshots.' },
+    {
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        { id: 'call_a', name: 'read_file', arguments: { path: 'shot.png' } },
+        { id: 'call_b', name: 'read_file', arguments: { path: 'photo.jpg' } }
+      ]
+    },
+    { role: 'tool', toolCallId: 'call_a', name: 'read_file', content: JSON.stringify({ ok: true, path: 'shot.png', isImage: true }), images: [{ mimeType: 'image/png', data: png, path: 'shot.png' }] },
+    { role: 'tool', toolCallId: 'call_b', name: 'read_file', content: JSON.stringify({ ok: true, path: 'photo.jpg', isImage: true }), images: [{ mimeType: 'image/jpeg', data: jpeg, path: 'photo.jpg' }] }
+  ];
+  const build = (protocol, messages) => JSON.parse(buildAgentTurnRequest({
+    endpoint: endpoints[protocol],
+    model: protocol === 'anthropic' ? 'claude-opus-4-5' : (protocol === 'gemini' ? 'gemini-2.5-pro' : 'gpt-6-test'),
+    messages,
+    stream: false
+  }).init.body);
+
+  // ---- openai: contiguous tool messages, ONE buffered follow-up user message at the end.
+  const openai = build('openai', toolMessages);
+  assert.deepEqual(openai.messages.map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'user']);
+  assert.deepEqual(openai.messages.slice(2, 4).map(m => m.tool_call_id), ['call_a', 'call_b']);
+  const openaiFollowUp = openai.messages[4];
+  assert.equal(openaiFollowUp.content[0].type, 'text');
+  assert.match(openaiFollowUp.content[0].text, /shot\.png/);
+  assert.deepEqual(openaiFollowUp.content.slice(1), [
+    { type: 'image_url', image_url: { url: `data:image/png;base64,${png}` } },
+    { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${jpeg}` } }
+  ]);
+  // No base64 leaked into tool message text content.
+  assert.doesNotMatch(openai.messages[2].content, /iVBORw0KGg/);
+
+  // A mid-list user message must still flush the pending tool images first.
+  const openaiMidFlush = build('openai', [...toolMessages.slice(0, 4), { role: 'user', content: 'Next question' }]);
+  assert.deepEqual(openaiMidFlush.messages.map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'user', 'user']);
+  assert.match(openaiMidFlush.messages[4].content[0].text, /Attached image/);
+  assert.equal(openaiMidFlush.messages[5].content, 'Next question');
+
+  // role:'user' images become text + image_url blocks.
+  const openaiUser = build('openai', [{ role: 'user', content: 'Compare', images: [{ mimeType: 'image/png', data: png }] }]);
+  assert.equal(openaiUser.messages[0].content[0].type, 'text');
+  assert.equal(openaiUser.messages[0].content[0].text, 'Compare');
+  assert.equal(openaiUser.messages[0].content[1].image_url.url, `data:image/png;base64,${png}`);
+
+  // ---- openai-responses: contiguous function_call_output items, ONE user input_image follow-up.
+  const responses = build('openai-responses', toolMessages);
+  assert.deepEqual(responses.input.map(i => i.type || i.role), ['user', 'function_call', 'function_call', 'function_call_output', 'function_call_output', 'user']);
+  assert.deepEqual(responses.input.slice(3, 5).map(i => i.call_id), ['call_a', 'call_b']);
+  const responsesFollowUp = responses.input[5];
+  assert.equal(responsesFollowUp.content[0].type, 'input_text');
+  assert.deepEqual(responsesFollowUp.content.slice(1).map(b => b.type), ['input_image', 'input_image']);
+  assert.equal(responsesFollowUp.content[1].image_url, `data:image/png;base64,${png}`);
+  assert.equal(responsesFollowUp.content[2].image_url, `data:image/jpeg;base64,${jpeg}`);
+
+  const responsesUser = build('openai-responses', [{ role: 'user', content: 'Compare', images: [{ mimeType: 'image/jpeg', data: jpeg }] }]);
+  assert.equal(responsesUser.input[0].content[0].type, 'input_text');
+  assert.equal(responsesUser.input[0].content[1].type, 'input_image');
+  assert.equal(responsesUser.input[0].content[1].image_url, `data:image/jpeg;base64,${jpeg}`);
+
+  // ---- anthropic: image blocks natively inside the tool_result content array.
+  const anthropic = build('anthropic', toolMessages);
+  const toolResultBlocks = anthropic.messages.flatMap(m => (Array.isArray(m.content) ? m.content : [])).filter(b => b.type === 'tool_result');
+  assert.deepEqual(toolResultBlocks.map(b => b.tool_use_id), ['call_a', 'call_b']);
+  assert.equal(toolResultBlocks[0].content[0].type, 'text');
+  assert.deepEqual(toolResultBlocks[0].content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } });
+  assert.deepEqual(toolResultBlocks[1].content[1], { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: jpeg } });
+
+  const anthropicUser = build('anthropic', [{ role: 'user', content: 'Compare', images: [{ mimeType: 'image/png', data: png }] }]);
+  const anthropicUserBlocks = anthropicUser.messages[0].content;
+  assert.deepEqual(anthropicUserBlocks.map(b => b.type), ['text', 'image']);
+  assert.deepEqual(anthropicUserBlocks[1].source, { type: 'base64', media_type: 'image/png', data: png });
+
+  // ---- gemini: inlineData parts in the SAME user turn as the functionResponse parts.
+  const gemini = build('gemini', toolMessages);
+  const geminiToolTurn = gemini.contents.find(c => c.parts.some(p => p.functionResponse));
+  assert.equal(geminiToolTurn.role, 'user');
+  assert.deepEqual(geminiToolTurn.parts.map(p => (p.functionResponse ? 'functionResponse' : (p.inlineData ? 'inlineData' : 'text'))), [
+    'functionResponse', 'functionResponse', 'inlineData', 'inlineData'
+  ]);
+  assert.deepEqual(geminiToolTurn.parts[2].inlineData, { mimeType: 'image/png', data: png });
+  assert.deepEqual(geminiToolTurn.parts[3].inlineData, { mimeType: 'image/jpeg', data: jpeg });
+
+  const geminiUser = build('gemini', [{ role: 'user', content: 'Compare', images: [{ mimeType: 'image/png', data: png }] }]);
+  assert.deepEqual(geminiUser.contents[0].parts.map(p => (p.inlineData ? 'inlineData' : 'text')), ['text', 'inlineData']);
+  assert.equal(geminiUser.contents[0].parts[0].text, 'Compare');
+
+  // Metadata-only attachments (persisted sessions) never emit empty image blocks.
+  for (const protocol of Object.keys(endpoints)) {
+    const stripped = build(protocol, [
+      { role: 'user', content: 'Look' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'call_a', name: 'read_file', arguments: { path: 'shot.png' } }] },
+      { role: 'tool', toolCallId: 'call_a', name: 'read_file', content: JSON.stringify({ ok: true, isImage: true }), images: [{ mimeType: 'image/png', path: 'shot.png', bytes: 42 }] }
+    ]);
+    assert.doesNotMatch(JSON.stringify(stripped), /base64/);
+  }
+});
+
 test('Issue #292: upgraded Prompt Enhancer system prompt enforces anti-hallucination, identifier preservation, no-execution, and custom instructions layering', () => {
   const { system, prompt } = buildEnhancementMessages({
     draft: '修一下 src/auth/guard.ts 里 verifyToken 超时 3000ms 的问题，不要动 refreshSession',

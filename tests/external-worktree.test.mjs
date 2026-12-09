@@ -150,15 +150,15 @@ test('isPathInsideRoot enforces win32 drive, case, device and UNC boundaries', (
 
 test('isPathInsideRoot is case-sensitive on darwin while normalizing NFC/NFD', () => {
   const opts = { platform: 'darwin' };
-  const nfc = '/Users/me/Caf\u00e9';
-  const nfd = '/Users/me/Cafe\u0301';
-  assert.equal(isPathInsideRoot('/Users/me/project', '/Users/me/project/src', opts), true);
-  assert.equal(isPathInsideRoot('/Users/me/Project', '/Users/me/project/src', opts), false, 'darwin stays case-sensitive');
+  const nfc = '/fixture/Caf\u00e9';
+  const nfd = '/fixture/Cafe\u0301';
+  assert.equal(isPathInsideRoot('/fixture/project', '/fixture/project/src', opts), true);
+  assert.equal(isPathInsideRoot('/fixture/Project', '/fixture/project/src', opts), false, 'darwin stays case-sensitive');
   assert.equal(isPathInsideRoot(nfc, `${nfd}/src`, opts), true, 'NFC and NFD spellings are the same path');
   assert.equal(isPathInsideRoot(nfc, `${nfd}/src`, { ...opts, strict: true }), true);
-  assert.equal(isPathInsideRoot('/Users/me/project', '/Users/me/project/../secrets', opts), false);
-  assert.equal(isPathInsideRoot('/Users/me/project', '/Users/me/project', opts), true);
-  assert.equal(isPathInsideRoot('/Users/me/project', '/Users/me/project', { ...opts, strict: true }), false);
+  assert.equal(isPathInsideRoot('/fixture/project', '/fixture/project/../secrets', opts), false);
+  assert.equal(isPathInsideRoot('/fixture/project', '/fixture/project', opts), true);
+  assert.equal(isPathInsideRoot('/fixture/project', '/fixture/project', { ...opts, strict: true }), false);
   assert.equal(isPathInsideRoot('/private/var/base', '/var/base/session', opts), false, 'symlinked base prefixes require canonicalization');
 });
 
@@ -1069,6 +1069,7 @@ test('service isolateWorktree runs in a worktree, resumes inside it and merges v
     'external_ask',
     'external_worker_run',
     'external_wait_workers',
+    'external_stop_worker',
     'external_worktree_action'
   ]);
   const actionTool = mcp.tools.find(tool => tool.name === 'external_worktree_action');
