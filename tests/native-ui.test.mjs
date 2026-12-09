@@ -1430,6 +1430,27 @@ test('Redux quota fallback uses the cache timestamp for display and never syncs 
   assert.equal(env.accountFetchedAt(), liveAt);
 });
 
+test('settings changes resubmit full quota using its original capture time', async t => {
+  const { adapter, env, calls, advance } = await quotaBoundaryPage(t, false);
+  const response = { groups: [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 1 }] }] };
+  adapter.cloudCodeService = () => ({ retrieveUserQuotaSummary: async () => ({ response }) });
+  await env.loadDashboard();
+  await new Promise(resolve => setImmediate(resolve));
+  const capturedAtMs = env.accountFetchedAt();
+  assert.ok(capturedAtMs);
+  const initial = calls.find(req => req.method === 'quota.observe');
+  assert.equal(initial.capturedAtMs, capturedAtMs);
+  assert.equal(initial.groups[0].buckets[0].remainingFraction, 1);
+
+  calls.length = 0;
+  advance(60_000);
+  await env.change({ includeCliUsage: false });
+  await new Promise(resolve => setImmediate(resolve));
+  const replay = calls.find(req => req.method === 'quota.observe');
+  assert.equal(replay.capturedAtMs, capturedAtMs);
+  assert.deepEqual(replay.groups, initial.groups);
+});
+
 async function quotaBoundaryPage(t, multiAccount) {
   const p = page(true);
   const toasts = [], calls = [];

@@ -2305,3 +2305,42 @@ test('Issue #470: localizeHostUi defaults true, validates booleans, stays portab
   assert.deepEqual(imported.patch, { localizeHostUi: false });
   assert.equal(store.reset().localizeHostUi, true);
 });
+
+test('externalAcpQuotaEmails defaults frozen empty, rejects prototype keys and invalid values, and stays non-portable', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-ext-quota-emails-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(Object.isFrozen(DEFAULT_SETTINGS.externalAcpQuotaEmails), true);
+  const store = createSettingsStore(dir);
+  assert.deepEqual(store.get().externalAcpQuotaEmails, {});
+
+  const saved = store.set({
+    externalAcpQuotaEmails: {
+      'acp-222222222222': '  Alice@Example.com  ',
+      'acp-111111111111': '__NONE__',
+      'acp-333333333333': ''
+    }
+  });
+  assert.deepEqual(saved.externalAcpQuotaEmails, {
+    'acp-111111111111': '__none__',
+    'acp-222222222222': 'alice@example.com'
+  });
+
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  const protoPayload = JSON.parse('{"__proto__":"alice@example.com","constructor":"alice@example.com"}');
+  for (const bad of [null, [], new Map(), { 'bad id!': 'alice@example.com' }, { 'acp-1': 'no-at-sign' }, { 'acp-1': 'a b@example.com' }, protoPayload]) {
+    assert.throws(() => store.set({ externalAcpQuotaEmails: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(Object.hasOwn(exported.settings, 'externalAcpQuotaEmails'), false);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: false, externalAcpQuotaEmails: { 'acp-111111111111': '__none__' } }
+  });
+  assert.deepEqual(imported.patch, { compact: false });
+  assert.equal(imported.skippedKeys.includes('externalAcpQuotaEmails'), true);
+
+  assert.deepEqual(store.reset().externalAcpQuotaEmails, {});
+});
