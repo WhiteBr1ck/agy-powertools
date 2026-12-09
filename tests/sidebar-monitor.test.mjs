@@ -1526,6 +1526,7 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   assert.equal(capturedWebglProps?.quotaTone, 'critical');
   assert.equal(capturedWebglProps?.speedScale, 1.5);
   assert.equal(capturedWebglProps?.thicknessScale, 0.45);
+  assert.equal(capturedWebglProps?.respectReducedMotion, true);
   assert.equal(capturedWebglProps?.testId, 'agy-composer-beam-preview-beam');
   assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-preview-toggle'));
   assert.equal(onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-sync')?.props?.['aria-pressed'], true);

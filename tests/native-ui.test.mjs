@@ -1935,6 +1935,154 @@ test('composerWorkingBeam cross-fades with ComposerQuotaHalo when active and sta
   assert.ok(unmounted >= 1);
 });
 
+async function mountSettingsBeam(t, gl, { reducedMotion = false } = {}) {
+  const p = page(true);
+  let Beam;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => {
+    Beam = env.ComposerWorkingBeam;
+    return { Page: () => null, Sidebar: () => null, dispose() {} };
+  };
+  p.context.__agyInitialSettings = { enabled: true };
+  p.context.__agyPowertoolsHost = raw => {
+    const { id } = JSON.parse(raw);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(id, p.context.__agyInitialSettings));
+  };
+  const motionListeners = new Set();
+  const motion = {
+    matches: reducedMotion,
+    addEventListener: (_event, listener) => motionListeners.add(listener),
+    removeEventListener: (_event, listener) => motionListeners.delete(listener)
+  };
+  p.context.matchMedia = query => {
+    assert.equal(query, '(prefers-reduced-motion: reduce)');
+    return motion;
+  };
+  p.context.performance = performance;
+  p.context.React.createElement = (type, props, ...children) => ({ type, props, children });
+  const frames = new Map();
+  let nextId = 1;
+  p.context.requestAnimationFrame = fn => { frames.set(nextId, fn); return nextId++; };
+  p.context.cancelAnimationFrame = id => frames.delete(id);
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(typeof Beam, 'function');
+
+  const canvas = { width: 0, height: 0, getContext: () => gl };
+  const refs = [];
+  const effects = [];
+  let refIndex, effectIndex, fallback, pending;
+  p.context.React.useRef = initial => {
+    const index = refIndex++;
+    return refs[index] ?? (refs[index] = { current: initial });
+  };
+  p.context.React.useState = initial => [fallback ?? initial, next => { fallback = next; }];
+  p.context.React.useEffect = (fn, deps) => {
+    const index = effectIndex++;
+    const previous = effects[index];
+    if (!previous || deps.some((dep, i) => dep !== previous.deps[i])) {
+      pending.push(() => {
+        previous?.cleanup?.();
+        effects[index] = { deps, cleanup: fn() };
+      });
+    }
+  };
+  const unmount = () => {
+    for (const effect of effects.splice(0)) effect.cleanup?.();
+  };
+  t.after(() => { unmount(); p.context.__agyPowertools.dispose(); });
+  return {
+    frames, motionListeners, unmount,
+    setReducedMotion(matches) {
+      motion.matches = matches;
+      for (const listener of motionListeners) listener();
+    },
+    render(props = {}) {
+      refIndex = 0;
+      effectIndex = 0;
+      pending = [];
+      const node = Beam({
+        box: { w: 380, h: 76, r: 18 }, active: true, paletteKey: 'gemini',
+        respectReducedMotion: true, testId: 'agy-composer-beam-preview-beam', ...props
+      });
+      if (node.type === 'canvas') node.props.ref.current = canvas;
+      for (const runEffect of pending) runEffect();
+      return node;
+    }
+  };
+}
+
+function settingsBeamGl({ failedShader, linkOk = true, onEvent = () => {} } = {}) {
+  return {
+    VERTEX_SHADER: 'vertex', FRAGMENT_SHADER: 'fragment',
+    createShader: type => type, shaderSource() {}, compileShader() {},
+    getShaderParameter: shader => shader !== failedShader,
+    deleteShader: type => onEvent(`deleted ${type}`),
+    createProgram: () => ({}), attachShader() {}, linkProgram() {},
+    getProgramParameter: () => linkOk, deleteProgram: () => onEvent('deleted program'),
+    createBuffer: () => ({}), bindBuffer() {}, bufferData() {}, deleteBuffer: () => onEvent('deleted buffer'),
+    getAttribLocation: () => 0, enableVertexAttribArray() {}, vertexAttribPointer() {}, useProgram() {},
+    getUniformLocation: (_program, name) => name,
+    viewport() {}, uniform2f() {}, uniform4fv() {}, uniform1i() {}, clearColor() {}, clear() {},
+    uniform1f: (name, value) => onEvent(name, value),
+    drawArrays: () => onEvent('draw'),
+    getExtension(name) {
+      assert.equal(name, 'WEBGL_lose_context');
+      return { loseContext: () => onEvent('lost context') };
+    }
+  };
+}
+
+test('settings composer beam releases WebGL after compile or link failure and renders the SVG fallback', async t => {
+  for (const [failure, config, cleanup] of [
+    ['compile', { failedShader: 'fragment' }, ['deleted vertex', 'deleted fragment', 'lost context']],
+    ['link', { linkOk: false }, ['deleted vertex', 'deleted fragment', 'deleted program', 'lost context']]
+  ]) {
+    await t.test(failure, async t => {
+      const events = [];
+      const preview = await mountSettingsBeam(t, settingsBeamGl({ ...config, onEvent: event => events.push(event) }));
+      preview.render();
+      assert.deepEqual(events, cleanup);
+      assert.equal(preview.render().type, 'svg');
+      assert.equal(preview.frames.size, 0);
+    });
+  }
+});
+
+test('settings composer beam draws a static WebGL preview under reduced motion and redraws when thickness changes', async t => {
+  const phases = [];
+  const values = new Map();
+  let draws = 0;
+  const gl = settingsBeamGl({ onEvent(name, value) {
+    values.set(name, value);
+    if (name === 'u_phase') phases.push(value);
+    if (name === 'draw') draws++;
+  } });
+  const preview = await mountSettingsBeam(t, gl, { reducedMotion: true });
+  preview.render();
+  assert.equal(draws, 1);
+  assert.equal(values.get('u_fade'), 1);
+  assert.equal(preview.frames.size, 0);
+  preview.render({ thicknessScale: 1.75 });
+  assert.equal(draws, 2);
+  assert.equal(values.get('u_thickness'), 1.75);
+  assert.equal(phases[0], phases[1]);
+  assert.equal(preview.frames.size, 0);
+
+  preview.setReducedMotion(false);
+  assert.equal(preview.frames.size, 1);
+  const [id, frame] = preview.frames.entries().next().value;
+  preview.frames.delete(id);
+  frame(100);
+  assert.ok(phases.at(-1) > phases[0]);
+  assert.equal(preview.frames.size, 1);
+  preview.setReducedMotion(true);
+  assert.equal(phases.at(-1), phases[0]);
+  assert.equal(preview.frames.size, 0);
+  preview.unmount();
+  assert.equal(preview.motionListeners.size, 0);
+});
+
 test('SSH command paste observes setting changes without reinstalling its listener', async () => {
   const p = page(true);
   const settings = { enabled: true };

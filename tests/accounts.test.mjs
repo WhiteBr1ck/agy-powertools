@@ -5671,6 +5671,7 @@ test('Issues #173 & #174 + PR #162: >3 account popover flex-shrink:0, opt-in bea
   assert.match(panelsSrc, /\.pt-beam-sample-slide\{[^}]*animation:pt-beam-stage-sweep/);
   assert.doesNotMatch(panelsSrc, /@media\(prefers-reduced-motion:no-preference\)\{\.pt-beam-sample-slide/);
   assert.doesNotMatch(panelsSrc, /@media\(prefers-reduced-motion:reduce\)\{\s*\.pt-beam-sample/);
+  assert.match(panelsSrc, /@media\(prefers-reduced-motion:reduce\)\{\s*\.pt-composer-beam-stage \.agy-beam-fallback-svg\{transition:none\}\s*\.pt-composer-beam-stage \.agy-beam-fallback-arc\{animation:none\}\s*\}/);
   // Non-beam reduced-motion guards remain intact
   assert.match(panelsSrc, /@media\(prefers-reduced-motion:reduce\)\{\.pt-skel,\.pt-skel-ring\{animation:none!important\}\}/);
   assert.match(panelsSrc, /\.pt-popover-card\[data-popover-popup\]/);
