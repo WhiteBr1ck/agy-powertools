@@ -8,6 +8,7 @@ import { resolveCurrentAccount } from '../lib/account-helpers.mjs';
 import { getLocalePack } from '../lib/locales/index.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 import { findComposerPasteTarget } from '../lib/native-composer-drop.mjs';
+import { installComposerHoldSpaceVoice } from '../lib/native-composer-voice.mjs';
 import { nativeSource, sendHostReply } from '../lib/native-host.mjs';
 
 const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
@@ -31,7 +32,7 @@ function page(ready = false) {
     querySelector() { return null; }
   };
   const context = vm.createContext({
-    document, location: { pathname: '/' }, AbortController, findComposerPasteTarget,
+    document, location: { pathname: '/' }, AbortController, findComposerPasteTarget, installComposerHoldSpaceVoice,
     React: { createElement() { return {}; } }, ReactDOM: { createRoot() { throw new Error('No DOM roots expected'); } }, HC() {},
     __agyNativeAdapter: { wrap() {} }, __agyAccounts: { resolveCurrentAccount },
     MutationObserver: class { observe() {} disconnect() {} },
@@ -19027,4 +19028,45 @@ test('disabling all composer and overview UI toggles unmounts residual ring, ove
   assert.equal(overviewRow.hasAttribute('data-agy-native-title'), false);
 
   p.context.__agyPowertools.dispose();
+});
+
+test('composerHoldSpaceVoice registers inside native-ui runtime, gates on enabled + composerHoldSpaceVoice, injects hint styles, and cleans up on dispose', async () => {
+  const p = page(true);
+  const settings = { enabled: true, composerHoldSpaceVoice: false };
+  const calls = [];
+  let change;
+  p.context.__agyInitialSettings = settings;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => { change = env.change; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyPowertoolsHost = raw => {
+    const { id, method, settings: patch } = JSON.parse(raw);
+    if (method === 'settings.set') Object.assign(settings, patch);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { ...settings }));
+  };
+  p.context.installComposerHoldSpaceVoice = (doc, opts) => {
+    calls.push(opts);
+    return installComposerHoldSpaceVoice(doc, opts);
+  };
+
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].enabled(), false);
+  const styleNode = p.nodes.find(n => 'agyDensityStyle' in (n.dataset || {}));
+  assert.match(styleNode?.textContent || '', /\[data-agy-powertools-root="composer-voice-hint"\]/);
+  assert.match(styleNode?.textContent || '', /\.agy-composer-voice-dot/);
+
+  await change({ composerHoldSpaceVoice: true });
+  assert.equal(calls[0].enabled(), true);
+
+  await change({ enabled: false });
+  assert.equal(calls[0].enabled(), false);
+
+  await change({ enabled: true });
+  assert.equal(calls[0].enabled(), true);
+
+  assert.equal(calls[0].signal.aborted, false);
+  p.context.__agyPowertools.dispose();
+  assert.equal(calls[0].signal.aborted, true);
 });

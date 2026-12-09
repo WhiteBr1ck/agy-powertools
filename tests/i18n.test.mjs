@@ -4488,3 +4488,33 @@ test('Antigravity 2.39+ Electron native OS context menu hook localizes link and 
   ctx.__agyPowertools.dispose();
   assert.equal(ctx.__agyScopeHooks.trb, origTrb, 'dispose must restore original trb hook');
 });
+
+test('composerHoldSpaceVoice UI and hint labels render cleanly across all 13 supported languages', () => {
+  const labels = [
+    ['输入框长按空格录制语音', '輸入框長按空格錄製語音', 'Hold Space in composer to dictate'],
+    [
+      '默认关闭。对话输入框聚焦时，长按空格唤起原生语音录制，松开自动停止并将转写文本留在输入框，按 Esc 可取消（不影响短按空格和输入法选词）。',
+      '預設關閉。對話輸入框聚焦時，長按空格喚起原生語音錄製，鬆開自動停止並將轉寫文本留在輸入框，按 Esc 可取消（不影響短按空格和輸入法選詞）。',
+      'Off by default. Hold Space while the chat composer is focused to trigger native voice dictation; release to stop and keep the transcript, or press Esc to cancel (normal typing and IME selection stay unaffected).'
+    ],
+    [
+      '正在录制语音，松开空格停止，按 Esc 取消',
+      '正在錄製語音，鬆開空格停止，按 Esc 取消',
+      'Recording voice, release Space to stop, press Esc to cancel'
+    ]
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of labels) {
+      const translated = context.__agyI18n.uiText(zh, en, language);
+      assert.doesNotMatch(translated, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: ${en}`);
+      const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.entries[en] ?? pack?.uiEntries[en];
+      assert.ok(expected?.trim(), `${language}: missing translation for ${en}`);
+      assert.equal(translated, expected, `${language}: ${en}`);
+    }
+  }
+});

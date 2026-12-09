@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { portableSettings } from '../lib/webdav-snapshot.mjs';
 import {
   AUTO_ALLOW_SCOPES,
   AUTO_COLLAPSE_MCP_MODES,
@@ -2343,4 +2344,33 @@ test('externalAcpQuotaEmails defaults frozen empty, rejects prototype keys and i
   assert.equal(imported.skippedKeys.includes('externalAcpQuotaEmails'), true);
 
   assert.deepEqual(store.reset().externalAcpQuotaEmails, {});
+});
+
+test('composerHoldSpaceVoice defaults false, validates booleans, stays portable across export/import and WebDAV', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-composer-voice-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.composerHoldSpaceVoice, false);
+  assert.equal(store.get().composerHoldSpaceVoice, false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('composerHoldSpaceVoice'), false);
+
+  assert.equal(store.set({ composerHoldSpaceVoice: true }).composerHoldSpaceVoice, true);
+  assert.equal(createSettingsStore(dir).get().composerHoldSpaceVoice, true);
+
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const bad of ['true', 'false', 1, 0, null, {}]) {
+    assert.throws(() => store.set({ composerHoldSpaceVoice: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.39.0' });
+  assert.equal(exported.settings.composerHoldSpaceVoice, true);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { composerHoldSpaceVoice: true }
+  });
+  assert.deepEqual(imported.patch, { composerHoldSpaceVoice: true });
+  assert.deepEqual(portableSettings({ composerHoldSpaceVoice: true }, { strict: true }), { composerHoldSpaceVoice: true });
+  assert.equal(store.reset().composerHoldSpaceVoice, false);
 });

@@ -401,6 +401,16 @@ test('opt-in worktree isolation module ships in release archives and is enforced
   assert.throws(() => validatePackage(withoutWorktree), /lib\/external-worktree\.mjs/);
 });
 
+test('composer hold-space dictation module ships in release archives and is enforced as required', () => {
+  const paths = new Set(bundle.files.map(f => f.path));
+  assert.equal(paths.has('lib/native-composer-voice.mjs'), true, 'bundle must include lib/native-composer-voice.mjs');
+  const withoutVoice = {
+    ...bundle,
+    files: bundle.files.filter(f => f.path !== 'lib/native-composer-voice.mjs')
+  };
+  assert.throws(() => validatePackage(withoutVoice), /lib\/native-composer-voice\.mjs/);
+});
+
 test('WebDAV runtime and locale modules are required in release archives', () => {
   const required = [
     'lib/locales/webdav.mjs',
