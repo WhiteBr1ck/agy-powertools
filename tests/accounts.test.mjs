@@ -9635,3 +9635,33 @@ test('account switch failure reasons propagate from relaunch-ack to credentialMi
     }
   }
 });
+
+test('Issue #496: Overview and SubagentWorkspace demote non-running entries from active to recent and disable running controls', () => {
+  const staleActive = {
+    sessionId: 'codex_ui_stale',
+    role: 'Stale Codex Worker',
+    backend: 'codex',
+    status: 'stale',
+    startedAt: Date.now() - 60_000,
+    durationMs: 4000
+  };
+  const ui = createPanelHarness(null, { enabled: true, externalSubagents: true }, {
+    externalWorkers: () => ({ ok: true, active: [staleActive], recent: [] }),
+    externalWorkerDetail: () => ({
+      ...staleActive,
+      turns: [{ status: 'stale', prompt: 'Investigate deadlock', durationMs: 4000 }]
+    }),
+    clearExternalWorkers: async () => ({ ok: true, active: [], recent: [] }),
+    abortExternalWorker: async () => ({ ok: true })
+  });
+
+  const ov = ui.renderOverviewExternalWorkers();
+  assert.ok(ui.find(ov, `agy-external-worker-row-${staleActive.sessionId}`));
+  assert.ok(ui.find(ov, 'agy-external-overview-clear'), 'demoted stale worker must be clearable in Overview');
+
+  const ws = ui.renderSubagentWorkspace({ initialSessionId: staleActive.sessionId });
+  assert.ok(ui.find(ws, 'agy-subws-clear'), 'demoted stale worker must appear in Completed/recent with Clear button');
+  assert.equal(ui.find(ws, 'agy-ext-subagent-stop'), null, 'Stop button must not render for stale worker');
+  assert.equal(ui.find(ws, 'agy-subws-live-status'), null, 'live running indicator must not render for stale worker');
+  assert.ok(ui.find(ws, 'agy-ext-subagent-send'), 'Send button must stay available when selected worker is stale');
+});
