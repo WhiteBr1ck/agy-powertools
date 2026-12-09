@@ -90,7 +90,8 @@ test('binding hint cache validates version/sourceHash/bindingsHash, persists acr
     assert.equal(hints.read({version:'2.39.0',sourceHash:'0'.repeat(64),bindingsHash:'1234567890abcdef'}),null);
     assert.equal(hints.read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'fedcba0987654321'}),null);
 
-    hints.clear({version:'2.39.0'});
+    createNativeBindingHintCache({directory}).clear({version:'2.39.0'});
+    assert.equal(hints.read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
     assert.equal(createNativeBindingHintCache({directory}).read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
   }finally{rmSync(directory,{recursive:true,force:true});}
 });

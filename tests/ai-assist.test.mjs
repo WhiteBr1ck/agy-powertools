@@ -20,6 +20,7 @@ import {
   isLoopbackHost,
   listModels,
   normalizeAiReasoningEffort,
+  resolveAnthropicMaxTokens,
   resolveProtocolReasoningParams,
   streamText,
   testConnection,
@@ -56,6 +57,7 @@ import {
 import { createSettingsStore, formatPromptEnhanceHotkey, normalizePromptEnhanceHotkey } from '../lib/settings.mjs';
 import { buildEnhancementMessages, MAX_ENHANCE_INPUT_BYTES } from '../lib/prompt-enhancer.mjs';
 import { nativeSource, startNativeIntegration } from '../lib/native-host.mjs';
+import { createExternalAgentService } from '../lib/external-agent.mjs';
 
 function makeJsonResponse(data, { status = 200, headers = { 'content-type': 'application/json' } } = {}) {
   const raw = JSON.stringify(data);
@@ -2883,14 +2885,23 @@ test('Anthropic uses model-aware max_tokens defaults at the fetch boundary and h
     ['claude-3-sonnet-20240229', {}, 4096],
     ['claude-3-haiku-20240307', {}, 4096],
     ['claude-3-5-haiku-latest', {}, 4096],
+    ['claude-2.1', {}, 4096],
+    ['anthropic/claude-3-opus-20240229', {}, 4096],
     ['legacy-compatible', {}, 4096],
     ['compat-claude-4', {}, 4096],
-    ['claude-40-compatible', {}, 4096],
+    ['claude-40-compatible', {}, 16384],
     ['claude-3-7-sonnet-20250219', {}, 16384],
     ['claude-4', {}, 16384],
     ['Claude-Sonnet-4.5', {}, 16384],
     ['claude-haiku-4-5', {}, 16384],
     ['claude-opus-5-5', {}, 16384],
+    ['claude-fable-5-2', {}, 16384],
+    ['anthropic/claude-future', {}, 16384],
+    ['claude-fable-5-2', { modelMeta: { outputTokenLimit: 64_000 } }, 64_000],
+    ['claude-fable-5-2', { maxTokens: 80_000, modelMeta: { outputTokenLimit: 64_000 } }, 64_000],
+    ['legacy-compatible', { maxTokens: 1024, modelMeta: { outputTokenLimit: 8192 } }, 1024],
+    ['legacy-compatible', { modelMeta: { outputTokenLimit: 8192 } }, 8192],
+    ['claude-fable-5-2', { modelMeta: { outputTokenLimit: 0 } }, 16384],
     ['legacy-compatible', { maxTokens: 0.5 }, 4096],
     ['claude-5', { maxTokens: 0.5 }, 16384],
     ['legacy-compatible', { maxTokens: null }, 4096],
@@ -2899,6 +2910,9 @@ test('Anthropic uses model-aware max_tokens defaults at the fetch boundary and h
     ['claude-opus-5', { maxTokens: 1.9 }, 1]
   ];
   const response = { content: [{ type: 'text', text: 'OK' }] };
+  for (const [model, { maxTokens, modelMeta }, expected] of cases) {
+    assert.equal(resolveAnthropicMaxTokens(maxTokens, model, modelMeta), expected, model);
+  }
   for (const request of maxTokenRequestMethods) {
     for (const [model, options, expected] of cases) {
       const payload = await captureMaxTokenRequest(request, 'anthropic', model, response, options);
@@ -3666,6 +3680,7 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
   const testCalls = [];
   const translateCalls = [];
   const predictCalls = [];
+  const catalogModel = 'deepseek-relay-1m';
   let capturedClient = null;
   let stop;
 
@@ -3683,6 +3698,15 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
           listCalls.push(args);
           if (args.apiKey === 'sk-fail-leak') {
             return { ok: false, code: 'http-error', error: 'Unauthorized with sk-fail-leak', models: [] };
+          }
+          if (args.apiKey === 'sk-catalog') {
+            return listModels({
+              ...args,
+              fetcher: async () => makeJsonResponse({ data: [
+                { id: catalogModel, context_length: 1_048_576, max_output_tokens: 64_000 },
+                { id: 'unselected', context_length: 200_000 }
+              ] })
+            });
           }
           return { ok: true, models: ['claude-3-5-haiku-latest', 'claude-3-7-sonnet-20250219'] };
         },
@@ -3840,8 +3864,51 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     const modelsById = await rpc({ method: 'beta.aiListModels', providerId: antId });
     assert.equal(modelsById.ok, true);
     assert.deepEqual(modelsById.models, ['claude-3-5-haiku-latest', 'claude-3-7-sonnet-20250219']);
+    assert.deepEqual(modelsById.modelMeta, {});
     assert.equal(listCalls[0].protocol, 'anthropic');
     assert.equal(listCalls[0].apiKey, 'sk-ant-live');
+
+    const draft = { protocol: 'anthropic', baseUrl: 'https://catalog.example/v1', apiKey: 'sk-catalog' };
+    const discovered = await rpc({ method: 'beta.aiListModels', ...draft });
+    assert.equal(discovered.ok, true, discovered.error);
+    assert.deepEqual(discovered.models, [catalogModel, 'unselected']);
+    const catalogMeta = discovered.modelMeta[catalogModel];
+    assert.equal(catalogMeta.contextWindow, 1_048_576);
+    assert.equal(catalogMeta.outputTokenLimit, 64_000);
+    const selectedMeta = { [catalogModel]: catalogMeta };
+    const catalogSave = await rpc({
+      method: 'beta.providerSave',
+      provider: { ...draft, name: 'Catalog Relay', models: [catalogModel], modelMeta: selectedMeta }
+    });
+    assert.equal(catalogSave.ok, true, catalogSave.error);
+    const catalogProviderId = catalogSave.provider.id;
+    const modelRef = formatModelRef(catalogProviderId, catalogModel);
+    const store = createAiProvidersStore(dataDir);
+    assert.deepEqual(store.resolveModel(modelRef).modelMeta, catalogMeta);
+    const updated = await rpc({
+      method: 'beta.providerSave',
+      providerId: catalogProviderId,
+      protocol: draft.protocol,
+      name: 'Catalog Relay Updated',
+      models: [catalogModel],
+      modelMeta: { [catalogModel]: { ...catalogMeta, outputTokenLimit: 96_000 } }
+    });
+    assert.equal(updated.ok, true, updated.error);
+    assert.equal(store.resolveModel(modelRef).modelMeta.outputTokenLimit, 96_000);
+    createSettingsStore(dataDir).set({ externalSubagents: true });
+    const service = createExternalAgentService({
+      dataDir,
+      providerStore: store,
+      fetcher: async (_url, init) => {
+        assert.equal(JSON.parse(init.body).max_tokens, 96_000);
+        return Response.json({ content: [{ type: 'text', text: 'OK' }] });
+      }
+    });
+    const worker = await service.runWorker({ target: modelRef, prompt: 'Check provider budgets', cwd: dir });
+    assert.equal(worker.ok, true, worker.error);
+    assert.equal(worker.contextWindow.maxSource, 'catalog');
+    assert.equal(worker.contextWindow.maxTokens, 1_048_576);
+    assert.equal((await rpc({ method: 'beta.providerDelete', providerId: catalogProviderId })).ok, true);
 
     const modelsDraftFail = await rpc({
       method: 'beta.aiListModels',

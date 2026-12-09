@@ -139,6 +139,10 @@ Powertools duy trì hai kênh phát hành là **Ổn định (Stable)** và **Be
 2. Đổi **Kênh cập nhật** sang **Beta** hoặc **Ổn định (Stable)**, sau đó nhấn **Kiểm tra cập nhật** để cài đặt.
 3. Khi chuyển từ Beta về Stable, plugin **không ép hạ phiên bản**. Bản dựng hiện tại sẽ được giữ nguyên cho tới khi có phiên bản Stable mới hơn được phát hành. Việc chuyển kênh giữ nguyên cài đặt, tài khoản đã lưu và lịch sử sử dụng cục bộ.
 
+### Điểm mới trong v2.21 Beta
+
+- **Thư viện prompt** được bật mặc định. Chèn prompt từ menu `+` của khung nhập hoặc nhấp chuột phải vào văn bản đã chọn để lưu.
+
 ### Điểm nổi bật trong v2.20.0 Stable
 
 Các tính năng sau từ `v2.20.0-beta.x` hiện đã có trong bản `v2.20.0` Stable (tính năng thử nghiệm mới sẽ có trước trên `v2.21.0-beta.x`):
@@ -245,7 +249,8 @@ Tất cả tùy chọn áp dụng trực tiếp trên 6 tab phân loại trong *
 | Cài đặt | Mặc định | Mô tả |
 | --- | --- | --- |
 | Gộp nguồn sử dụng bên ngoài | Bật CLI / còn lại tắt | Gộp mức dùng `agy` CLI; bản Beta thêm công tắc CLI riêng, T3 Code ACP cục bộ và mô hình kiểm tra an toàn |
-| Cơ sở chi phí / Đơn vị token / Tiền tệ | Tiêu chuẩn / `K/M/B` / `USD` | Chọn bảng giá tiêu chuẩn/khuyến mãi, đơn vị rút gọn quốc tế hoặc tiếng Trung và 16 loại tiền tệ theo tỷ giá trực tiếp |
+| Đơn vị token / Tiền tệ | `K/M/B` / `USD` | Ước tính theo giá API tiêu chuẩn công khai, với đơn vị rút gọn quốc tế hoặc tiếng Trung và 16 loại tiền tệ theo tỷ giá hiện tại |
+| Thư viện prompt | Bật | Chọn “Chèn prompt” trong menu `+` của khung nhập. Nhấp chuột phải vào văn bản đã chọn rồi chọn “Lưu làm prompt” |
 | Vòng ngữ cảnh / Tốc độ và thống kê | Bật | Phân tách ngữ cảnh và đồng hồ tốc độ với kiểu màu ngữ nghĩa, màu trầm hoặc chỉ biểu tượng |
 | Chỉ báo hạn mức khung nhập | Tắt | Hiển thị hạn mức `Tự động`, `5 giờ`, `Tuần` hoặc vòng kép đồng tâm `5 giờ + Tuần` cạnh vòng ngữ cảnh |
 | Tiến độ tác vụ / Hạn mức trong Tổng quan | Bật / Tắt | Quả cầu 3D (bật/tắt riêng được), thanh tiến độ 20 chấm, danh sách bước và hạn mức tài khoản hoặc Codex |
@@ -312,11 +317,26 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)** (bởi [`@Arcueid77`](https://github.com/Arcueid77), [Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)): Tiện ích khay hệ thống tùy chọn cho Windows x64 giúp ẩn các cửa sổ Antigravity đã thu nhỏ vào khay hệ thống và khôi phục khi cần.
 - **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)** (bởi [`@buguoshixc`](https://github.com/buguoshixc), [Releases](https://github.com/buguoshixc/agent-commander/releases)): Kết nối các agent lập trình ACP/CLI cục bộ (DSH, Qoder Desktop/CLI, OpenCode, Gemini CLI) vào subagent của Powertools và MCP chính thức.
 
-**Phát triển tiện ích đồng hành**: Xem chi tiết tại [Hướng dẫn phát triển plugin đồng hành](COMPANION_PLUGINS.md). Tiện ích mới cần tuân theo quy ước đặt tên thư mục và ID `agy-powertools-mods-<slug>`, cài song song trong `~/.gemini/config/plugins/` mà không sửa tệp của Powertools, gắn thuộc tính `data-agy-ext-root` cho nút DOM gốc được chèn vào và chỉ đọc các biến CSS chủ đề cùng siêu dữ liệu nhà cung cấp dùng chung. Sau khi hoàn tất, bạn có thể mở pull request thêm mục vào `plugins/registry.json` để xuất hiện trong danh mục Cài đặt.
+**Phát triển tiện ích đồng hành**: Xem chi tiết tại [Hướng dẫn phát triển plugin đồng hành](COMPANION_PLUGINS.md).
 
 ---
 
 ## Lịch sử phiên bản
+
+### v2.21.0-beta.1
+
+**Tính năng mới**
+- **prompts** Thêm “Chèn prompt” vào menu `+` có sẵn của khung nhập. Bảng nổi gọn với hai cột cho phép tìm kiếm, phân nhóm, xem trước, thêm, sửa, xóa, nhập và xuất JSON. Có thể nhấp chuột phải vào văn bản đã chọn để lưu làm prompt (dựa trên PR #460)
+- **sidebar** Thêm tùy chọn hiển thị mỗi mục trong nhóm theo dõi ở thanh bên trên một dòng. Màu tiêu đề, khoảng cách và thao tác mở rộng hoặc thu gọn được điều chỉnh theo thanh bên gốc của Antigravity 2.39 (#480)
+- **proxy** Thêm tùy chọn trong phần proxy độc lập để tác nhân phụ bên ngoài có thể kết nối mà không đi qua proxy của tiện ích (#481)
+
+**Sửa lỗi**
+- **quota** Vẫn hiển thị chi phí ước tính của hạn mức tuần khi một số yêu cầu chưa có giá và tiếp tục cập nhật nếu dữ liệu sử dụng được ghi nhận chậm. Bổ sung giá tiêu chuẩn công khai của Gemini 3.5 / 3.7 Flash và bỏ tùy chọn giá ưu đãi ra mắt đã hết hạn
+- **i18n** Dịch menu ngữ cảnh gốc của hệ điều hành trong Antigravity 2.39 sang cả 13 ngôn ngữ (PR #486). Sửa lỗi bấm không phản hồi và nhãn lẫn nhiều ngôn ngữ trong menu con của nhóm theo dõi ở thanh bên (PR #484)
+- **subagents** Thay đổi quyền khi hỏi tiếp áp dụng cho phiên đang hoạt động của tác nhân phụ bên ngoài. Khôi phục tính năng tự động đánh thức có sẵn (#479). Nhận diện cửa sổ ngữ cảnh một triệu token của DeepSeek V4 và tránh treo phiên khi nén ngữ cảnh trước không thành công (PR #483)
+- **ui** Hiển thị trạng thái tải của tính năng dự đoán ý định ngay trong khung nhập, không làm tăng số dòng (#480)
+- **update** Cải thiện việc khôi phục khi cập nhật trong ứng dụng bị gián đoạn và kiểm tra trạng thái đang chạy (#477). Cải thiện việc khôi phục khi Antigravity 2.39 gặp lỗi lúc khởi động và bảo vệ dữ liệu hạn mức đã lưu (#478). Hiển thị nguyên nhân trong thông báo khi chuyển tài khoản thất bại (PR #482)
+- **sidecar** Tạm dừng kiểm tra nền khi cửa sổ bị ẩn và kéo dài khoảng cách giữa các lần thử lại khi không thể kết nối đến cổng (PR #485)
 
 ### v2.20.0
 

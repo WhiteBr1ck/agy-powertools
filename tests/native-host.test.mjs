@@ -1329,7 +1329,7 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
     bundleHash: 'stub-hash-1'
   };
 
-  const runBoot = async ({ bindingHints, resolveImpl, hostImpl }) => {
+  const runBoot = async ({ bindingHints, resolveImpl, hostImpl, lexicalSetup = '' }) => {
     const src = nativeSource(origin, ['d1', 'd2'], {
       dataDir,
       settingsObj: { ...DEFAULT_SETTINGS, customCssEnabled: false },
@@ -1338,7 +1338,7 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
       pricingRates: [],
       customCss: '',
       bundle: stubBundle,
-      bindingHints
+      readBindingHints: true
     });
     const hostCalls = [];
     const resolveCalls = [];
@@ -1352,13 +1352,13 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
       clearTimeout,
       __testResolve(declared, opts) {
         resolveCalls.push({ declared, opts });
-        return resolveImpl(declared, opts);
+        return resolveImpl(declared, opts, ctx);
       },
       __agyPowertoolsHost(raw) {
         const req = JSON.parse(raw);
         hostCalls.push(req);
         queueMicrotask(() => {
-          const res = hostImpl(req);
+          const res = req.method === 'native.getBindingHints' ? { hints: bindingHints } : hostImpl(req);
           ctx.__agyPowertoolsReceive?.(req.id, res);
         });
       }
@@ -1366,7 +1366,7 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
     ctx.window = ctx;
     ctx.top = ctx;
     ctx.globalThis = ctx;
-    runInNewContext(src, ctx);
+    runInNewContext(`${lexicalSetup}\n${src}`, ctx);
     for (let i = 0; i < 40 && !ctx.__agyMounted && !ctx.__agyCompatibilityError; i += 1) {
       await new Promise(r => setTimeout(r, 10));
     }
@@ -1374,15 +1374,18 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
   };
 
   // 1. Warm hit: uses single-pause bridgeAndHookFast, skips bridgeScope & installScopeHooks
+  const optionalNames = { sidebarItems: 'fnSidebar', nativeContextMenu: 'fnContextMenu' };
+  const knownHooks = ['fnResolve', 'fnSeg', 'fnMenu', ...Object.values(optionalNames)];
+  const knownSymbols = ['symA', ...knownHooks];
   const warm = await runBoot({
-    bindingHints: { closedScope: true, resolvedNames: ['symA', 'fnResolve', 'fnSeg', 'fnMenu'], hookNames: ['fnResolve', 'fnSeg', 'fnMenu'] },
+    bindingHints: { closedScope: true, resolvedNames: knownSymbols, hookNames: knownHooks },
     resolveImpl: () => ({
       bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
-      names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu' }
+      names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...optionalNames }
     }),
     hostImpl: req => {
       if (req.method === 'native.bridgeAndHookFast') {
-        return { ok: true, exported: 4, hooked: ['fnResolve', 'fnSeg', 'fnMenu'], reused: [], failed: [] };
+        return { ok: true, exported: knownSymbols.length, hooked: knownHooks, reused: [], failed: [] };
       }
       return { ok: true };
     }
@@ -1390,17 +1393,19 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
   assert.ok(warm.ctx.__agyMounted, 'Warm fast-path must mount');
   assert.equal(warm.ctx.__agyMounted.failure, undefined);
   assert.equal(warm.ctx.__agyNativeBootPending, undefined);
-  assert.deepEqual(warm.hostCalls.map(c => c.method), ['native.bridgeAndHookFast']);
-  assert.deepEqual(JSON.parse(JSON.stringify(warm.resolveCalls[0].opts)), { candidateNames: ['symA', 'fnResolve', 'fnSeg', 'fnMenu'], skipGlobalEval: true });
+  assert.deepEqual(warm.hostCalls.map(c => c.method), ['native.getBindingHints', 'native.bridgeAndHookFast']);
+  assert.deepEqual(JSON.parse(JSON.stringify(warm.resolveCalls[0].opts)), { candidateNames: knownSymbols, skipGlobalEval: true });
 
   // 2. Stale hints: clears hints, falls back to full bridgeScope + installScopeHooks, and saves fresh hints
   const stale = await runBoot({
     bindingHints: { closedScope: true, resolvedNames: ['oldA'], hookNames: ['oldResolve'] },
-    resolveImpl: (_declared, opts) => {
-      if (opts?.candidateNames) throw new Error('Antigravity compatibility: missing HC');
+    lexicalSetup: 'const d2 = "newA"; globalThis.readLexical = name => (0, eval)(name);',
+    resolveImpl: (declared, opts, ctx) => {
+      const component = !opts?.candidateNames && !opts?.skipGlobalEval && declared.includes('d2') && ctx.readLexical('d2');
+      if (!component) throw new Error('Antigravity compatibility: missing HC');
       return {
         bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
-        names: { HC: 'newA', resolve: 'newResolve', segment: 'newSeg', menu: 'newMenu' }
+        names: { HC: component, resolve: 'newResolve', segment: 'newSeg', menu: 'newMenu' }
       };
     },
     hostImpl: req => {
@@ -1411,6 +1416,7 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
     }
   });
   assert.ok(stale.ctx.__agyMounted, 'Stale hint fallback must still mount cleanly');
+  assert.equal(stale.ctx.__agyMounted.names.HC, 'newA');
   assert.equal(stale.ctx.__agyMounted.failure, undefined);
   assert.equal(stale.ctx.__agyNativeBootPending, undefined);
   const methods = stale.hostCalls.map(c => c.method);
@@ -1422,6 +1428,26 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
   assert.ok(saveCall, 'Fallback recovery must persist refreshed binding hints');
   assert.equal(saveCall.closedScope, true);
   assert.deepEqual(saveCall.hookNames, ['newResolve', 'newSeg', 'newMenu']);
+
+  for (const closedScope of [true, false]) {
+    const incomplete = await runBoot({
+      bindingHints: { closedScope, resolvedNames: ['symA', 'fnResolve', 'fnSeg', 'fnMenu'], hookNames: ['fnResolve', 'fnSeg', 'fnMenu'] },
+      resolveImpl: (_declared, opts) => ({
+        bindings: {},
+        names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...(!opts?.candidateNames && optionalNames) }
+      }),
+      hostImpl: req => {
+        if (req.method === 'native.bridgeAndHookFast') return { ok: true, hooked: req.hookNames };
+        if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names };
+        return { ok: true };
+      }
+    });
+    assert.deepEqual(incomplete.ctx.__agyMounted?.names.sidebarItems, 'fnSidebar');
+    assert.deepEqual(incomplete.ctx.__agyMounted?.names.nativeContextMenu, 'fnContextMenu');
+    assert.deepEqual(incomplete.hostCalls.find(c => c.method === 'native.saveBindingHints')?.hookNames, knownHooks);
+    assert.equal(incomplete.hostCalls.some(c => c.method === 'native.bridgeScope'), closedScope);
+    if (closedScope) assert.deepEqual(incomplete.hostCalls.find(c => c.method === 'native.installScopeHooks')?.names, knownHooks);
+  }
 
   // 3. Transient pause_timeout must NOT wipe cached hints while falling back to full bridgeScope
   const transient = await runBoot({

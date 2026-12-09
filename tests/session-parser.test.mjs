@@ -229,8 +229,10 @@ function fixture(t, steps, seed, { withPayload = false } = {}) {
     })).join('\n'));
     return parseSessionData('compact', { appDataDir: root, includeSessions: false, execution });
   };
+  const dbFile = join(root, 'conversations', 'compact.db');
+  let dbStamp = Date.now();
   const write = (seed, init = false) => {
-    const db = new DatabaseSync(join(root, 'conversations', 'compact.db'));
+    const db = new DatabaseSync(dbFile);
     try {
       if (init) {
         db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);');
@@ -264,6 +266,9 @@ function fixture(t, steps, seed, { withPayload = false } = {}) {
       seed({ chat, checkpoint, contextGen, checkpointSummary, stepTiming });
     } finally {
       db.close();
+      // Advance mtime explicitly so rapid SQLite rewrites within one Windows NTFS timer tick invalidate readDatabase cache.
+      dbStamp += 1000;
+      utimesSync(dbFile, new Date(dbStamp), new Date(dbStamp));
     }
   };
   write(seed, true);
@@ -382,9 +387,9 @@ test('pure /compact owns multiple checkpoint requests at inclusive bounds and ke
   }
   closeTo(standard.turns[1].costUsd, 2 * cp + fallbackCp);
   closeTo(standard.costUsd, 2 * chat + 6 * cp + fallbackCp);
-  const promo = pricedSession(parsed, rates, { pricingMode: 'promo' });
-  closeTo(promo.turns[1].costUsd, cp + fallbackCp);
-  closeTo(promo.costUsd, 2 * chat + 3 * cp + fallbackCp);
+  const legacyPromo = pricedSession(parsed, rates, { pricingMode: 'promo' });
+  closeTo(legacyPromo.turns[1].costUsd, 2 * cp + fallbackCp);
+  closeTo(legacyPromo.costUsd, 2 * chat + 6 * cp + fallbackCp);
   const beforeNext = parse(4);
   closeTo(pricedSession(beforeNext, rates, {}).turns[1].costUsd, standard.turns[1].costUsd);
   assert.equal(beforeNext.turns[1].status, 'complete');

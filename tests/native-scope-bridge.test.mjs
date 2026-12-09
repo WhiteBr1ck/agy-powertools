@@ -371,7 +371,7 @@ test('scope pause requires the resolved breakpoint coordinates or ID and resumes
   }
 });
 
-test('startNativeIntegration exposes native.bridgeScope and native.installScopeHooks even when settings.enabled is false', async t => {
+test('native boot RPCs remain available when disabled and registered documents read the latest binding hints', async t => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
@@ -390,6 +390,7 @@ test('startNativeIntegration exposes native.bridgeScope and native.installScopeH
   }));
 
   let bindingHandler = null;
+  const registeredSources = [];
   const replies = new Map();
   const mockClient = {
     socket: { addEventListener() {}, close() {} },
@@ -403,7 +404,10 @@ test('startNativeIntegration exposes native.bridgeScope and native.installScopeH
         if (m) replies.set(Number(m[1]), JSON.parse(m[2]));
         return { result: { value: null } };
       }
-      if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 's1' };
+      if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+        registeredSources.push(params.source);
+        return { identifier: 's1' };
+      }
       return {};
     }
   };
@@ -412,7 +416,7 @@ test('startNativeIntegration exposes native.bridgeScope and native.installScopeH
     portFile,
     dataDir: dir,
     onStatus() {},
-    discover: async () => ['kS'],
+    discover: async () => Object.assign(['kS'], { sourceHash: 'a'.repeat(64) }),
     connect: async () => mockClient
   });
   t.after(() => stop());
@@ -427,6 +431,23 @@ test('startNativeIntegration exposes native.bridgeScope and native.installScopeH
   assert.equal(replies.get(-101)?.reason, 'anchor_missing');
   assert.equal(replies.get(-102)?.error, undefined, 'native.installScopeHooks must NOT be blocked when enabled === false');
   assert.equal(replies.get(-102)?.ok, true);
+
+  const request = async (id, contextId, method, fields = {}) => {
+    await bindingHandler({ method: 'Runtime.bindingCalled', params: { name: '__agyPowertoolsHost', executionContextId: contextId, payload: JSON.stringify({ id, method, ...fields }) } });
+    return replies.get(id);
+  };
+  assert.equal(registeredSources.length, 1);
+  assert.match(registeredSources[0], /await callBootHost\('native\.getBindingHints'\)/);
+  const hints = { closedScope: true, resolvedNames: ['cachedSymbol'], hookNames: ['cachedSymbol'] };
+  assert.deepEqual(await request(-103, 7, 'native.saveBindingHints', hints), { ok: true });
+  assert.deepEqual(await request(-104, 7, 'native.getBindingHints'), { hints });
+  assert.deepEqual(await request(-105, 7, 'native.clearBindingHints'), { ok: true });
+  bindingHandler({ method: 'Runtime.executionContextCreated', params: { context: { id: 8, origin, auxData: { frameId: 'f1', isDefault: true } } } });
+  assert.deepEqual(await request(-106, 8, 'native.getBindingHints'), { hints: null });
+  const fresh = { closedScope: false, resolvedNames: ['newSymbol'], hookNames: [] };
+  assert.deepEqual(await request(-107, 8, 'native.saveBindingHints', fresh), { ok: true });
+  assert.deepEqual(await request(-108, 8, 'native.getBindingHints'), { hints: fresh });
+  assert.equal(registeredSources.length, 1);
 
   // Verify nativeSource includes async boot fallback calling native.bridgeScope & native.installScopeHooks
   const src = nativeSource(origin, ['kS'], { dataDir: dir });
