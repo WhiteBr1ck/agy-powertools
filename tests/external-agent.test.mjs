@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -4837,6 +4838,7 @@ test('Issue #496: dead host external workers reconcile to disk, unblock abort/cl
     const continued = await service.continueWorker({ sessionId: reusedPidId, prompt: 'Continue after crash', cwd: ws });
     assert.equal(continued.ok, true, continued.error);
     assert.equal(continued.status, 'completed');
+    assert.equal(service.getSessionDetail({ sessionId: reusedPidId }).session.runId, continued.runId);
 
     const reusedPidDelId = 'codex_reused_self_pid_del';
     writeZombie(reusedPidDelId, { pid: process.pid });
@@ -4867,7 +4869,50 @@ test('Issue #496: dead host external workers reconcile to disk, unblock abort/cl
     assert.equal(snapRace.ok, true);
     assert.equal(snapRace.worker.status, 'completed');
     assert.equal(JSON.parse(readFileSync(join(liveDir, `${completedRaceId}.json`), 'utf8')).record.status, 'completed');
+
+    const resumedId = 'codex_crashed_before_persist';
+    writeZombie(resumedId, { sessionStatus: 'completed' });
+    const oldSessionFile = join(sessionsDir, `${resumedId}.json`);
+    const oldSession = readFileSync(oldSessionFile, 'utf8');
+    const resumedLiveFile = join(liveDir, `${resumedId}.json`);
+    const resumedLive = JSON.parse(readFileSync(resumedLiveFile, 'utf8'));
+    resumedLive.record.runId = 'run_second_turn';
+    resumedLive.record.updatedAt += 1000;
+    writeFileSync(resumedLiveFile, JSON.stringify(resumedLive));
+
+    const deadRun = service.getWorkerStatus({ sessionId: resumedId }).worker;
+    assert.equal(deadRun.runId, 'run_second_turn');
+    assert.equal(deadRun.status, 'stale');
+    assert.match(deadRun.error, /host process exited/);
+    assert.equal(JSON.parse(readFileSync(resumedLiveFile, 'utf8')).record.status, 'stale');
+    assert.equal(readFileSync(oldSessionFile, 'utf8'), oldSession, 'The prior completed turn is preserved');
   } finally {
     tmp.clean();
   }
+});
+
+test('dead host reconciliation skips unsafe IDs in both legacy worker lists before writing', t => {
+  const { dir: dataDir, clean } = makeTempDir('agy-ext-legacy-id-');
+  t.after(clean);
+  const workersDir = join(dataDir, 'external-workers');
+  const liveDir = join(workersDir, 'live-status');
+  const sessionsDir = join(workersDir, 'sessions');
+  mkdirSync(liveDir, { recursive: true });
+  mkdirSync(sessionsDir);
+  const invalidIds = ['bad id', 'abc', '../invalid', '..\\invalid', 1234, ' padded_id '];
+  const validId = 'valid_legacy_worker';
+  const record = { status: 'running', pid: process.pid, startedAt: 1000, updatedAt: 2000 };
+  const legacy = {
+    active: [...invalidIds, validId].map(sessionId => ({ ...record, sessionId })),
+    recent: invalidIds.map(sessionId => ({ ...record, status: 'completed', sessionId }))
+  };
+  writeFileSync(join(workersDir, 'live-status.json'), JSON.stringify(legacy));
+
+  const service = createExternalAgentService({ dataDir, now: () => 3000 });
+  const snapshot = service.getWorkerStatus();
+  assert.deepEqual(snapshot.active, []);
+  assert.deepEqual(snapshot.recent.map(worker => [worker.sessionId, worker.status]), [[validId, 'stale']]);
+  assert.deepEqual(readdirSync(liveDir), [`${validId}.json`]);
+  assert.deepEqual(readdirSync(sessionsDir), []);
+  assert.deepEqual(readdirSync(workersDir).sort(), ['live-status', 'live-status.json', 'sessions']);
 });

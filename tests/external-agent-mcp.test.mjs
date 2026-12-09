@@ -446,3 +446,38 @@ test('Issue #496: MCP external_worker_run waitOnly and external_list_workers rep
   assert.deepEqual(listPayload.activeWorkers, []);
   assert.equal(listPayload.recentWorkers.some(w => w.sessionId === deadSid && w.status === 'stale'), true);
 });
+
+test('MCP waitOnly reports the dead second run without using the first run result', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-resumed-dead-host-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
+  const liveDir = join(dataDir, 'external-workers', 'live-status');
+  const sessionsDir = join(dataDir, 'external-workers', 'sessions');
+  mkdirSync(liveDir, { recursive: true });
+  mkdirSync(sessionsDir);
+  const sessionId = 'codex_resumed_dead';
+  const startedAt = Date.now() - 10_000;
+  const oldResult = {
+    sessionId, runId: 'run_completed_first', status: 'completed', backend: 'codex',
+    startedAt, finishedAt: startedAt + 1000, updatedAt: startedAt + 1000,
+    turns: [{ status: 'completed', startedAt, finishedAt: startedAt + 1000, finalText: 'First run output' }]
+  };
+  writeFileSync(join(sessionsDir, `${sessionId}.json`), JSON.stringify(oldResult));
+  writeFileSync(join(liveDir, `${sessionId}.json`), JSON.stringify({ record: {
+    sessionId, runId: 'run_crashed_second', status: 'running', backend: 'codex', pid: process.pid,
+    startedAt, updatedAt: startedAt + 2000
+  } }));
+  const service = createExternalAgentService({ dataDir });
+  const mcp = createExternalAgentMcpServer({ service, dataDir });
+  const waitRes = await mcp.handleToolCall({
+    name: 'external_worker_run', arguments: { sessionId, waitOnly: true, waitMs: 0 }
+  });
+  const result = JSON.parse(waitRes.content[0].text);
+  assert.equal(waitRes.isError, true);
+  assert.equal(result.status, 'stale');
+  assert.equal(result.runId, 'run_crashed_second');
+  assert.equal(result.code, 'worker-stale');
+  assert.match(result.error, /host process exited/);
+  assert.doesNotMatch(waitRes.content[0].text, /First run output/);
+  assert.equal(service.getSessionDetail({ sessionId }).session.runId, 'run_completed_first');
+});

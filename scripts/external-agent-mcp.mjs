@@ -11,6 +11,7 @@ import {
 import {
   createExternalAgentService,
   DEFAULT_WORKER_TIMEOUT_MS,
+  isSameWorkerRun,
   MAX_WORKER_TIMEOUT_MS,
   normalizeConversationId,
   parseExternalTarget,
@@ -628,11 +629,12 @@ export function createExternalAgentMcpServer({
     }
   }
 
-  function readDiskDetail(sessionId) {
+  function readDiskDetail(sessionId, worker = null) {
     if (typeof service.getSessionDetail !== 'function') return null;
     try {
       const res = service.getSessionDetail({ sessionId });
-      return res?.ok ? res.session : null;
+      if (!res?.ok || (worker && !isSameWorkerRun(worker, res.session))) return null;
+      return res.session;
     } catch {
       return null;
     }
@@ -681,7 +683,7 @@ export function createExternalAgentMcpServer({
         role: live.role || member.role || 'External Worker'
       };
     }
-    const disk = readDiskDetail(sid);
+    const disk = readDiskDetail(sid, live);
     if (live || disk) {
       const status = live?.status || disk?.status || 'completed';
       return {
@@ -946,7 +948,7 @@ export function createExternalAgentMcpServer({
 
       latestWorker = statusRes.worker;
       if (latestWorker?.status !== 'running') {
-        const diskDetail = readDiskDetail(sessionId);
+        const diskDetail = readDiskDetail(sessionId, latestWorker);
         try { markBatchAcked({ dataDir, sessionId, runId: diskDetail?.runId || latestWorker?.runId || '', now }); } catch {}
         return normalizeDiskSessionResult(sessionId, diskDetail, latestWorker);
       }
@@ -969,7 +971,7 @@ export function createExternalAgentMcpServer({
       ? service.getWorkerStatus({ sessionId })
       : null;
     if (finalStatus?.found && finalStatus.worker?.status !== 'running') {
-      const diskDetail = readDiskDetail(sessionId);
+      const diskDetail = readDiskDetail(sessionId, finalStatus.worker);
       try { markBatchAcked({ dataDir, sessionId, runId: diskDetail?.runId || finalStatus.worker?.runId || '', now }); } catch {}
       return normalizeDiskSessionResult(sessionId, diskDetail, finalStatus.worker);
     }
@@ -1019,7 +1021,7 @@ export function createExternalAgentMcpServer({
       }
 
       const live = readLiveWorker(sid);
-      const disk = live?.status === 'running' ? null : readDiskDetail(sid);
+      const disk = live?.status === 'running' ? null : readDiskDetail(sid, live);
       if (!live && !disk) {
         missing.push({
           sessionId: sid,
@@ -1065,7 +1067,7 @@ export function createExternalAgentMcpServer({
         trackedJobs.push(job);
       } else if (!job) {
         const live = readLiveWorker(m.sessionId);
-        const disk = live?.status === 'running' ? null : readDiskDetail(m.sessionId);
+        const disk = live?.status === 'running' ? null : readDiskDetail(m.sessionId, live);
         if ((live?.status || disk?.status) === 'running') {
           hasDiskPending = true;
         }
@@ -1363,7 +1365,7 @@ export function createExternalAgentMcpServer({
         ? service.getWorkerStatus({ sessionId: cleanSessionId })
         : null;
       const worker = statusRes?.found ? statusRes.worker : null;
-      const diskDetail = worker?.status === 'running' ? null : readDiskDetail(cleanSessionId);
+      const diskDetail = worker?.status === 'running' ? null : readDiskDetail(cleanSessionId, worker);
 
       if (!statusRes?.found && !diskDetail) {
         return {
