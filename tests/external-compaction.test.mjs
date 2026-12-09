@@ -241,6 +241,73 @@ test('Anthropic sends the same catalog-limited cap reserved by compaction', asyn
   assert.equal(f.read().compactions[0].reason, 'high-watermark');
 });
 
+test('Anthropic reserves advertised output above 10% when it fits and respects a tighter context override', async t => {
+  const caps = [];
+  const f = fixture(t, {
+    protocol: 'anthropic',
+    model: 'claude-fable-5-2',
+    messages: [user('First task')],
+    modelMeta: { contextWindow: 200_000, outputTokenLimit: 64_000 },
+    fetcher: async (_url, init) => {
+      caps.push(JSON.parse(init.body).max_tokens);
+      return Response.json(answer('anthropic'));
+    }
+  });
+  for (const [options, expected] of [
+    [{}, 64_000],
+    [{ maxTokens: 4_000 }, 4_000],
+    [{ maxTokens: 80_000 }, 64_000],
+    [{ contextWindow: 32_000 }, 3_200]
+  ]) {
+    const result = await f.run(options);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(caps.at(-1), expected);
+    assert.equal(result.contextWindow.maxSource, options.contextWindow ? 'override' : 'catalog');
+  }
+});
+
+test('Anthropic external turns without metadata use the larger fallback for new Claude model names', async t => {
+  const f = fixture(t, {
+    protocol: 'anthropic',
+    model: 'claude-fable-5-2',
+    messages: [user('First task')],
+    fetcher: async (_url, init) => {
+      assert.equal(JSON.parse(init.body).max_tokens, 16_384);
+      return Response.json(answer('anthropic'));
+    }
+  });
+  const result = await f.run();
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.contextWindow.maxSource, 'estimate');
+});
+
+test('Anthropic compaction retries without an explicit cap using the catalog output limit', async t => {
+  const messages = [user('First task'), ...group([call('old', 'old')], 'x'.repeat(30_000)),
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const summaryCaps = [];
+  const f = fixture(t, {
+    protocol: 'anthropic',
+    model: 'claude-fable-5-2',
+    messages,
+    modelMeta: { contextWindow: 200_000, outputTokenLimit: 64_000 },
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.stream) {
+        assert.match(init.body, /Historical handoff/);
+        return Response.json(answer('anthropic'));
+      }
+      summaryCaps.push(body.max_tokens);
+      return Response.json(body.max_tokens === 64_000 ? answer('anthropic') : {
+        stop_reason: 'max_tokens', content: []
+      });
+    }
+  });
+  const result = await f.run({ contextWindow: 12_000 });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(summaryCaps[0] <= 1024);
+  assert.equal(summaryCaps.at(-1), 64_000);
+});
+
 test('output parameter 400 with search enabled is not retried or compacted', async t => {
   let requests = 0;
   let summaries = 0;

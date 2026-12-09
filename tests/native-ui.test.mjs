@@ -7527,6 +7527,10 @@ test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and dispos
           }
         };
         p.context.__agyPowertoolsReceive(req.id, { ok: true });
+      } else if (req.method === 'beta.aiListModels') {
+        p.context.__agyPowertoolsReceive(req.id, {
+          ok: true, models: ['gpt-4o-mini'], modelMeta: { 'gpt-4o-mini': { contextWindow: 128_000 } }
+        });
       } else {
         p.context.__agyPowertoolsReceive(req.id, { ok: true });
       }
@@ -7554,9 +7558,10 @@ test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and dispos
   timeoutsRecorded.length = 0;
   const callsBeforeBeta = hostCalls.length;
   await env.betaProvidersList();
-  await env.betaProviderSave({ id: 'prov-1', name: 'OpenAI', protocol: 'openai', baseUrl: 'https://api.openai.com/v1' });
+  const { modelMeta } = await env.betaAiListModels({ providerId: 'prov-1' });
+  assert.deepEqual(modelMeta, { 'gpt-4o-mini': { contextWindow: 128_000 } });
+  await env.betaProviderSave({ id: 'prov-1', name: 'OpenAI', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', modelMeta });
   await env.betaProviderDelete('prov-1');
-  await env.betaAiListModels({ providerId: 'prov-1' });
   await env.betaAiTest({ providerId: 'prov-1', model: 'gpt-4o-mini' });
   await env.betaClearTranslateCache();
   await env.request('beta.translateThinking', { reqId: 't1', text: 'hi' });
@@ -7564,19 +7569,21 @@ test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and dispos
   const betaCalls = hostCalls.slice(callsBeforeBeta);
   assert.deepEqual(betaCalls.map(c => c.method), [
     'beta.providersList',
+    'beta.aiListModels',
     'beta.providerSave',
     'beta.providerDelete',
-    'beta.aiListModels',
     'beta.aiTest',
     'beta.clearTranslateCache',
     'beta.translateThinking',
     'beta.predictIntent'
   ]);
-  assert.equal(typeof betaCalls[1].id, 'number', 'RPC correlation id must remain numeric when saving provider with id');
-  assert.equal(betaCalls[1].providerId, 'prov-1');
-  assert.equal(betaCalls[1].provider?.id, 'prov-1');
-  assert.equal(typeof betaCalls[2].id, 'number', 'RPC correlation id must remain numeric when deleting provider');
+  assert.equal(typeof betaCalls[2].id, 'number', 'RPC correlation id must remain numeric when saving provider with id');
   assert.equal(betaCalls[2].providerId, 'prov-1');
+  assert.equal(betaCalls[2].provider?.id, 'prov-1');
+  assert.deepEqual(betaCalls[2].provider?.modelMeta, modelMeta);
+  assert.deepEqual(betaCalls[2].modelMeta, modelMeta);
+  assert.equal(typeof betaCalls[3].id, 'number', 'RPC correlation id must remain numeric when deleting provider');
+  assert.equal(betaCalls[3].providerId, 'prov-1');
   assert.ok(timeoutsRecorded.includes(10000));
   assert.ok(timeoutsRecorded.includes(20000));
   assert.ok(timeoutsRecorded.includes(25000));
