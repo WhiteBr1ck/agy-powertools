@@ -18,7 +18,7 @@ Use this skill to delegate local-codebase subtasks or second-opinion reviews dir
 
 ## 2. Available MCP Tools (`agy-powertools_external`)
 
-Call these 4 tools directly with `call_mcp_tool`:
+Call these 5 tools directly with `call_mcp_tool`:
 
 1. `external_list_workers`
    - Checks whether external subagents are enabled (`enabled: true/false`), inspects the user's configured default target, effort, model-override lock (`configured.allowModelOverride`), permission ceiling, and native reactive `wakeupCapability` (`enabled`, `nativePushAvailable`, `via`, `sidecarAvailable`, `preToolHookConfigured`), reports local OpenAI Codex availability plus its dynamic `codex.models` catalog (with exact case-sensitive slugs and per-model `supportedReasoningEfforts`), reports local Claude Code availability on demand (`includeClaudeCatalog: true` or when a `claude::*` target is configured), lists Direct-API providers, and returns live `activeWorkers` (with `runId` and `stillRunning: true`) and `recentWorkers` (with context window occupancy and output speed telemetry).
@@ -34,6 +34,12 @@ Call these 4 tools directly with `call_mcp_tool`:
    - Await or inspect a batch of one or more background workers and arm a single coalesced native Antigravity reactive wakeup when members are still running.
    - Arguments: optional `batchId`, optional `members: [{ sessionId, runId? }]`, optional `until` (`"all"` default, or `"any"`), optional `waitMs` (default `0` to inspect and arm immediately; positive values clamped to `50..150000` for bounded synchronous wait), and optional `notifyOnComplete` (defaults to `true`).
    - Returns `{ ok, batchId, until, ready, pendingCount, completedCount, results, pending, missing, wakeArmed, wakeMode, wakeFallbackReason, message }`.
+5. `external_stop_worker`
+   - Aborts a running background worker programmatically instead of asking the user to press Stop in the Powertools UI.
+   - Arguments: `sessionId` (required), plus optional `reason` (short, echoed back in the response).
+   - Requires external subagents to be enabled and the current conversation to be verified by the host environment or a pre-tool hook claim matching the host's tool call ID. It can stop a worker from that conversation across MCP processes or the sidecar. Workers without a verified conversation can be stopped in the Powertools UI.
+   - Returns `{ ok: true, sessionId, aborted, status, reason?, stillRunning?, message }`.
+   - A repeated stop returns `aborted: false` and the current status. A session outside the calling conversation returns `not-running`. A successful stop acknowledges the targeted run in the calling conversation's wakeup batches. Batches with other pending members stay armed.
 
 ## 3. Target Formats and Exact Model Slugs
 
@@ -53,7 +59,9 @@ Call these 4 tools directly with `call_mcp_tool`:
 
 ## 4. Zero-Polling Native Reactive Wakeup and Graceful `schedule` Fallback
 
-Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. External workers run decoupled in the background (`timeoutMs` default `1800000` = 30 min, up to `3600000` = 60 min; Codex 15-minute inactivity watchdog; Claude Code 90-second default watchdog; override with `idleTimeoutMs`).
+Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. External workers run in the background with a default `timeoutMs` of `7200000` (2 hours) and a maximum of `14400000` (4 hours). Codex has a 15-minute inactivity watchdog and Claude Code has a 90-second default watchdog. Override the inactivity watchdog with `idleTimeoutMs`.
+
+Direct-API workers default to unlimited steps (`maxSteps: 0`). Pass a positive integer in `maxSteps` to limit a run. The Direct-API `run_command` tool defaults to `120000` ms (2 minutes) and accepts up to `900000` ms (15 minutes).
 
 - **Fast tasks (< `waitMs`)**: complete inline in a single call and return `{ ok: true, status: "completed", text, touchedFiles, ... }`.
 - **Native reactive wakeup (`wakeArmed: true`, `wakeMode: "push"`)**:
@@ -75,6 +83,7 @@ Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. Extern
   3. If `ready: false` and `wakeArmed: true`, **end your turn immediately**.
   4. When the `<SYSTEM_MESSAGE>` arrives, call `external_wait_workers({ batchId })` once to collect every worker's full output.
 - **Follow-up on a finished session**: call `external_worker_run({ sessionId, prompt, cwd })` with a new prompt and the absolute workspace path. Direct-API replays persisted messages. Native Codex runs `codex exec resume` on the stored thread ID. Native Claude Code runs `claude --resume` on the stored session ID.
+- **Stopping a running worker**. Call `external_stop_worker({ sessionId, reason })` when the user asks to cancel a worker. If the MCP caller cannot verify the conversation, use Stop in the Powertools UI. Wait for shutdown before resuming the worker with new instructions.
 
 ## 6. Permission Ceiling and Disabled State
 
