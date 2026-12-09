@@ -351,6 +351,15 @@ test('Issue #138: scripts/install.mjs end-to-end CLI installs cleanly into a san
   }
 });
 
+test('package manifest includes and requires all Prompt Library files', () => {
+  const paths = new Set(bundle.files.map(file => file.path));
+  for (const path of ['lib/prompts-helpers.mjs', 'lib/prompts-store.mjs', 'lib/native-prompts.js']) {
+    assert.ok(paths.has(path), path);
+    const incomplete = { ...bundle, files: bundle.files.filter(file => file.path !== path) };
+    assert.throws(() => validatePackage(incomplete), error => error.message.endsWith(path));
+  }
+});
+
 test('PR #196 package manifest includes lib/prompt-enhancer.mjs and validatePackage enforces it as required', () => {
   const paths = new Set(bundle.files.map(f => f.path));
   assert.equal(paths.has('lib/prompt-enhancer.mjs'), true);

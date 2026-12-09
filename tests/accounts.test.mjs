@@ -18,6 +18,7 @@ import {
   selectAutoSwitchCandidate
 } from '../lib/account-helpers.mjs';
 import { createAccountsStore } from '../lib/accounts.mjs';
+import { createAiProvidersStore } from '../lib/ai-providers-store.mjs';
 import { createSshHostAccountsManager } from '../lib/ssh-accounts-store.mjs';
 import { resolveRate } from '../lib/pricing.mjs';
 import { createQuotaTracker } from '../lib/quota.mjs';
@@ -3075,6 +3076,97 @@ test('Issues #115/#116: Settings places halo tone, indicator tone/compact, compo
     assert.ok(ui.find(tree, expectedTestId), `Search "${query}" must find ${expectedTestId}`);
     assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(tree)), false, `Search "${query}" must not render middle dots`);
   }
+});
+
+test('Custom Providers saves selected catalog metadata and keeps saved overrides on refresh', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-provider-modal-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createAiProvidersStore(dir);
+  let discovery = {
+    ok: true,
+    models: ['deepseek-relay', 'manual-only', 'discarded'],
+    modelMeta: {
+      'deepseek-relay': { contextWindow: 1_048_576 },
+      discarded: { contextWindow: 128_000 }
+    }
+  };
+  const payloads = [];
+  const createUi = () => createPanelHarness(null, { enabled: true, language: 'en' }, {
+    betaProviders: () => store.list(),
+    betaProvidersList: async () => ({ ok: true, providers: store.list() }),
+    betaAiListModels: async () => discovery,
+    betaProviderSave: async payload => {
+      payloads.push(JSON.parse(JSON.stringify(payload)));
+      return store.upsert(payload);
+    }
+  });
+  let ui = createUi();
+  const dom = id => ui.find(ui.renderSettings(), id);
+  const change = (id, value) => dom(id).props.onChange({ target: { value } });
+  const click = id => dom(id).props.onClick();
+  const fetch = async () => {
+    click('agy-provider-fetch-models');
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const save = async () => {
+    const form = ui.findAll(dom('agy-ai-provider-modal'), node => node.type === 'form')[0];
+    form.props.onSubmit({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(dom('agy-ai-provider-modal'), null);
+  };
+
+  click('agy-settings-cat-beta');
+  click('agy-ai-provider-add');
+  change('agy-provider-name', 'Relay');
+  change('agy-provider-base-url', 'https://relay.example/v1');
+  await fetch();
+  change('agy-provider-models', 'deepseek-relay, manual-only');
+  await save();
+  assert.deepEqual(payloads.at(-1).modelMeta, { 'deepseek-relay': { contextWindow: 1_048_576 } });
+  const [created] = store.list();
+  assert.equal(created.modelMeta['deepseek-relay'].contextWindow, 1_048_576);
+
+  const seeded = store.upsert({
+    ...created,
+    modelMeta: {
+      'deepseek-relay': { contextWindow: 900_000 },
+      'manual-only': { outputTokenLimit: 8_192 }
+    }
+  });
+  assert.equal(seeded.ok, true);
+  ui = createUi();
+  click('agy-settings-cat-beta');
+  const editId = `agy-ai-provider-edit-${created.id}`;
+  const expected = {
+    ...seeded.provider.modelMeta,
+    'deepseek-relay': { ...seeded.provider.modelMeta['deepseek-relay'], outputTokenLimit: 64_000 }
+  };
+  const edit = () => click(editId);
+  discovery = { ...discovery, modelMeta: {
+    ...discovery.modelMeta,
+    'deepseek-relay': { contextWindow: 200_000, outputTokenLimit: 64_000 }
+  } };
+  edit();
+  change('agy-provider-base-url', 'https://RELAY.example/v1/');
+  await fetch();
+  await save();
+  assert.deepEqual(payloads.at(-1).modelMeta, expected);
+  assert.deepEqual(store.get(created.id).modelMeta, expected);
+
+  discovery = { ...discovery, modelMeta: {} };
+  edit();
+  await fetch();
+  await save();
+  assert.deepEqual(store.get(created.id).modelMeta, expected);
+
+  discovery = { ...discovery, modelMeta: { 'deepseek-relay': { contextWindow: 300_000 } } };
+  edit();
+  await fetch();
+  change('agy-provider-base-url', 'https://other.example/v1');
+  assert.equal(dom('agy-provider-fetched-list'), null);
+  await save();
+  assert.equal(Object.hasOwn(payloads.at(-1), 'modelMeta'), false);
+  assert.equal(Object.hasOwn(store.get(created.id), 'modelMeta'), false);
 });
 
 test('Advanced tab, inline (Beta) tags, uniform Select dropdowns, Custom Providers modal/list, Model Selection pickers, and UI tab persistence work cleanly without middle dots', async () => {
