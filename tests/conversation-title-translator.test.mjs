@@ -1544,9 +1544,21 @@ test('Issue #491: watcher ignores .db-shm, 0-byte .db-wal, historical .db files,
     writeFileSync(oldDb, 'sqlite-dummy');
     const oldDate = new Date(enabledSince - 3600_000);
     utimesSync(oldDb, oldDate, oldDate);
+    for (const filename of ['subagent-in-scan.db', 'subagent-tail.db']) {
+      const path = join(dir, filename);
+      writeFileSync(path, 'sqlite-dummy');
+      const recentDate = new Date(enabledSince - 1000);
+      utimesSync(path, recentDate, recentDate);
+    }
     writeFileSync(join(dir, 'subagent-zero.db-wal'), '');
 
-    const store = new Map();
+    const store = new Map([['previously-ignored', {
+      id: 'previously-ignored',
+      metadata: { createTime: oldDate.toISOString() }
+    }]]);
+    const ignoredPb = join(dir, 'previously-ignored.pb');
+    writeFileSync(ignoredPb, 'conversation');
+    utimesSync(ignoredPb, oldDate, oldDate);
     let listCalls = 0;
     let watchCb = null;
     const watcher = { closed: false, unref() {}, on() {}, close() { this.closed = true; } };
@@ -1591,25 +1603,82 @@ test('Issue #491: watcher ignores .db-shm, 0-byte .db-wal, historical .db files,
     watchCb('rename', 'unlisted-subagent-123.db-shm');
     watchCb('change', 'subagent-zero.db-wal');
     watchCb('change', 'subagent-old.db');
+    watchCb('change', 'previously-ignored.pb');
     curNow += 30_000;
     t.mock.timers.tick(30_000);
     await tickMicro();
     assert.equal(listCalls, 1, '.db-shm, 0-byte .db-wal, and historical .db files must trigger zero RPCs');
 
-    // A genuinely new conversation outside cooldown STILL wakes the renamer immediately
-    store.set('brand-new-conv', {
-      id: 'brand-new-conv',
-      metadata: { createTime: new Date(curNow).toISOString() },
-      annotations: { title: '' }
-    });
-    watchCb('rename', 'brand-new-conv.pb');
+    // A later write to the same ignored DB must wake the renamer.
+    const newDate = new Date(curNow);
+    utimesSync(oldDb, newDate, newDate);
+    watchCb('change', 'subagent-old.db');
     curNow += 2000;
     t.mock.timers.tick(2000);
     await tickMicro();
-    assert.equal(listCalls, 2, 'Brand new conversation must still wake polling normally');
+    assert.equal(listCalls, 2, 'An ignored conversation with a newer mtime must be re-evaluated');
+
+    curNow += 5000;
+    t.mock.timers.tick(5000);
+    utimesSync(ignoredPb, new Date(curNow), new Date(curNow));
+    watchCb('change', 'previously-ignored.pb');
+    curNow += 2000;
+    t.mock.timers.tick(2000);
+    await tickMicro();
+    assert.equal(listCalls, 3, 'An ignored .pb file with a newer mtime must be re-evaluated');
 
     renamer.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Issue #491: coalesces new conversation files seen during a scan and its cooldown', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-deferred-'));
+  const { promise: firstList, resolve: finishFirstList } = Promise.withResolvers();
+  const emptyList = { ok: true, status: 200, async json() { return { conversations: [] }; } };
+  let curNow = Date.now();
+  let listCalls = 0;
+  let watchCb;
+  const renamer = createConversationTitleAutoRenamer({
+    getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true }),
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-491' },
+    dataDir: dir,
+    conversationsDir: dir,
+    watchDir: (_path, _options, cb) => { watchCb = cb; return { close() {} }; },
+    now: () => curNow,
+    fetcher: async () => (++listCalls === 1 ? firstList : emptyList)
+  });
+  t.after(() => {
+    renamer.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const addConversation = filename => {
+    writeFileSync(join(dir, filename), 'conversation');
+    watchCb('rename', filename);
+    watchCb('change', filename);
+  };
+  const advance = async ms => {
+    curNow += ms;
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  renamer.sync();
+  addConversation('during-scan.pb');
+  await advance(5000);
+  assert.equal(listCalls, 1);
+  finishFirstList(emptyList);
+  await advance(0);
+  await advance(1499);
+  assert.equal(listCalls, 1);
+  await advance(1);
+  assert.equal(listCalls, 2);
+  addConversation('during-cooldown.pb');
+  addConversation('also-during-cooldown.pb');
+  await advance(1500);
+  assert.equal(listCalls, 3);
+  await advance(30_000);
+  assert.equal(listCalls, 3);
 });
