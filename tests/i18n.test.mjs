@@ -3420,16 +3420,47 @@ test('home copy is localized in all supported languages and preserves names, pro
     }
   });
   vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), ctx);
+  const homeTraditional = [
+    [suggestions[0], '每天早上為我彙總會議安排'],
+    [suggestions[1], '幫我補上最近的會議紀要'],
+    [suggestions[2], '把文檔轉成幻燈片'],
+    [suggestions[3], '忽略此建議'],
+    ['Build me a web app', '幫我構建一個 Web 應用'],
+    ['Add a Gemini feature to my app', '為我的應用新增 Gemini 功能'],
+    ['Bring over my setup from other Agentic Developer Tools', '從其他 AI 開發工具導入配置'],
+    ['Check a BigQuery table for anomalies', '檢查 BigQuery 資料表中的異常'],
+    ['Build a dashboard from my sheet', '根據表格構建資料看板'],
+    ['Analyze user trends and retention cohorts', '分析使用者趨勢與留存隊列'],
+    ['Query research databases for recent papers on a topic', '檢索科研資料庫獲取該主題最新論文'],
+    ['Explore the proteins behind our 24-hour body clock.', '探索調控人體 24 小時生物鐘的蛋白質。'],
+    ['Predict the functional impact of a genomic variant', '預測基因組變異的功能影響'],
+    ['Explore the synthesis of aspirin.', '探索阿司匹林的合成路線。'],
+    ['Build a page from my Figma design', '根據 Figma 設計稿構建頁面'],
+    ['Turn a screenshot into a web page', '把截圖轉換成網頁'],
+    ['Write a design brief from my research', '根據調研內容撰寫設計簡報'],
+    ['Set up my environment', '配置我的開發環境'],
+    ['Welcome back. Where should we pick up?', '歡迎回來。要從哪裡繼續？'],
+    ["Good to see you. What's next?", '很高興見到你。接下來做什麼？'],
+    ['Hey there, what should we build today?', '嗨，今天打算構建點什麼？'],
+    ['Good to see you', '很高興見到你'],
+    [greeting, `歡迎回來，${username}。要從哪裡繼續？`],
+    [`Good to see you, ${username}. What's next?`, `很高興見到你，${username}。接下來做什麼？`],
+    [`Hey ${username}, what should we build today?`, `嗨，${username}，今天打算構建點什麼？`],
+    [`Good to see you, ${username}!`, `很高興見到你，${username}`]
+  ];
+  for (const [source, expected] of homeTraditional) {
+    assert.equal(ctx.__agyI18n.t(source, 'zh-TW'), expected, source);
+  }
   assert.equal(SUPPORTED_LANGUAGES.length, 13);
   assert.equal(SUPPORTED_LANGUAGES.map(getLocalePack).filter(Boolean).length, 10);
   for (const language of SUPPORTED_LANGUAGES) {
     const pack = getLocalePack(language);
     ctx.__agyLocalePack = pack;
     ctx.__agyLocalization.apply(language, false, true);
-    const labels = pack ? suggestions.map(key => pack.entries[key]) : language === 'zh-TW' ? simplified.map(toZhTw) : simplified;
+    const labels = pack ? suggestions.map(key => pack.entries[key]) : language === 'zh-TW' ? homeTraditional.slice(0, 4).map(([, label]) => label) : simplified;
     assert.ok(labels.every(label => typeof label === 'string' && label.length > 0), language);
     const template = '欢迎回来，$1。要从哪里继续？';
-    const expected = pack?.homeGreeting ?? (language === 'zh-TW' ? toZhTw(template) : template);
+    const expected = pack?.homeGreeting ?? (language === 'zh-TW' ? '歡迎回來，$1。要從哪裡繼續？' : template);
     assert.equal(heading.nodeValue, language === 'en' ? greeting : expected.replace('$1', () => username), language);
     assert.deepEqual(suggestionNodes.map(node => node.nodeValue), language === 'en' ? originals.slice(1,5) : labels, language);
     assert.equal(dismiss.getAttribute('title'), language === 'en' ? 'DISMISS SUGGESTION' : labels[3], language);
