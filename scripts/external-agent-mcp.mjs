@@ -216,6 +216,10 @@ export const TOOLS = [
           type: 'boolean',
           description: 'Disable native CLI session persistence and resume with Codex --ephemeral or Claude --no-session-persistence (Claude also omits prompt, steps, and output body from local run records).'
         },
+        isolateWorktree: {
+          type: 'boolean',
+          description: 'When true, run this worker inside a dedicated Git worktree (branch agy-worker/<sessionId>) so parallel writers never share one working tree, then merge it back with external_worktree_action. Requires a permission tier above read-only and a Git repository with at least one commit; cannot be combined with ephemeral: true. Follow-ups that omit cwd keep working inside the same worktree.'
+        },
         maxSteps: {
           type: 'integer',
           description: 'Maximum multi-turn tool steps for Direct-API targets (default 12, max 32).'
@@ -306,6 +310,40 @@ export const TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: 'external_worktree_action',
+    description: 'Inspect, merge, or discard the isolated Git worktree created by external_worker_run({ isolateWorktree: true }). action "diff" returns changedFiles, aheadCommits, hasUncommitted, statText and a diffPreview (with untracked text, binary and symlink entries) without touching the main workspace. action "merge" applies the worker branch back into the main repository: strategy "apply" (default) writes the patch into the working tree without staging it, and only ever falls back to git apply --3way after a clean --check; strategy "merge_commit" creates a real merge commit. On conflict the main workspace is left untouched (or the in-progress merge is aborted) and the worktree plus agy-worker/<sessionId> branch are preserved for inspection. action "discard" removes the worktree, its sidecar metadata file, and the agy-worker/<sessionId> branch; discarding an already closed worktree is idempotent. Merging or discarding is refused while that session is still running.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'sessionId returned by external_worker_run for a worker that was launched with isolateWorktree: true.'
+        },
+        action: {
+          type: 'string',
+          enum: ['diff', 'merge', 'discard'],
+          description: 'diff inspects the worker diff, merge applies the worker branch into the main repository, discard removes the worktree and its branch.'
+        },
+        strategy: {
+          type: 'string',
+          enum: ['apply', 'merge_commit'],
+          description: 'Merge strategy for action "merge": "apply" (default) patches the working tree without staging, "merge_commit" creates a real merge commit.'
+        },
+        file: {
+          type: 'string',
+          description: 'Optional repository-relative file path to limit action "diff" to a single file.'
+        },
+        maxChars: {
+          type: 'integer',
+          minimum: 512,
+          description: 'Optional diffPreview character budget for action "diff" (clamped to 512..500000, default 60000).'
+        }
+      },
+      required: ['sessionId', 'action'],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -370,6 +408,9 @@ function buildStillRunningPayload(sessionId, worker = null, job = null, wakeInfo
     role: worker?.role || job?.role || 'External Worker',
     backend,
     ...(target ? { target } : {}),
+    ...(worker?.worktree ? { worktree: worker.worktree } : {}),
+    ...(worker?.requestedCwd ? { requestedCwd: worker.requestedCwd } : {}),
+    ...(worker?.isolationFallbackReason ? { isolationFallbackReason: worker.isolationFallbackReason } : {}),
     ...(worker?.providerName ? { providerName: worker.providerName } : {}),
     model: worker?.model || '',
     phase: worker?.phase || 'running',
@@ -479,6 +520,11 @@ function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
     permission: session?.permission || worker?.permission || 'read-only',
     role: session?.role || worker?.role || 'External Worker',
     cwd: session?.cwd || worker?.cwd || '',
+    ...((session?.worktree || worker?.worktree) ? { worktree: session?.worktree || worker?.worktree } : {}),
+    ...((session?.requestedCwd || worker?.requestedCwd) ? { requestedCwd: session?.requestedCwd || worker?.requestedCwd } : {}),
+    ...((session?.isolationFallbackReason || worker?.isolationFallbackReason)
+      ? { isolationFallbackReason: session?.isolationFallbackReason || worker?.isolationFallbackReason }
+      : {}),
     text: finalText,
     finalText,
     touchedFiles,
@@ -1538,6 +1584,7 @@ export function createExternalAgentMcpServer({
       serviceTier: args.serviceTier,
       images: args.images,
       ephemeral: args.ephemeral,
+      ...(args.isolateWorktree === undefined ? {} : { isolateWorktree: args.isolateWorktree }),
       maxSteps: args.maxSteps,
       timeoutMs: workerTimeoutMs,
       ...(args.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: args.idleTimeoutMs }),
@@ -1681,6 +1728,10 @@ export function createExternalAgentMcpServer({
       } else if ((name === 'external_ask' || name === 'external_worker_run')
           && normalizeOptionalEphemeral(args.ephemeral) === null) {
         payload = { ok: false, code: 'invalid-ephemeral', error: 'ephemeral must be a boolean' };
+      } else if (name === 'external_worker_run'
+          && args.isolateWorktree !== undefined && args.isolateWorktree !== null
+          && typeof args.isolateWorktree !== 'boolean') {
+        payload = { ok: false, code: 'invalid-isolate-worktree', error: 'isolateWorktree must be a boolean' };
       } else if ((name === 'external_ask' || name === 'external_worker_run')
           && args.images !== undefined && args.images !== null
           && !normalizeOptionalCodexImages(args.images, { checkExists: false }).ok) {
@@ -1708,6 +1759,22 @@ export function createExternalAgentMcpServer({
         });
       } else if (name === 'external_wait_workers') {
         payload = await handleExternalWaitWorkers(args, { signal });
+      } else if (name === 'external_worktree_action') {
+        if (typeof service.worktreeAction !== 'function') {
+          payload = {
+            ok: false,
+            code: 'worktree-action-unavailable',
+            error: 'Isolated Git worktrees are not available in this server build.'
+          };
+        } else {
+          payload = await service.worktreeAction({
+            sessionId: args.sessionId,
+            action: args.action,
+            strategy: args.strategy,
+            file: args.file,
+            maxChars: args.maxChars
+          });
+        }
       } else {
         return {
           isError: true,

@@ -382,6 +382,16 @@ test('PR #164 package manifest includes all 4 Office Preview modules and validat
 });
 
 
+test('opt-in worktree isolation module ships in release archives and is enforced as required', () => {
+  const paths = new Set(bundle.files.map(f => f.path));
+  assert.equal(paths.has('lib/external-worktree.mjs'), true, 'bundle must include lib/external-worktree.mjs');
+  const withoutWorktree = {
+    ...bundle,
+    files: bundle.files.filter(f => f.path !== 'lib/external-worktree.mjs')
+  };
+  assert.throws(() => validatePackage(withoutWorktree), /lib\/external-worktree\.mjs/);
+});
+
 test('WebDAV runtime and locale modules are required in release archives', () => {
   const required = [
     'lib/locales/webdav.mjs',

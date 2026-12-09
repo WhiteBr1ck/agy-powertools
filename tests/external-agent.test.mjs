@@ -866,7 +866,7 @@ test('scripts/external-agent-mcp.mjs exposes exact 3 clean Direct-API tools and 
 
       const listToolsRes = await sendRpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
       const toolNames = listToolsRes.result.tools.map(t => t.name);
-      assert.deepEqual(toolNames, ['external_list_workers', 'external_ask', 'external_worker_run', 'external_wait_workers']);
+      assert.deepEqual(toolNames, ['external_list_workers', 'external_ask', 'external_worker_run', 'external_wait_workers', 'external_worktree_action']);
       const listTool = listToolsRes.result.tools.find(t => t.name === 'external_list_workers');
       const askTool = listToolsRes.result.tools.find(t => t.name === 'external_ask');
       const runTool = listToolsRes.result.tools.find(t => t.name === 'external_worker_run');
@@ -1930,13 +1930,14 @@ test('scripts/external-agent-mcp.mjs real stdio JSON-RPC supports fast 1-call co
         params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } }
       });
 
-      // 1. Verify exact 4 tools
+      // 1. Verify exact 5 tools
       const listTools = await sendRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
       assert.deepEqual(listTools.result.tools.map(t => t.name), [
         'external_list_workers',
         'external_ask',
         'external_worker_run',
-        'external_wait_workers'
+        'external_wait_workers',
+        'external_worktree_action'
       ]);
 
       // 2. Fast worker completes in 1 call before waitMs
@@ -2194,12 +2195,13 @@ test('createExternalAgentMcpServer handles timeout decoupling, request cancellat
   }), 'utf8');
 
   try {
-    // Verify exported TOOLS has exact 4 entries
+    // Verify exported TOOLS has exact 5 entries
     assert.deepEqual(EXTERNAL_MCP_TOOLS.map(t => t.name), [
       'external_list_workers',
       'external_ask',
       'external_worker_run',
-      'external_wait_workers'
+      'external_wait_workers',
+      'external_worktree_action'
     ]);
 
     // 1. Mock service tests: timeout defaults/clamping, detached signal, duplicate call coalescing, progress scoping, pruning
