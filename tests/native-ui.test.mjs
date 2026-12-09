@@ -2024,7 +2024,7 @@ async function mountSettingsBeam(t, gl, { reducedMotion = false } = {}) {
       pending = [];
       const node = Beam({
         box: { w: 380, h: 76, r: 18 }, active: true, paletteKey: 'gemini',
-        respectReducedMotion: true, testId: 'agy-composer-beam-preview-beam', ...props
+        testId: 'agy-composer-beam-preview-beam', ...props
       });
       if (node.type === 'canvas') node.props.ref.current = canvas;
       for (const runEffect of pending) runEffect();
@@ -2070,7 +2070,7 @@ test('settings composer beam releases WebGL after compile or link failure and re
   }
 });
 
-test('settings composer beam draws a static WebGL preview under reduced motion and redraws when thickness changes', async t => {
+test('Issue #174: settings composer beam animates under reduced motion with live thickness and speed updates', async t => {
   const phases = [];
   const values = new Map();
   let draws = 0;
@@ -2080,28 +2080,36 @@ test('settings composer beam draws a static WebGL preview under reduced motion a
     if (name === 'draw') draws++;
   } });
   const preview = await mountSettingsBeam(t, gl, { reducedMotion: true });
+  const drawFrame = timestamp => {
+    assert.equal(preview.frames.size, 1);
+    const [id, frame] = preview.frames.entries().next().value;
+    preview.frames.delete(id);
+    frame(timestamp);
+  };
   preview.render();
-  assert.equal(draws, 1);
-  assert.equal(values.get('u_fade'), 1);
-  assert.equal(preview.frames.size, 0);
-  preview.render({ thicknessScale: 1.75 });
+  drawFrame(100);
+  drawFrame(116);
   assert.equal(draws, 2);
+  assert.ok(phases[1] > phases[0]);
+  const initialStep = phases[1] - phases[0];
+
+  preview.render({ thicknessScale: 1.75 });
+  drawFrame(132);
   assert.equal(values.get('u_thickness'), 1.75);
-  assert.equal(phases[0], phases[1]);
-  assert.equal(preview.frames.size, 0);
+  assert.ok(phases[2] > phases[1]);
+
+  preview.render({ thicknessScale: 1.75, speedScale: 2 });
+  drawFrame(148);
+  assert.ok(Math.abs((phases[3] - phases[2]) - 2 * initialStep) < 1e-9);
 
   preview.setReducedMotion(false);
-  assert.equal(preview.frames.size, 1);
-  const [id, frame] = preview.frames.entries().next().value;
-  preview.frames.delete(id);
-  frame(100);
-  assert.ok(phases.at(-1) > phases[0]);
-  assert.equal(preview.frames.size, 1);
+  drawFrame(164);
   preview.setReducedMotion(true);
-  assert.equal(phases.at(-1), phases[0]);
-  assert.equal(preview.frames.size, 0);
-  preview.unmount();
+  drawFrame(180);
+  assert.ok(phases[5] > phases[4] && phases[4] > phases[3]);
   assert.equal(preview.motionListeners.size, 0);
+  preview.unmount();
+  assert.equal(preview.frames.size, 0);
 });
 
 test('SSH command paste observes setting changes without reinstalling its listener', async () => {
