@@ -1767,12 +1767,23 @@ export function createExternalAgentMcpServer({
             error: 'Isolated Git worktrees are not available in this server build.'
           };
         } else {
-          payload = await service.worktreeAction({
+          const action = typeof args.action === 'string' ? args.action.trim() : '';
+          const caller = ['merge', 'discard'].includes(action) ? resolveVerifiedWakeOwner({
+            dataDir, toolName: name, sessionId: args.sessionId, role: action, env, now
+          }) : null;
+          payload = caller?.reason === 'owner_ambiguous' ? {
+            ok: false, code: 'worktree-owner-ambiguous', error: 'Could not uniquely identify the conversation requesting this worktree change.'
+          } : await service.worktreeAction({
             sessionId: args.sessionId,
             action: args.action,
             strategy: args.strategy,
             file: args.file,
-            maxChars: args.maxChars
+            maxChars: args.maxChars,
+            callerConversationId: caller?.conversationId
+              || normalizeConversationId(params?._meta?.parentConversationId)
+              || normalizeConversationId(params?._meta?.conversationId)
+              || normalizeConversationId(params?._meta?.cascadeId)
+              || normalizeConversationId(env?.AGY_CONVERSATION_ID)
           });
         }
       } else {

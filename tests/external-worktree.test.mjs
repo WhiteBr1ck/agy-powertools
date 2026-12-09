@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { execFile } from 'node:child_process';
 import {
   existsSync,
@@ -10,6 +11,7 @@ import {
   writeFileSync
 } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -32,6 +34,7 @@ import {
   removeDirectoryPrimitives
 } from '../lib/external-worktree.mjs';
 import { createExternalAgentService, worktreesDirPath } from '../lib/external-agent.mjs';
+import { recordOwnerClaim } from '../lib/external-wakeup.mjs';
 import { createExternalAgentMcpServer, TOOLS as EXTERNAL_MCP_TOOLS } from '../scripts/external-agent-mcp.mjs';
 import { atomicJson, installPlugin, installationPaths, uninstallPlugin } from '../lib/lifecycle.mjs';
 import { collectPackage, validatePackage } from '../lib/package.mjs';
@@ -179,7 +182,7 @@ test('every git subprocess in lib/external-worktree.mjs pins shell: false and wi
     const label = call.slice(0, 120);
     assert.match(call, /shell:\s*false/, `call site must pin shell: false -> ${label}`);
     assert.match(call, /windowsHide:\s*true/, `call site must pin windowsHide: true -> ${label}`);
-    assert.match(call, /env:\s*gitEnv\(\)/, `call site must pass the hardened git env -> ${label}`);
+    assert.match(call, /env:\s*gitEnv\((?:indexPath)?\)/, `call site must pass the hardened git env -> ${label}`);
     if (call.startsWith('execFile(')) {
       assert.match(call, /timeout:\s*effectiveTimeoutMs/, `execFile must pass the clamped timeout -> ${label}`);
       assert.match(call, /maxBuffer:/, `execFile must pass a bounded maxBuffer -> ${label}`);
@@ -368,6 +371,31 @@ test('git subprocess timeouts surface as TIMEOUT', async t => {
     // The slow filter child keeps the directory locked on Windows until it exits.
     await new Promise(resolvePromise => setTimeout(resolvePromise, 2_600));
   }
+});
+
+test('creation rejects a linked bucket and cleans up when metadata cannot be written', async t => {
+  const root = await makeSandbox(t);
+  const repoDir = await initRepo({ root, files: { 'README.md': 'main\n' } });
+  const worktreeBaseDir = path.join(root, 'worktrees');
+  const seed = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_seed_bucket', worktreeBaseDir });
+  const bucket = path.dirname(seed.worktree.worktreePath);
+  await discardWorkerWorktree(seed.worktree, { worktreeBaseDir });
+  const sameBase = path.join(worktreeBaseDir, 'other-bucket');
+  await mkdir(sameBase);
+  createDirLink(sameBase, bucket);
+  await assertRejectsCode(() => createWorkerWorktree({
+    cwd: repoDir, sessionId: 'ext_bad_bucket', worktreeBaseDir
+  }), 'symlink-rejected');
+  assert.deepEqual(readdirSync(sameBase), []);
+  await rm(bucket, { recursive: true });
+
+  const sessionId = 'ext_metadata_error';
+  const target = path.join(bucket, sessionId);
+  await mkdir(`${target}.meta.json`, { recursive: true });
+  await assertRejectsCode(() => createWorkerWorktree({ cwd: repoDir, sessionId, worktreeBaseDir }), 'worktree-create-failed');
+  assert.equal(existsSync(target), false);
+  assert.deepEqual(await listBranches(repoDir), []);
+  assert.equal((await listWorktreePaths(repoDir)).some(entry => samePath(entry, target)), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -640,6 +668,66 @@ test('apply keeps the index untouched, supports parallel same-file workers and 3
   assert.match(mergedText, /line 2 WORKER/);
   assert.match(mergedText, /line 4 MAIN/);
   assert.equal(readFileSync(path.join(repoDir, 'other.txt'), 'utf8'), 'other worker\n');
+  assert.equal(await git(['diff', '--cached', '--name-only'], repoDir), '', 'three-way apply must keep the index clean');
+});
+
+test('apply timeout rolls back working files and leaves existing staged changes intact', async t => {
+  const root = await makeSandbox(t);
+  const repoDir = await initRepo({ root, files: { 'tracked.txt': 'initial\n', 'staged.txt': 'old\n' } });
+  const worktreeBaseDir = path.join(root, 'worktrees');
+  const { worktree } = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_apply_timeout', worktreeBaseDir });
+  await writeFiles(worktree.worktreePath, { 'tracked.txt': 'worker\n', 'new/nested.txt': 'added\n' });
+  await writeFile(path.join(repoDir, 'staged.txt'), 'staged\n');
+  await git(['add', 'staged.txt'], repoDir);
+  const staged = await git(['diff', '--cached', '--binary'], repoDir);
+
+  const spawn = childProcess.spawn;
+  const mock = t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    if (command === 'git' && args.slice(2).join(' ') === 'apply -') {
+      const script = `const fs = require('node:fs');
+        fs.writeFileSync('tracked.txt', 'partly applied');
+        fs.mkdirSync('new');
+        fs.writeFileSync('new/nested.txt', 'partly applied');
+        fs.writeFileSync(process.argv[1], 'started');
+        setInterval(() => {}, 1000);`;
+      return spawn(process.execPath, ['-e', script, path.join(root, 'apply-started')], options);
+    }
+    return spawn(command, args, options);
+  });
+  syncBuiltinESMExports();
+  let result;
+  try {
+    result = await mergeWorkerWorktree(worktree, { worktreeBaseDir, timeoutMs: 2000 });
+    assert.ok(mock.mock.calls.some(call => call.arguments[1].slice(2).join(' ') === 'apply -'));
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(result.code, 'TIMEOUT', result.error);
+  assert.equal(result.restored, true);
+  assert.equal(existsSync(path.join(root, 'apply-started')), true);
+  assert.equal(await readFile(path.join(repoDir, 'tracked.txt'), 'utf8'), 'initial\n');
+  assert.equal(existsSync(path.join(repoDir, 'new')), false);
+  assert.equal(await git(['diff', '--cached', '--binary'], repoDir), staged);
+  assert.equal(existsSync(worktree.worktreePath), true);
+});
+
+test('merge reports cleanup failure after applying changes and leaves a locked worktree intact', async t => {
+  const root = await makeSandbox(t);
+  const repoDir = await initRepo({ root, files: { 'README.md': 'main\n' } });
+  const worktreeBaseDir = path.join(root, 'worktrees');
+  const { worktree } = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_cleanup_error', worktreeBaseDir });
+  await writeFile(path.join(worktree.worktreePath, 'README.md'), 'changed\n');
+  await git(['worktree', 'lock', worktree.worktreePath], repoDir);
+  const result = await mergeWorkerWorktree(worktree, { worktreeBaseDir });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'worktree-cleanup-failed');
+  assert.equal(result.merged, true);
+  assert.equal(result.cleanupPending, true);
+  assert.equal(await readFile(path.join(repoDir, 'README.md'), 'utf8'), 'changed\n');
+  assert.equal(existsSync(worktree.worktreePath), true);
+  await git(['worktree', 'unlock', worktree.worktreePath], repoDir);
+  assert.equal((await discardWorkerWorktree(worktree, { worktreeBaseDir })).discarded, true);
 });
 
 test('conflicting apply leaves the main workspace byte-identical and preserves the worktree', { timeout: 180_000 }, async t => {
@@ -943,6 +1031,7 @@ test('service isolateWorktree runs in a worktree, resumes inside it and merges v
       prompt: 'Write a worker note',
       cwd: repoDir,
       permission: 'workspace-write',
+      parentConversationId: 'owner-tree',
       isolateWorktree: true
     }
   })).content[0].text);
@@ -986,6 +1075,29 @@ test('service isolateWorktree runs in a worktree, resumes inside it and merges v
   assert.ok(diffPayload.changedFiles.some(entry => entry.path === 'worker-note.txt'));
   assert.match(diffPayload.diffPreview, /\+from worker/);
 
+  const action = async (value, meta) => JSON.parse((await mcp.handleToolCall({
+    name: 'external_worktree_action',
+    arguments: { sessionId: runPayload.sessionId, action: value },
+    _meta: meta
+  })).content[0].text);
+  for (const value of ['merge', 'discard']) {
+    assert.equal((await action(value, { conversationId: 'wrong-owner' })).code, 'worktree-owner-mismatch');
+  }
+  recordOwnerClaim({ dataDir, conversationId: 'wrong-owner', toolName: 'external_worktree_action', sessionId: runPayload.sessionId, role: 'discard' });
+  assert.equal((await action('discard', { conversationId: 'owner-tree' })).code, 'worktree-owner-mismatch');
+  for (const conversationId of ['owner-tree', 'wrong-owner']) {
+    recordOwnerClaim({ dataDir, conversationId, toolName: 'external_worktree_action', sessionId: runPayload.sessionId, role: 'discard' });
+  }
+  assert.equal((await action('discard', { conversationId: 'owner-tree' })).code, 'worktree-owner-ambiguous');
+  writeSettings(dataDir, { externalPermission: 'read-only' });
+  for (const value of ['merge', 'discard']) {
+    const blocked = await service.worktreeAction({ sessionId: runPayload.sessionId, action: value, callerConversationId: 'owner-tree' });
+    assert.equal(blocked.code, 'read-only-permission');
+  }
+  assert.equal((await action('merge', { conversationId: 'owner-tree' })).code, 'read-only-permission');
+  assert.equal((await action('diff')).ok, true);
+  writeSettings(dataDir);
+
   const mergePayload = JSON.parse((await mcp.handleToolCall({
     name: 'external_worktree_action',
     arguments: { sessionId: runPayload.sessionId, action: 'merge', strategy: 'apply' }
@@ -1005,6 +1117,75 @@ test('service isolateWorktree runs in a worktree, resumes inside it and merges v
   })).content[0].text);
   assert.equal(afterMerge.ok, false);
   assert.equal(afterMerge.code, 'worktree-already-merged');
+});
+
+test('resume rejects a saved cwd outside its worktree, a symlink, and a forged repository bucket', async t => {
+  const dataDir = await makeSandbox(t);
+  const repoDir = await initRepo({ root: dataDir, files: { 'src/source.txt': 'main\n' } });
+  writeSettings(dataDir);
+  const completeAgentTurnFn = directTurnMock();
+  const service = createExternalAgentService({ dataDir, env: {}, providerStore: createMockProviderStore(), completeAgentTurnFn });
+  const started = await service.runWorker({ target: 'prov_wt::gpt-worktree', prompt: 'Write a note', cwd: path.join(repoDir, 'src'), isolateWorktree: true });
+  assert.equal(started.ok, true, started.error);
+  const sessionPath = path.join(dataDir, 'external-workers', 'sessions', `${started.sessionId}.json`);
+  const saved = JSON.parse(await readFile(sessionPath, 'utf8'));
+  const linkedCwd = path.join(started.worktree.worktreePath, 'link');
+  createDirLink(started.worktree.effectiveCwd, linkedCwd);
+  const forgedTree = path.join(worktreesDirPath(dataDir), 'other-bucket', started.sessionId);
+  await mkdir(forgedTree, { recursive: true });
+  const callsBefore = completeAgentTurnFn.calls.length;
+  for (const [overrides, code] of [
+    [{ effectiveCwd: repoDir }, 'worktree-path-escape'],
+    [{ effectiveCwd: linkedCwd }, 'symlink-rejected'],
+    [{ worktreePath: forgedTree, effectiveCwd: forgedTree }, 'worktree-path-escape']
+  ]) {
+    atomicJson(sessionPath, { ...saved, worktree: { ...saved.worktree, ...overrides } });
+    const resumed = await service.runWorker({ sessionId: started.sessionId, prompt: 'Continue' });
+    assert.equal(resumed.code, code, resumed.error);
+  }
+  assert.equal(completeAgentTurnFn.calls.length, callsBefore);
+});
+
+test('same repository worktree actions serialize their patch preflight across MCP services', async t => {
+  const dataDir = await makeSandbox(t);
+  const repoDir = await initRepo({ root: dataDir, files: { 'README.md': 'main\n' } });
+  writeSettings(dataDir);
+  const serviceOptions = { dataDir, env: {}, providerStore: createMockProviderStore(), completeAgentTurnFn: directTurnMock() };
+  const services = [createExternalAgentService(serviceOptions), createExternalAgentService(serviceOptions)];
+  const workers = [];
+  for (const service of services) {
+    const worker = await service.runWorker({ target: 'prov_wt::gpt-worktree', prompt: 'Write a note', cwd: repoDir, isolateWorktree: true });
+    assert.equal(worker.ok, true, worker.error);
+    workers.push(worker);
+  }
+
+  const order = [];
+  const spawn = childProcess.spawn;
+  const mock = t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    const gitArgs = args.slice(2).join(' ');
+    if (command === 'git' && gitArgs === 'apply --check -') order.push('preflight');
+    const child = spawn(command, args, options);
+    if (command === 'git' && gitArgs === 'apply -') child.once('close', () => order.push('apply finished'));
+    return child;
+  });
+  syncBuiltinESMExports();
+  let results;
+  try {
+    results = await Promise.all(workers.map(async (worker, index) => {
+      const mcp = createExternalAgentMcpServer({ service: services[index], dataDir, env: {} });
+      const response = await mcp.handleToolCall({
+        name: 'external_worktree_action',
+        arguments: { sessionId: worker.sessionId, action: 'merge' }
+      });
+      return JSON.parse(response.content[0].text);
+    }));
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(order, ['preflight', 'apply finished', 'preflight']);
+  assert.equal(results.filter(result => result.ok && result.merged).length, 1, JSON.stringify(results));
+  assert.equal(results.filter(result => result.code === 'merge-conflict').length, 1, JSON.stringify(results));
 });
 
 test('service forwards the worktree effectiveCwd to Codex, Claude and Companion workers', { timeout: 180_000 }, async t => {
