@@ -3807,3 +3807,60 @@ test('Issue #458: intent prediction extracts mixed planner + unmarked final repl
     assert.equal(requests[0].params.turns[0].assistant, '### 完成\n- 修改了 `lib/session-parser.mjs`');
   }
 });
+
+test('Issue #508: side-question-tab-conversation thinking block and activity steps translate when conversation-view is also present', async (t) => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: true,
+    betaActivityTranslate: true,
+    betaThinkingDisplay: 'replace',
+    betaThinkingTrigger: 'auto'
+  });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  const mainView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Main chat prompt')
+  );
+  const sideMd = h('div', { 'data-markdown-root': 'true' },
+    h('p', {}, 'Checking side question context.')
+  );
+  const sideStepSpan = h('span', { title: 'Reading side question files' }, 'Reading side question files');
+  const sideTab = h('div', { 'data-testid': 'side-question-tab-conversation' },
+    h('div', {},
+      h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 1s'),
+      h('div', {}, sideMd)
+    ),
+    h('div', { 'data-testid': 'step-plan' },
+      h('div', { 'data-testid': 'step-plan-item' }, sideStepSpan)
+    )
+  );
+  document.body.appendChild(mainView);
+  document.body.appendChild(sideTab);
+
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.translateThinking') {
+      return { ok: true, text: '正在检查侧面提问上下文。', cached: false, engineUsed: 'free' };
+    }
+    if (method === 'beta.translateBatch') {
+      return {
+        ok: true,
+        engineUsed: 'free',
+        results: (params?.texts || []).map(() => ({ text: '正在读取侧面提问文件', cached: false, skipped: false }))
+      };
+    }
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  assert.equal(requests.filter(r => r.method === 'beta.translateThinking').length, 1);
+  assert.equal(sideMd.getAttribute('data-agy-translate-hidden'), 'true');
+  assert.equal(sideTab.querySelector('.agy-beta-translate-body')?.textContent, '正在检查侧面提问上下文。');
+
+  await new Promise(resolve => setTimeout(resolve, 70));
+  await flushMicrotasks();
+  assert.equal(sideStepSpan.textContent, '正在读取侧面提问文件');
+});
