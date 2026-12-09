@@ -733,3 +733,42 @@ test('discoverExternalAcpSources honors externalAcpQuotaEmails overrides, isolat
   assert.equal(revertedReq.unattributedExternal, true);
   assert.equal(revertedReq.externalEmailOverridden, undefined);
 });
+
+test('Orca account switches preserve recorded usage through reparse, archive recovery, and quota overrides', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-orca-history-'));
+  t.after(async () => {
+    await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+    rmSync(root, { recursive: true, force: true });
+  });
+  const primary = join(root, '.gemini', 'antigravity');
+  const orcaDir = join(root, 'orca-acp');
+  const liveDb = writeSyntheticConversationDb(orcaDir, 'live', { requestId: 'live-old' });
+  const archivedDb = writeSyntheticConversationDb(orcaDir, 'archived', { requestId: 'archived-old' });
+  let currentEmail = 'old@example.com';
+  const opts = {
+    includeOrcaAcp: true,
+    env: { ORCA_ANTIGRAVITY_DATA_DIR: orcaDir },
+    orcaEmailFn: () => currentEmail,
+    force: true
+  };
+  const emails = overrides => new Map(usageDashboard(primary, { ...opts, ...overrides }).requests.map(r => [r.id, r.accountEmail]));
+  assert.equal(emails().get('live-old'), 'old@example.com');
+  const source = discoverExternalAcpSources(primary, opts)[0];
+
+  rmSync(archivedDb);
+  writeSyntheticConversationDb(orcaDir, 'live', { requestId: 'live-old', inTok: 222 });
+  writeSyntheticConversationDb(orcaDir, 'new', { requestId: 'new' });
+  currentEmail = 'new@example.com';
+  assert.deepEqual(emails(), new Map([['live-old', 'old@example.com'], ['archived-old', 'old@example.com'], ['new', 'new@example.com']]));
+  assert.equal(emails({ externalAcpQuotaEmails: { [source.id]: '__none__' } }).get('live-old'), undefined);
+  assert.equal(emails({ externalAcpQuotaEmails: { [source.id]: 'mapped@example.com' } }).get('live-old'), 'mapped@example.com');
+  assert.equal(emails().get('live-old'), 'old@example.com');
+
+  const externalDir = join(primary, 'plugin_data', 'agy-powertools', 'external');
+  const cacheDir = join(externalDir, fs.readdirSync(externalDir)[0]);
+  rmSync(join(cacheDir, 'db-events-cache.json'));
+  usageDashboard(primary, { includeOrcaAcp: false, force: true });
+  assert.equal(emails().get('live-old'), 'old@example.com');
+  assert.equal(emails().get('archived-old'), 'old@example.com');
+  assert.ok(existsSync(liveDb));
+});

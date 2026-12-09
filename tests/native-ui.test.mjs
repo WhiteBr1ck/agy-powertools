@@ -663,6 +663,103 @@ test('Powertools sidebar entry and running group mount into sidebar-navigation-i
   assert.equal(children.find(c => c.dataset?.agyPowertoolsRoot === 'sidebar-running-group')?.isConnected, false);
 });
 
+test('sidebar running group mounts inside native 2.39 flex-col section container before conversation-list-sidebar', async () => {
+  const p = page(true);
+  const makeNode = (id, className = '') => {
+    const node = {
+      id,
+      className,
+      dataset: {},
+      children: [],
+      parentElement: null,
+      nextSibling: null,
+      isConnected: true,
+      contains(target) {
+        for (let cur = target; cur; cur = cur.parentElement) if (cur === this) return true;
+        return false;
+      },
+      closest() { return null; },
+      insertBefore(el, before) {
+        if (el.parentElement) {
+          const prev = el.parentElement.children;
+          const oldIdx = prev.indexOf(el);
+          if (oldIdx >= 0) prev.splice(oldIdx, 1);
+          for (let i = 0; i < prev.length; i++) prev[i].nextSibling = prev[i + 1] || null;
+        }
+        const idx = before ? this.children.indexOf(before) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, el);
+        else this.children.push(el);
+        el.parentElement = this;
+        el.isConnected = true;
+        for (let i = 0; i < this.children.length; i++) this.children[i].nextSibling = this.children[i + 1] || null;
+        return el;
+      },
+      remove() {
+        if (!this.parentElement) return;
+        const siblings = this.parentElement.children;
+        const idx = siblings.indexOf(this);
+        if (idx >= 0) siblings.splice(idx, 1);
+        for (let i = 0; i < siblings.length; i++) siblings[i].nextSibling = siblings[i + 1] || null;
+        this.parentElement = null;
+        this.isConnected = false;
+      }
+    };
+    return node;
+  };
+  const sidebarRoot = makeNode('sidebar-root', 'h-full w-full flex flex-col pb-2 bg-sidebar');
+  const navWrap = makeNode('nav-wrap', 'px-2');
+  const navContainer = makeNode('nav-items', 'flex flex-col gap-1');
+  const custLink = makeNode('cust');
+  custLink.closest = sel => sel === '[data-testid="sidebar-navigation-items"]' ? navContainer : null;
+  navContainer.insertBefore(custLink, null);
+  navWrap.insertBefore(navContainer, null);
+  sidebarRoot.insertBefore(navWrap, null);
+
+  const sectionContainer = makeNode('section-container', 'relative flex-1 min-h-0 overflow-y-auto flex flex-col py-3');
+  const convWrapper = makeNode('conv-wrapper', 'w-full relative flex-1 min-h-0 h-full');
+  const convInner = makeNode('conv-inner', 'relative h-full w-full');
+  const convList = makeNode('conv-list', 'relative w-full h-full overflow-y-auto px-2');
+  convInner.insertBefore(convList, null);
+  convWrapper.insertBefore(convInner, null);
+  sectionContainer.insertBefore(convWrapper, null);
+  sidebarRoot.insertBefore(sectionContainer, null);
+
+  p.document.createElement = () => makeNode('');
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  let monitorSyncs = 0;
+  p.context.__agySidebarMonitor = () => ({
+    sync() { monitorSyncs++; },
+    RunningGroup() { return null; },
+    dispose() {}
+  });
+  p.document.querySelector = sel => {
+    if (sel === 'a[href="/customizations"]') return custLink;
+    if (sel === '[data-testid="sidebar-navigation-items"]') return navContainer;
+    if (sel === '[data-testid="conversation-list-sidebar"]') return convList;
+    return null;
+  };
+  p.context.__agyInitialSettings = { enabled: true, sidebarRunningGroup: true };
+  vm.runInContext(source, p.context);
+
+  assert.deepEqual(
+    navContainer.children.map(c => c.id || c.dataset?.agyPowertoolsRoot),
+    ['cust', 'management']
+  );
+  assert.deepEqual(
+    sectionContainer.children.map(c => c.dataset?.agyPowertoolsRoot || c.id),
+    ['sidebar-running-group', 'conv-wrapper']
+  );
+  const runningMount = sectionContainer.children[0];
+  assert.equal(runningMount.dataset.agySidebarSectionSlot, 'true');
+  assert.match(runningMount.className, /\bshrink-0\b/);
+  assert.ok(monitorSyncs >= 2);
+
+  p.context.__agyPowertools.dispose();
+  assert.equal(runningMount.isConnected, false);
+});
+
 test('cold-start proxy prompt banner appears on mismatch, handles unreachable port, dismisses, and cleans up on dispose', async () => {
   const p = page(true);
   const bodyChildren = [];
@@ -1331,6 +1428,27 @@ test('Redux quota fallback uses the cache timestamp for display and never syncs 
   await refreshPassive();
   assert.equal(env.account(), live);
   assert.equal(env.accountFetchedAt(), liveAt);
+});
+
+test('settings changes resubmit full quota using its original capture time', async t => {
+  const { adapter, env, calls, advance } = await quotaBoundaryPage(t, false);
+  const response = { groups: [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 1 }] }] };
+  adapter.cloudCodeService = () => ({ retrieveUserQuotaSummary: async () => ({ response }) });
+  await env.loadDashboard();
+  await new Promise(resolve => setImmediate(resolve));
+  const capturedAtMs = env.accountFetchedAt();
+  assert.ok(capturedAtMs);
+  const initial = calls.find(req => req.method === 'quota.observe');
+  assert.equal(initial.capturedAtMs, capturedAtMs);
+  assert.equal(initial.groups[0].buckets[0].remainingFraction, 1);
+
+  calls.length = 0;
+  advance(60_000);
+  await env.change({ includeCliUsage: false });
+  await new Promise(resolve => setImmediate(resolve));
+  const replay = calls.find(req => req.method === 'quota.observe');
+  assert.equal(replay.capturedAtMs, capturedAtMs);
+  assert.deepEqual(replay.groups, initial.groups);
 });
 
 async function quotaBoundaryPage(t, multiAccount) {
@@ -7567,6 +7685,10 @@ test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and dispos
           }
         };
         p.context.__agyPowertoolsReceive(req.id, { ok: true });
+      } else if (req.method === 'beta.aiListModels') {
+        p.context.__agyPowertoolsReceive(req.id, {
+          ok: true, models: ['gpt-4o-mini'], modelMeta: { 'gpt-4o-mini': { contextWindow: 128_000 } }
+        });
       } else {
         p.context.__agyPowertoolsReceive(req.id, { ok: true });
       }
@@ -7594,9 +7716,10 @@ test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and dispos
   timeoutsRecorded.length = 0;
   const callsBeforeBeta = hostCalls.length;
   await env.betaProvidersList();
-  await env.betaProviderSave({ id: 'prov-1', name: 'OpenAI', protocol: 'openai', baseUrl: 'https://api.openai.com/v1' });
+  const { modelMeta } = await env.betaAiListModels({ providerId: 'prov-1' });
+  assert.deepEqual(modelMeta, { 'gpt-4o-mini': { contextWindow: 128_000 } });
+  await env.betaProviderSave({ id: 'prov-1', name: 'OpenAI', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', modelMeta });
   await env.betaProviderDelete('prov-1');
-  await env.betaAiListModels({ providerId: 'prov-1' });
   await env.betaAiTest({ providerId: 'prov-1', model: 'gpt-4o-mini' });
   await env.betaClearTranslateCache();
   await env.request('beta.translateThinking', { reqId: 't1', text: 'hi' });
@@ -7604,19 +7727,21 @@ test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and dispos
   const betaCalls = hostCalls.slice(callsBeforeBeta);
   assert.deepEqual(betaCalls.map(c => c.method), [
     'beta.providersList',
+    'beta.aiListModels',
     'beta.providerSave',
     'beta.providerDelete',
-    'beta.aiListModels',
     'beta.aiTest',
     'beta.clearTranslateCache',
     'beta.translateThinking',
     'beta.predictIntent'
   ]);
-  assert.equal(typeof betaCalls[1].id, 'number', 'RPC correlation id must remain numeric when saving provider with id');
-  assert.equal(betaCalls[1].providerId, 'prov-1');
-  assert.equal(betaCalls[1].provider?.id, 'prov-1');
-  assert.equal(typeof betaCalls[2].id, 'number', 'RPC correlation id must remain numeric when deleting provider');
+  assert.equal(typeof betaCalls[2].id, 'number', 'RPC correlation id must remain numeric when saving provider with id');
   assert.equal(betaCalls[2].providerId, 'prov-1');
+  assert.equal(betaCalls[2].provider?.id, 'prov-1');
+  assert.deepEqual(betaCalls[2].provider?.modelMeta, modelMeta);
+  assert.deepEqual(betaCalls[2].modelMeta, modelMeta);
+  assert.equal(typeof betaCalls[3].id, 'number', 'RPC correlation id must remain numeric when deleting provider');
+  assert.equal(betaCalls[3].providerId, 'prov-1');
   assert.ok(timeoutsRecorded.includes(10000));
   assert.ok(timeoutsRecorded.includes(20000));
   assert.ok(timeoutsRecorded.includes(25000));
@@ -18516,6 +18641,220 @@ test('Issue #470: syncSettings updates an open Hub window on non-conversation ro
   assert.equal(env.options().language, 'fr');
   assert.equal(env.options().localizeHostUi, false);
   assert.equal(p.context.__agyLocalization.language, 'en');
+
+  p.context.__agyPowertools.dispose();
+});
+
+test('disabling all composer and overview UI toggles unmounts residual ring, overview-pin, and native title promotions while keeping enabled=true non-UI features active', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-quiet-ui';
+  const rootMounts = new Map();
+  const docListeners = new Map();
+  let env = null;
+  let stored = {
+    enabled: true,
+    language: 'zh-CN',
+    localizeHostUi: false,
+    compact: false,
+    contextRing: false,
+    speedStats: false,
+    composerQuota: false,
+    composerGitBar: false,
+    composerQuotaHalo: false,
+    composerWorkingBeam: false,
+    timing: false,
+    responseBranch: false,
+    messageEdit: false,
+    fileContextMenu: false,
+    progress: false,
+    overviewQuota: false,
+    keepOverviewOpen: false,
+    pinOverview: false,
+    keepTurnOutline: false,
+    subagentTelemetry: false,
+    externalSubagents: false,
+    efficientIO: true,
+  };
+
+  const makeContainer = () => ({
+    isConnected: true,
+    children: [],
+    syncSiblings() {
+      for (let i = 0; i < this.children.length; i++) {
+        this.children[i].parentElement = this;
+        this.children[i].nextSibling = this.children[i + 1] || null;
+      }
+    },
+    insertBefore(child, before) {
+      const existing = this.children.indexOf(child);
+      if (existing >= 0) this.children.splice(existing, 1);
+      child.isConnected = true;
+      const origRemove = child.remove;
+      child.remove = () => {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        this.syncSiblings();
+        origRemove?.call(child);
+      };
+      const idx = before ? this.children.indexOf(before) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, child);
+      else this.children.push(child);
+      this.syncSiblings();
+    },
+    append(...els) {
+      for (const el of els) this.insertBefore(el, null);
+    },
+  });
+
+  const composerFlex = makeContainer();
+  const composerCard = makeContainer();
+  composerCard.closest = sel => (sel === '.surface-composer-card' ? composerCard : null);
+  const modelBtn = {
+    isConnected: true,
+    textContent: 'Gemini 4 Neon',
+    dataset: {},
+    parentElement: composerFlex,
+    closest: sel => (sel === '.surface-composer-card' ? composerCard : null),
+    getAttribute: k => (k === 'data-testid' ? 'model-selector-trigger' : null),
+  };
+  composerFlex.children.push(modelBtn);
+  composerFlex.syncSiblings();
+
+  const overviewHeaderFlex = makeContainer();
+  const customizeTrigger = {
+    isConnected: true,
+    parentElement: overviewHeaderFlex,
+    dataset: {},
+    getAttribute: k => (k === 'data-testid' ? 'overview-panel-customize-trigger' : null),
+  };
+  overviewHeaderFlex.children.push(customizeTrigger);
+  overviewHeaderFlex.syncSiblings();
+
+  const overviewRowAttrs = new Map([['title', 'Modified Files']]);
+  const overviewRow = {
+    isConnected: true,
+    dataset: {},
+    getAttribute: k => (overviewRowAttrs.has(k) ? overviewRowAttrs.get(k) : null),
+    setAttribute: (k, v) => overviewRowAttrs.set(k, String(v)),
+    hasAttribute: k => overviewRowAttrs.has(k),
+    removeAttribute: k => overviewRowAttrs.delete(k),
+    closest(sel) {
+      if (sel.includes('[data-testid="overview-panel"] [title]')) return overviewRowAttrs.has('title') ? this : null;
+      return null;
+    },
+    getBoundingClientRect: () => ({ left: 900, top: 120, right: 1120, bottom: 144, width: 220, height: 24 }),
+  };
+  const overviewPanel = {
+    isConnected: true,
+    querySelector: sel => (sel === '[data-testid="overview-panel-customize-trigger"]' ? customizeTrigger : null),
+  };
+
+  let efficientIOSet = [];
+  p.context.getComputedStyle = el => ({ display: el === composerFlex ? 'flex' : 'block' });
+  p.context.document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  p.context.document.removeEventListener = (type, fn) => {
+    docListeners.get(type)?.delete(fn);
+  };
+  p.context.document.querySelector = sel => {
+    if (sel === '[data-testid="overview-panel"]') return overviewPanel;
+    return null;
+  };
+  p.context.document.querySelectorAll = sel => {
+    if (sel === '[data-testid="model-selector-trigger"]') return [modelBtn];
+    return [];
+  };
+  p.context.ReactDOM = {
+    createRoot(mount) {
+      const kind = mount.dataset?.agyPowertoolsRoot;
+      if (kind) rootMounts.set(kind, mount);
+      return {
+        render() {},
+        unmount() {
+          if (kind && rootMounts.get(kind) === mount) rootMounts.delete(kind);
+        },
+      };
+    },
+  };
+  p.context.__agyInitialSettings = { ...stored };
+  p.context.__agyPanels = e => { env = e; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyNativeAdapter.setEfficientIO = v => efficientIOSet.push(Boolean(v));
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') {
+        p.context.__agyPowertoolsReceive?.(req.id, { ...stored });
+      } else if (req.method === 'settings.set') {
+        stored = { ...stored, ...req.settings };
+        p.context.__agyPowertoolsReceive?.(req.id, { ...stored });
+      } else {
+        p.context.__agyPowertoolsReceive?.(req.id, {});
+      }
+    });
+  };
+
+  const fire = (type, evt) => {
+    for (const fn of docListeners.get(type) || []) fn(evt);
+  };
+
+  vm.runInContext(source, p.context);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.ok(env);
+
+  // 1. With all composer & overview UI switches off (and localizeHostUi=false), non-UI features remain active
+  //    while zero residual composer ring, overview-pin, or native title mutations occur.
+  assert.equal(efficientIOSet.at(-1), true);
+  assert.equal(rootMounts.has('ring'), false, 'must not mount empty composer ring root when contextRing/speedStats/composerQuota are all off');
+  assert.deepEqual(composerFlex.children, [modelBtn]);
+  assert.equal(rootMounts.has('overview-pin'), false, 'must not mount overview-pin button when all overview enhancements are off');
+  assert.deepEqual(overviewHeaderFlex.children, [customizeTrigger]);
+
+  fire('pointerover', { target: overviewRow });
+  assert.equal(overviewRow.getAttribute('title'), 'Modified Files', 'must not strip native Overview title when localizeHostUi and all Overview UI switches are off');
+  assert.equal(overviewRow.hasAttribute('data-pt-tip'), false);
+  assert.equal(overviewRow.hasAttribute('data-agy-native-title'), false);
+
+  // 2. Enabling composerWorkingBeam alone mounts quota-halo without leaking an empty composer ring root
+  await env.change({ composerWorkingBeam: true });
+  await new Promise(r => setImmediate(r));
+  assert.equal(rootMounts.has('quota-halo'), true);
+  assert.equal(rootMounts.has('ring'), false);
+  await env.change({ composerWorkingBeam: false });
+  await new Promise(r => setImmediate(r));
+  assert.equal(rootMounts.has('quota-halo'), false);
+
+  // 3. Enabling contextRing mounts ring root, then disabling it unmounts ring cleanly from composerFlex
+  await env.change({ contextRing: true });
+  await new Promise(r => setImmediate(r));
+  assert.equal(rootMounts.has('ring'), true);
+  assert.equal(composerFlex.children.length, 2);
+
+  await env.change({ contextRing: false });
+  await new Promise(r => setImmediate(r));
+  assert.equal(rootMounts.has('ring'), false);
+  assert.deepEqual(composerFlex.children, [modelBtn]);
+
+  // 4. Enabling keepOverviewOpen mounts overview-pin and enables title promotion; turning it back off unmounts pin & restores native title
+  await env.change({ keepOverviewOpen: true });
+  await new Promise(r => setImmediate(r));
+  assert.equal(rootMounts.has('overview-pin'), true);
+  assert.equal(overviewHeaderFlex.children.length, 2);
+
+  fire('pointerover', { target: overviewRow });
+  assert.equal(overviewRow.hasAttribute('title'), false);
+  assert.equal(overviewRow.getAttribute('data-agy-native-title'), 'Modified Files');
+
+  await env.change({ keepOverviewOpen: false });
+  await new Promise(r => setImmediate(r));
+  assert.equal(rootMounts.has('overview-pin'), false);
+  assert.deepEqual(overviewHeaderFlex.children, [customizeTrigger]);
+  assert.equal(overviewRow.getAttribute('title'), 'Modified Files', 'disabling last Overview enhancement must restore promoted native titles');
+  assert.equal(overviewRow.hasAttribute('data-pt-tip'), false);
+  assert.equal(overviewRow.hasAttribute('data-agy-native-title'), false);
 
   p.context.__agyPowertools.dispose();
 });
