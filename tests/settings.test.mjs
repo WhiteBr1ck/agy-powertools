@@ -17,6 +17,7 @@ import {
   exportSettingsPayload,
   EXTERNAL_PERMISSIONS,
   EXTERNAL_WORKER_EFFORTS,
+  FILE_REVEAL_CLICK_MODIFIERS,
   formatPromptEnhanceHotkey,
   isValidPromptEnhanceHotkey,
   matchPromptEnhanceHotkey,
@@ -2267,4 +2268,42 @@ test('Issue #470: localizeHostUi defaults true, validates booleans, stays portab
   });
   assert.deepEqual(imported.patch, { localizeHostUi: false });
   assert.equal(store.reset().localizeHostUi, true);
+});
+
+test('fileRevealClickModifier defaults off, validates modifiers, and stays portable across export/import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-reveal-click-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.deepEqual([...FILE_REVEAL_CLICK_MODIFIERS], ['off', 'alt', 'shift', 'alt+shift', 'mod+shift']);
+  assert.equal(DEFAULT_SETTINGS.fileRevealClickModifier, 'off');
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('fileRevealClickModifier'), false);
+  assert.equal(store.get().fileRevealClickModifier, 'off');
+
+  for (const mod of FILE_REVEAL_CLICK_MODIFIERS) {
+    assert.equal(store.set({ fileRevealClickModifier: mod }).fileRevealClickModifier, mod);
+    assert.equal(createSettingsStore(dir).get().fileRevealClickModifier, mod);
+  }
+  store.set({ fileRevealClickModifier: 'alt' });
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const bad of ['', 'ctrl', 'meta', 'cmd', 'option', true, false, 1, null, {}]) {
+    assert.throws(() => store.set({ fileRevealClickModifier: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(exported.settings.fileRevealClickModifier, 'alt');
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { fileRevealClickModifier: 'alt+shift' }
+  });
+  assert.deepEqual(imported.patch, { fileRevealClickModifier: 'alt+shift' });
+  const badImport = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: true, fileRevealClickModifier: 'ctrl' }
+  });
+  assert.deepEqual(badImport.patch, { compact: true });
+  assert.deepEqual(badImport.skippedKeys, ['fileRevealClickModifier']);
+  assert.equal(store.reset().fileRevealClickModifier, 'off');
 });

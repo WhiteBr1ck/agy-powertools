@@ -18317,3 +18317,187 @@ test('Issue #470: syncSettings updates an open Hub window on non-conversation ro
 
   p.context.__agyPowertools.dispose();
 });
+
+test('fileRevealClickModifier intercepts matching modifier+click on chat file links and Files tree entries to reveal in folder', async () => {
+  const flush = async () => {
+    for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  };
+  const p = page(true);
+  const hostCalls = [];
+  const nativeReveals = [];
+  const toasts = [];
+  let env = null;
+  let treeEntryReturn = null;
+  let revealUriReply = req => ({ ok: true, path: '/Users/dev/demo.txt', uri: req.uri.split('#')[0] });
+  const sidebarNav = { isConnected: true, insertBefore(node) { node.isConnected = true; } };
+  p.document.querySelector = sel => (sel === '[data-testid="sidebar-navigation-items"]' ? sidebarNav : null);
+  p.context.um = () => payload => { toasts.push(payload); };
+  p.context.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+    Fragment: 'fragment',
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: fn => { try { fn(); } catch {} },
+    useLayoutEffect: fn => { try { fn(); } catch {} },
+    useRef: init => ({ current: init }),
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+  p.context.ReactDOM = {
+    createRoot: host => ({
+      render(tree) {
+        if (tree && typeof tree.type === 'function' && host.dataset?.agyPowertoolsRoot === 'management') {
+          try { tree.type({ ...(tree.props || {}), children: tree.children }); } catch {}
+        }
+      },
+      unmount() {}
+    })
+  };
+  p.context.electronNative = {
+    async revealInFilePicker(uri) {
+      nativeReveals.push(uri);
+    }
+  };
+  p.context.__agyPlatform = 'darwin';
+  p.context.__agyInitialSettings = { enabled: true, fileContextMenu: true, fileRevealClickModifier: 'off', language: 'en' };
+  p.context.__agyNativeAdapter = {
+    wrap: el => el,
+    installPage: () => true,
+    capabilities: () => ({}),
+    fileTreeEntry: target => (target?.isTreeNode ? treeEntryReturn : null),
+    dispose() {}
+  };
+  p.context.__agyPanels = e => {
+    env = e;
+    return {
+      Page: () => null,
+      Sidebar: () => null,
+      notify: payload => { toasts.push(payload); },
+      dispose() {}
+    };
+  };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    hostCalls.push(req);
+    queueMicrotask(() => {
+      if (req.method === 'file.revealUri') {
+        p.context.__agyPowertoolsReceive?.(req.id, revealUriReply(req));
+      } else if (req.method === 'file.reveal') {
+        p.context.__agyPowertoolsReceive?.(req.id, { ok: true, path: '/Users/dev/demo.txt' });
+      } else if (req.method === 'settings.set') {
+        p.context.__agyPowertoolsReceive?.(req.id, { ...env.options(), ...(req.settings || {}) });
+      } else {
+        p.context.__agyPowertoolsReceive?.(req.id, { enabled: true, fileContextMenu: true, fileRevealClickModifier: 'off', language: 'en' });
+      }
+    });
+  };
+
+  vm.runInContext(source, p.context);
+  await flush();
+
+  const makeLinkNode = (uri, { editable = false, overlay = false } = {}) => {
+    const node = {
+      getAttribute: attr => (attr === 'href' ? uri : null),
+      closest: sel => {
+        if (editable && sel.includes('[contenteditable="true"]')) return node;
+        if (overlay && sel.includes('[data-agy-powertools-root]')) return node;
+        if (sel.includes('a[href^="file://"]') && uri.startsWith('file://')) return node;
+        return null;
+      }
+    };
+    return node;
+  };
+  const dispatchClick = (target, mods = {}) => {
+    let prevented = false, stopped = false, immediateStopped = false;
+    const ev = {
+      target,
+      button: 0,
+      altKey: false,
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      ...mods,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+      stopImmediatePropagation() { immediateStopped = true; }
+    };
+    for (const fn of p.callbacks.get('click') || []) fn(ev);
+    return { prevented, stopped, immediateStopped };
+  };
+
+  const chatLink = makeLinkNode('file:///Users/dev/demo.txt#L12');
+
+  // 1. Default 'off' never intercepts Option+Click
+  const offRes = dispatchClick(chatLink, { altKey: true });
+  await flush();
+  assert.equal(offRes.prevented, false);
+  assert.deepEqual(nativeReveals, []);
+
+  // 2. 'alt' on macOS intercepts Option+Click and calls native reveal
+  await env.change({ fileRevealClickModifier: 'alt' });
+  const altRes = dispatchClick(chatLink, { altKey: true });
+  await flush();
+  assert.equal(altRes.prevented, true);
+  assert.equal(altRes.stopped, true);
+  assert.equal(altRes.immediateStopped, true);
+  assert.deepEqual(nativeReveals, ['file:///Users/dev/demo.txt']);
+
+  // 3. Plain click, extra modifiers, secondary button, web links, editable, and overlays are ignored
+  assert.equal(dispatchClick(chatLink).prevented, false);
+  assert.equal(dispatchClick(chatLink, { altKey: true, shiftKey: true }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { altKey: true, metaKey: true }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { altKey: true, button: 2 }).prevented, false);
+  assert.equal(dispatchClick(makeLinkNode('https://example.com'), { altKey: true }).prevented, false);
+  assert.equal(dispatchClick(makeLinkNode('file:///Users/dev/edit.txt', { editable: true }), { altKey: true }).prevented, false);
+  assert.equal(dispatchClick(makeLinkNode('file:///Users/dev/menu.txt', { overlay: true }), { altKey: true }).prevented, false);
+  await flush();
+  assert.deepEqual(nativeReveals, ['file:///Users/dev/demo.txt']);
+
+  // 4. Files tree entry also reveals on matching modifier+click
+  treeEntryReturn = { uri: 'file:///Users/dev/tree.ts', isDirectory: false };
+  const treeNode = { isTreeNode: true, getAttribute: () => null, closest: () => null };
+  const treeRes = dispatchClick(treeNode, { altKey: true });
+  await flush();
+  assert.equal(treeRes.prevented, true);
+  assert.deepEqual(nativeReveals, ['file:///Users/dev/demo.txt', 'file:///Users/dev/tree.ts']);
+
+  // 5. 'shift', 'alt+shift', and 'mod+shift' match exact modifiers per platform
+  await env.change({ fileRevealClickModifier: 'shift' });
+  assert.equal(dispatchClick(chatLink, { altKey: true }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { shiftKey: true }).prevented, true);
+  await flush();
+  assert.equal(nativeReveals.length, 3);
+
+  await env.change({ fileRevealClickModifier: 'alt+shift' });
+  assert.equal(dispatchClick(chatLink, { altKey: true }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { altKey: true, shiftKey: true }).prevented, true);
+  await flush();
+  assert.equal(nativeReveals.length, 4);
+
+  await env.change({ fileRevealClickModifier: 'mod+shift' });
+  // On macOS, mod = metaKey (Cmd), not ctrlKey
+  assert.equal(dispatchClick(chatLink, { ctrlKey: true, shiftKey: true }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { metaKey: true, shiftKey: true }).prevented, true);
+  await flush();
+  assert.equal(nativeReveals.length, 5);
+
+  // On Windows, mod = ctrlKey, not metaKey
+  p.context.__agyPlatform = 'win32';
+  assert.equal(dispatchClick(chatLink, { metaKey: true, shiftKey: true }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { ctrlKey: true, shiftKey: true }).prevented, true);
+  await flush();
+  assert.equal(nativeReveals.length, 6);
+
+  // 6. Disabling fileContextMenu disables click shortcut interception
+  await env.change({ fileContextMenu: false, fileRevealClickModifier: 'alt' });
+  assert.equal(dispatchClick(chatLink, { altKey: true }).prevented, false);
+  await flush();
+  assert.equal(nativeReveals.length, 6);
+
+  // 7. Reveal failure surfaces toast error without unhandled rejection
+  await env.change({ fileContextMenu: true, fileRevealClickModifier: 'alt' });
+  revealUriReply = () => ({ ok: false, error: 'SSH 远端文件暂不支持在本地直接打开' });
+  assert.equal(dispatchClick(chatLink, { altKey: true }).prevented, true);
+  await flush();
+  assert.ok(toasts.some(t => t.tag === 'agy-file-action-error' && /SSH/.test(t.message)));
+
+  p.context.__agyPowertools.dispose();
+});
