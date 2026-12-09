@@ -404,7 +404,11 @@ function buildStillRunningPayload(sessionId, worker = null, job = null, wakeInfo
 function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
   const turns = Array.isArray(session?.turns) ? session.turns : [];
   const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
-  const status = session?.status || worker?.status || 'completed';
+  const sessionStatus = typeof session?.status === 'string' ? session.status : '';
+  const workerStatus = typeof worker?.status === 'string' ? worker.status : '';
+  const status = (sessionStatus && sessionStatus !== 'running')
+    ? sessionStatus
+    : (workerStatus || sessionStatus || 'completed');
   const ok = status === 'completed';
   const backend = session?.backend
     || worker?.backend
