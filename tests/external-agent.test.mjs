@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -4624,4 +4625,229 @@ test('Issue #422: externalAllowModelOverride locks configured target and effort 
   assert.equal(/gpt-6\.2-astra/i.test(skillText), false);
   assert.match(skillText, /omit `target` and `reasoningEffort`/i);
   assert.match(skillText, /Allow main chat to override model & effort/);
+});
+
+test('Issue #496: dead host external workers reconcile to disk, unblock abort/clear/delete/continue, and preserve completed sessions', async () => {
+  const tmp = makeTempDir('agy-ext-dead-host-');
+  try {
+    const dataDir = join(tmp.dir, 'data');
+    const ws = join(tmp.dir, 'ws');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(ws, { recursive: true });
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalPermission: 'read-only'
+    }), 'utf8');
+
+    const liveDir = join(dataDir, 'external-workers', 'live-status');
+    const sessionsDir = join(dataDir, 'external-workers', 'sessions');
+    const abortDir = join(dataDir, 'external-workers', 'abort');
+    mkdirSync(liveDir, { recursive: true });
+    mkdirSync(sessionsDir, { recursive: true });
+    mkdirSync(abortDir, { recursive: true });
+
+    const deadPid = 999_991;
+    let clock = 5_000_000;
+    const service = createExternalAgentService({
+      dataDir,
+      home: tmp.dir,
+      now: () => clock,
+      listCodexModelsFn: async () => ({ available: true, path: 'fake-codex', defaultModel: 'gpt-test', models: [] }),
+      runCodexExecFn: async () => ({ ok: true, text: 'Resumed ok', threadId: 'thread_resumed', durationMs: 25 })
+    });
+
+    const writeZombie = (sessionId, { pid = deadPid, liveStatus = 'running', sessionStatus = 'running', withAbortMarker = false, includeLive = true, includeSession = true, turns } = {}) => {
+      const startedAt = clock - 120_000;
+      const updatedAt = clock - 110_000;
+      if (includeLive) {
+        writeFileSync(join(liveDir, `${sessionId}.json`), JSON.stringify({
+          updatedAt,
+          record: {
+            sessionId,
+            runId: `run_${sessionId}`,
+            pid,
+            backend: 'codex',
+            role: 'Zombie Codex',
+            target: 'codex::gpt-test',
+            cwd: ws,
+            permission: 'read-only',
+            status: liveStatus,
+            phase: liveStatus === 'running' ? 'running' : liveStatus,
+            step: 1,
+            startedAt,
+            updatedAt,
+            finishedAt: liveStatus === 'running' ? null : updatedAt,
+            durationMs: 0,
+            error: ''
+          }
+        }), 'utf8');
+      }
+      if (includeSession) {
+        writeFileSync(join(sessionsDir, `${sessionId}.json`), JSON.stringify({
+          version: 2,
+          backend: 'codex',
+          sessionId,
+          runId: `run_${sessionId}`,
+          role: 'Zombie Codex',
+          target: 'codex::gpt-test',
+          codexThreadId: 'thread_existing',
+          cwd: ws,
+          permission: 'read-only',
+          status: sessionStatus,
+          phase: sessionStatus === 'running' ? 'running' : sessionStatus,
+          step: 1,
+          startedAt,
+          updatedAt,
+          finishedAt: sessionStatus === 'running' ? null : updatedAt,
+          durationMs: sessionStatus === 'completed' ? 4200 : 0,
+          turns: turns || [
+            { status: 'completed', prompt: 'Turn 0', startedAt: startedAt - 3_600_000, finishedAt: startedAt - 3_595_000, durationMs: 5000, finalText: 'Done 0' },
+            { status: sessionStatus, prompt: 'Turn 1', startedAt, updatedAt, finishedAt: sessionStatus === 'running' ? null : updatedAt, durationMs: 0, error: '' }
+          ]
+        }), 'utf8');
+      }
+      if (withAbortMarker) {
+        writeFileSync(join(abortDir, `${sessionId}.abort`), JSON.stringify({ sessionId, abortedAt: updatedAt, byPid: deadPid }), 'utf8');
+      }
+    };
+
+    // 1. Exact Issue #496 flow: dead PID -> getWorkerStatus reconciles to stale -> abort leaves no orphan marker -> clearRecentWorkers removes both files
+    const staleId = 'codex_dead_stale';
+    writeZombie(staleId);
+    const snap1 = service.getWorkerStatus();
+    assert.deepEqual(snap1.active, []);
+    assert.equal(snap1.recent.length, 1);
+    assert.equal(snap1.recent[0].sessionId, staleId);
+    assert.equal(snap1.recent[0].status, 'stale');
+    assert.equal(snap1.recent[0].finishedAt, clock);
+    assert.equal(snap1.recent[0].durationMs, 15000, 'multi-turn durationMs sums turn durations instead of including idle gaps');
+
+    const persistedLive1 = JSON.parse(readFileSync(join(liveDir, `${staleId}.json`), 'utf8')).record;
+    assert.equal(persistedLive1.status, 'stale');
+    assert.equal(persistedLive1.finishedAt, clock);
+
+    const detail1 = service.getSessionDetail({ sessionId: staleId });
+    assert.equal(detail1.ok, true);
+    assert.equal(detail1.session.status, 'stale');
+    assert.equal(detail1.session.turns[0].status, 'completed');
+    assert.equal(detail1.session.turns[1].status, 'stale');
+    assert.equal(detail1.session.turns[1].finishedAt, clock);
+
+    const abortAfterStale = service.abortWorker({ sessionId: staleId });
+    assert.equal(abortAfterStale.ok, true);
+    assert.equal(existsSync(join(abortDir, `${staleId}.abort`)), false, 'aborting an already terminal worker must not leave an orphan .abort file');
+
+    const cleared1 = service.clearRecentWorkers();
+    assert.equal(cleared1.ok, true);
+    assert.equal(cleared1.clearedCount, 1);
+    assert.equal(cleared1.deletedFiles, 1);
+    assert.deepEqual(cleared1.active, []);
+    assert.equal(existsSync(join(liveDir, `${staleId}.json`)), false);
+    assert.equal(existsSync(join(sessionsDir, `${staleId}.json`)), false);
+
+    // 2. Clicking Stop (abortWorker) directly on a dead-host worker reconciles both files to aborted without leaving an orphan .abort marker
+    const directAbortId = 'codex_dead_abort';
+    writeZombie(directAbortId, { withAbortMarker: true });
+    const abortRes = service.abortWorker({ sessionId: directAbortId });
+    assert.equal(abortRes.ok, true);
+    assert.equal(abortRes.reconciled, true);
+    assert.equal(abortRes.status, 'aborted');
+    assert.equal(existsSync(join(abortDir, `${directAbortId}.abort`)), false);
+    assert.equal(JSON.parse(readFileSync(join(liveDir, `${directAbortId}.json`), 'utf8')).record.status, 'aborted');
+    assert.equal(JSON.parse(readFileSync(join(sessionsDir, `${directAbortId}.json`), 'utf8')).status, 'aborted');
+    assert.equal(JSON.parse(readFileSync(join(sessionsDir, `${directAbortId}.json`), 'utf8')).turns[1].status, 'aborted');
+
+    // 3. Pre-existing .abort marker + dead host reconciles to aborted on getWorkerStatus and cleans up the marker
+    const markedAbortId = 'codex_marked_abort';
+    writeZombie(markedAbortId, { withAbortMarker: true });
+    const snap3 = service.getWorkerStatus({ sessionId: markedAbortId });
+    assert.equal(snap3.ok, true);
+    assert.equal(snap3.worker.status, 'aborted');
+    assert.deepEqual(snap3.active, []);
+    assert.equal(existsSync(join(abortDir, `${markedAbortId}.abort`)), false);
+
+    // 4. Reused process.pid (without live in-process controller) reconciles cleanly and unblocks deleteSession / continueWorker
+    const reusedPidId = 'codex_reused_self_pid';
+    writeZombie(reusedPidId, { pid: process.pid });
+    const continued = await service.continueWorker({ sessionId: reusedPidId, prompt: 'Continue after crash', cwd: ws });
+    assert.equal(continued.ok, true, continued.error);
+    assert.equal(continued.status, 'completed');
+    assert.equal(service.getSessionDetail({ sessionId: reusedPidId }).session.runId, continued.runId);
+
+    const reusedPidDelId = 'codex_reused_self_pid_del';
+    writeZombie(reusedPidDelId, { pid: process.pid });
+    const delRes = service.deleteSession({ sessionId: reusedPidDelId });
+    assert.equal(delRes.ok, true);
+    assert.equal(delRes.deleted, true);
+
+    // 5. Orphan running sessions/<id>.json (no live-status entry) reconciles on getSessionDetail and abortWorker
+    const orphanDetailId = 'codex_orphan_detail';
+    writeZombie(orphanDetailId, { includeLive: false });
+    const orphanDetail = service.getSessionDetail({ sessionId: orphanDetailId });
+    assert.equal(orphanDetail.ok, true);
+    assert.equal(orphanDetail.session.status, 'stale');
+    assert.equal(JSON.parse(readFileSync(join(sessionsDir, `${orphanDetailId}.json`), 'utf8')).status, 'stale');
+
+    const orphanAbortId = 'codex_orphan_abort';
+    writeZombie(orphanAbortId, { includeLive: false });
+    const orphanAbort = service.abortWorker({ sessionId: orphanAbortId });
+    assert.equal(orphanAbort.ok, true);
+    assert.equal(orphanAbort.reconciled, true);
+    assert.equal(orphanAbort.status, 'aborted');
+    assert.equal(JSON.parse(readFileSync(join(sessionsDir, `${orphanAbortId}.json`), 'utf8')).status, 'aborted');
+
+    // 6. Session that already persisted completed right before host crash adopts completed instead of clobbering to stale
+    const completedRaceId = 'codex_completed_race';
+    writeZombie(completedRaceId, { liveStatus: 'running', sessionStatus: 'completed' });
+    const snapRace = service.getWorkerStatus({ sessionId: completedRaceId });
+    assert.equal(snapRace.ok, true);
+    assert.equal(snapRace.worker.status, 'completed');
+    assert.equal(JSON.parse(readFileSync(join(liveDir, `${completedRaceId}.json`), 'utf8')).record.status, 'completed');
+
+    const resumedId = 'codex_crashed_before_persist';
+    writeZombie(resumedId, { sessionStatus: 'completed' });
+    const oldSessionFile = join(sessionsDir, `${resumedId}.json`);
+    const oldSession = readFileSync(oldSessionFile, 'utf8');
+    const resumedLiveFile = join(liveDir, `${resumedId}.json`);
+    const resumedLive = JSON.parse(readFileSync(resumedLiveFile, 'utf8'));
+    resumedLive.record.runId = 'run_second_turn';
+    resumedLive.record.updatedAt += 1000;
+    writeFileSync(resumedLiveFile, JSON.stringify(resumedLive));
+
+    const deadRun = service.getWorkerStatus({ sessionId: resumedId }).worker;
+    assert.equal(deadRun.runId, 'run_second_turn');
+    assert.equal(deadRun.status, 'stale');
+    assert.match(deadRun.error, /host process exited/);
+    assert.equal(JSON.parse(readFileSync(resumedLiveFile, 'utf8')).record.status, 'stale');
+    assert.equal(readFileSync(oldSessionFile, 'utf8'), oldSession, 'The prior completed turn is preserved');
+  } finally {
+    tmp.clean();
+  }
+});
+
+test('dead host reconciliation skips unsafe IDs in both legacy worker lists before writing', t => {
+  const { dir: dataDir, clean } = makeTempDir('agy-ext-legacy-id-');
+  t.after(clean);
+  const workersDir = join(dataDir, 'external-workers');
+  const liveDir = join(workersDir, 'live-status');
+  const sessionsDir = join(workersDir, 'sessions');
+  mkdirSync(liveDir, { recursive: true });
+  mkdirSync(sessionsDir);
+  const invalidIds = ['bad id', 'abc', '../invalid', '..\\invalid', 1234, ' padded_id '];
+  const validId = 'valid_legacy_worker';
+  const record = { status: 'running', pid: process.pid, startedAt: 1000, updatedAt: 2000 };
+  const legacy = {
+    active: [...invalidIds, validId].map(sessionId => ({ ...record, sessionId })),
+    recent: invalidIds.map(sessionId => ({ ...record, status: 'completed', sessionId }))
+  };
+  writeFileSync(join(workersDir, 'live-status.json'), JSON.stringify(legacy));
+
+  const service = createExternalAgentService({ dataDir, now: () => 3000 });
+  const snapshot = service.getWorkerStatus();
+  assert.deepEqual(snapshot.active, []);
+  assert.deepEqual(snapshot.recent.map(worker => [worker.sessionId, worker.status]), [[validId, 'stale']]);
+  assert.deepEqual(readdirSync(liveDir), [`${validId}.json`]);
+  assert.deepEqual(readdirSync(sessionsDir), []);
+  assert.deepEqual(readdirSync(workersDir).sort(), ['live-status', 'live-status.json', 'sessions']);
 });
