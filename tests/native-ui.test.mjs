@@ -223,6 +223,45 @@ test('不存在或格式错误的字体明确报错，不保存、不覆盖已�
   p.context.__agyPowertools.dispose();
 });
 
+test('代码字体可单独或与本地字体同时生效，并在禁用、清空或卸载时清理', async () => {
+  const p = fontPage();
+  await new Promise(resolve => setImmediate(resolve));
+  const densityCss = p.nodes.find(el => el.dataset?.agyDensityStyle === '')?.textContent || '';
+  assert.match(densityCss, /html\[data-agy-custom-code-font\] body\{--font-mono:var\(--agy-custom-code-font\),ui-monospace,monospace!important/);
+  await p.env.change({ customCodeFont: 'Maple Mono NF CN' });
+  assert.equal(p.properties.get('--agy-custom-code-font'), '"Maple Mono NF CN"');
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-custom-code-font'), true);
+  assert.equal(p.properties.has('--agy-custom-font'), false);
+  await p.env.change({ customFont: 'Maple Mono NF CN' });
+  assert.equal(p.properties.get('--agy-custom-font'), '"Maple Mono NF CN"');
+  assert.equal(p.properties.get('--agy-custom-code-font'), '"Maple Mono NF CN"');
+  await p.env.change({ enabled: false });
+  assert.equal(p.properties.has('--agy-custom-code-font'), false);
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-custom-code-font'), false);
+  await p.env.change({ enabled: true });
+  assert.equal(p.properties.get('--agy-custom-code-font'), '"Maple Mono NF CN"');
+  await p.env.change({ customCodeFont: '' });
+  assert.equal(p.properties.has('--agy-custom-code-font'), false);
+  await p.env.change({ customCodeFont: 'Maple Mono NF CN' });
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.properties.has('--agy-custom-code-font'), false);
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-custom-code-font'), false);
+});
+
+test('不存在或格式错误的代码字体明确报错，不保存且不覆盖已生效字体', async () => {
+  const p = fontPage({ customCodeFont: 'Maple Mono NF CN' });
+  await new Promise(resolve => setImmediate(resolve));
+  for (const customCodeFont of ['Missing Font', 'Maple\nMono', 'Inter;serif', 123]) {
+    await p.env.change({ customCodeFont });
+    assert.match(p.env.customCodeFontError(), /字体/);
+    assert.equal(p.writes.length, 0);
+    assert.equal(p.properties.get('--agy-custom-code-font'), '"Maple Mono NF CN"');
+  }
+  await p.env.change({ customCodeFont: '' });
+  assert.equal(p.env.settingsError(), '');
+  p.context.__agyPowertools.dispose();
+});
+
 test('旧设置中的字体在本机不可用时显示错误，清空后可以恢复', async () => {
   const p = fontPage({ customFont: 'Missing Font' });
   await new Promise(resolve => setImmediate(resolve));

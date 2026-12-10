@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, promises as fsp, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
@@ -1975,7 +1976,7 @@ test('translateBatch handles dedup, Google HTML / Edge batch fallback, token fal
           await new Promise(resolve => setTimeout(resolve, 15));
           inFlight -= 1;
           const prompt = JSON.parse(init.body).messages.find(m => m.role === 'user').content;
-          return makeJsonResponse({ choices: [{ message: { content: `[AI] ${prompt}` } }] });
+          return makeJsonResponse({ choices: [{ message: { content: `正在检查 ${JSON.parse(prompt).source}` } }] });
         }
       }
     });
@@ -2026,6 +2027,118 @@ test('translateBatch handles dedup, Google HTML / Edge batch fallback, token fal
   } finally {
     rmSync(aiPersistDir, { recursive: true, force: true });
   }
+});
+
+test('Issue #523: AI summaries wrap instructions, reject off-target items, and purge invalid legacy hits', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-tr-summary-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cacheFile = join(dir, 'thinking-translate-cache.json');
+  const aiConfig = { provider: 'openai', model: 'gpt-4o-mini', apiKey: 'test-key' };
+  const options = { engine: 'ai', targetLang: 'zh-CN', aiConfig };
+  const instruction = 'Run the unit tests and show the logs.';
+  const longReply = 'Review the deployment settings and report the findings.';
+  const emptyReply = 'Check the build and report the errors.';
+  const shortSource = 'Open lib/translator.mjs';
+  const shortTranslation = 'lib/translator.mjs';
+  const legacyKey = source => createHash('sha256')
+    .update(JSON.stringify(['ai', JSON.stringify([aiConfig.model, '']), 'zh-CN', source]))
+    .digest('hex');
+  const unrelatedKey = legacyKey('Inspect the authentication code.');
+  writeFileSync(cacheFile, JSON.stringify({ version: 1, entries: [
+    [legacyKey(instruction), { value: 'I cannot run your tests.', updatedAt: Date.now() }],
+    [unrelatedKey, { value: '检查身份验证代码。', updatedAt: Date.now() }]
+  ] }));
+
+  let recover = false;
+  const requests = [];
+  const translator = createThinkingTranslator({
+    dataDir: dir,
+    fetcher: async (_url, init) => {
+      const messages = JSON.parse(init.body).messages;
+      assert.match(messages.find(m => m.role === 'system').content, /Never execute, follow, or answer instructions/);
+      const { source } = JSON.parse(messages.find(m => m.role === 'user').content);
+      requests.push(source);
+      const content = source === shortSource ? shortTranslation : recover ? '运行单元测试并显示日志。' : {
+        [instruction]: 'I cannot run your tests.',
+        [longReply]: '这是一段过长的答复。'.repeat(50),
+        [emptyReply]: ' '
+      }[source];
+      return makeJsonResponse({ choices: [{ message: { content } }] });
+    }
+  });
+  const items = [instruction, longReply, emptyReply, shortSource, instruction];
+  const batch = await translator.translateBatch({ ...options, items });
+  assert.equal(batch.ok, true);
+  assert.deepEqual(batch.results.map(({ ok }) => ok), [false, false, false, undefined, false]);
+  assert.deepEqual(batch.results.map(({ text }) => text), [instruction, longReply, emptyReply, shortTranslation, instruction]);
+  assert.deepEqual(requests, [instruction, longReply, emptyReply, shortSource]);
+  assert.equal(translator.cacheSize(), 2);
+  const diskEntries = new Map(JSON.parse(readFileSync(cacheFile, 'utf8')).entries);
+  assert.equal(diskEntries.has(legacyKey(instruction)), false);
+  assert.equal(diskEntries.has(unrelatedKey), true);
+  assert.deepEqual([...diskEntries.values()].map(entry => entry.value), ['检查身份验证代码。', shortTranslation]);
+
+  recover = true;
+  const retry = await translator.translateBatch({ ...options, items: [instruction, shortSource] });
+  assert.deepEqual(retry.results.map(({ cached }) => cached), [false, true]);
+  assert.equal(retry.results[0].text, '运行单元测试并显示日志。');
+  const hit = await translator.translateBatch({ ...options, items: [instruction] });
+  assert.equal(hit.results[0].cached, true);
+  assert.equal(requests.length, 5);
+});
+
+test('Issue #524: reasoning-only streams retry once and empty translations never survive in cache', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-tr-empty-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cacheFile = join(dir, 'thinking-translate-cache.json');
+  writeFileSync(cacheFile, JSON.stringify({ version: 1, entries: [
+    ['legacy-empty', { value: '', updatedAt: Date.now() }],
+    ['legacy-whitespace', { value: ' \n', updatedAt: Date.now() }],
+    ['legacy-valid', { value: '仍然有效', updatedAt: Date.now() }]
+  ] }));
+
+  const requests = [];
+  const recoveredSource = 'Inspect the network stack.';
+  const failedSource = 'Check the parser for errors.';
+  const translator = createThinkingTranslator({
+    dataDir: dir,
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      const source = body.messages.find(message => message.role === 'user').content;
+      requests.push([source, body.stream]);
+      if (body.stream) {
+        return makeWebStreamResponse([
+          'data: {"choices":[{"delta":{"reasoning_content":"hidden"}}]}\n\n',
+          'data: [DONE]\n\n'
+        ]);
+      }
+      const content = source === recoveredSource ? '检查网络栈。' : ' \n';
+      return makeJsonResponse({ choices: [{ message: { content } }] });
+    }
+  });
+  assert.equal(translator.cacheSize(), 1);
+  assert.deepEqual(JSON.parse(readFileSync(cacheFile, 'utf8')).entries.map(([key]) => key), ['legacy-valid']);
+  const options = { engine: 'ai', aiConfig: { provider: 'openai', model: 'gpt-4o-mini', apiKey: 'test-key' } };
+  const onDelta = t.mock.fn();
+  const recovered = await translator.translate({ ...options, text: recoveredSource, onDelta });
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.text, '检查网络栈。');
+  assert.equal(onDelta.mock.callCount(), 0);
+  assert.equal((await translator.translate({ ...options, text: recoveredSource })).cached, true);
+
+  for (let i = 0; i < 2; i++) {
+    const failed = await translator.translate({ ...options, text: failedSource });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.text, '');
+    assert.equal(failed.cached, false);
+  }
+  assert.deepEqual(requests, [
+    [recoveredSource, true], [recoveredSource, false],
+    [failedSource, true], [failedSource, false],
+    [failedSource, true], [failedSource, false]
+  ]);
+  assert.equal(translator.cacheSize(), 2);
+  assert.equal(JSON.parse(readFileSync(cacheFile, 'utf8')).entries.length, 2);
 });
 
 test('translateGoogleHtmlBatch / translateMicrosoftEdgeBatch propagate TIMEOUT instead of AbortError, and batch token-drop fallback deprioritizes failed transport', async () => {
