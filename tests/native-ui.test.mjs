@@ -17204,8 +17204,8 @@ test('Issue #390: keepTurnOutline attaches native-only hover tips when Antigravi
       ? {
           conversationId: 'conv-outline-390',
           turns: [
-            { turnNumber: 1, stepIndex: 0, promptTitle: '修复大纲悬停提示' },
-            { turnNumber: 2, stepIndex: 3, promptTitle: '补充单元测试' }
+            { turnNumber: 1, stepIndexStart: 0, stepIndexEnd: 2, promptTitle: '修复大纲悬停提示' },
+            { turnNumber: 2, stepIndexStart: 3, stepIndexEnd: 5, promptTitle: '补充单元测试' }
           ],
           requests: [], totals: { costUsd: 0 }, context: { currentTokens: 0, limit: 1000000, ratio: 0 }, settings
         }
@@ -17227,6 +17227,15 @@ test('Issue #390: keepTurnOutline attaches native-only hover tips when Antigravi
   assert.equal(turnBtn1.getAttribute('data-pt-tip'), '1. 修复大纲悬停提示');
   assert.equal(turnBtn1.getAttribute('data-pt-tip-place'), 'right');
   assert.equal(turnBtn2.getAttribute('data-pt-tip'), '2. 补充单元测试');
+
+  // 1b. A 0-based data-turn-index names the turn at that position, not the turn with that number
+  const indexBtn0 = makeBtn({ 'aria-label': 'Turn 1', 'data-turn-index': '0', 'data-trigger-disabled': '' });
+  const indexBtn1 = makeBtn({ 'aria-label': 'Turn 2', 'data-turn-index': '1', 'data-trigger-disabled': '' });
+  navButtons = [indexBtn0, indexBtn1];
+  attrObservers.at(-1).trigger();
+  flushTimers();
+  assert.equal(indexBtn0.getAttribute('data-pt-tip'), '1. 修复大纲悬停提示');
+  assert.equal(indexBtn1.getAttribute('data-pt-tip'), '2. 补充单元测试');
 
   // 2. Chapter mode combines native aria-label with the chapter's first turn preview
   navButtons = [chapterBtn];
