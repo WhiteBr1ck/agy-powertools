@@ -77,6 +77,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-nooa-context",
+      "name": "agy-powertools-mods-nooa-context",
+      "author": "luw2007",
+      "repoUrl": "https://github.com/luw2007/nooa-context",
+      "releasesUrl": "https://github.com/luw2007/nooa-context/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "零依赖、缓存安全的模型驱动上下文治理与量化遥测插件（动态 TTL 估算、SQLite FTS5 归档、零 token 斜杠命令与无损接力）。",
+        "en": "Zero-dependency, cache-safe model-driven context governance and telemetry plugin (dynamic TTL estimation, SQLite FTS5 archiving, zero-token slash commands, and clean relay)."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册 PreInvocation Hook、本地 MCP 服务与右侧遥测 Sidecar；只读会话 transcript，读写本插件独立 SQLite 数据库与设置，仅连接本机 Antigravity 语言服务用于会话接力，零外网请求，不修改 app.asar、Powertools 文件或系统钥匙串。",
+        "en": "Independently maintained by the community. Registers a PreInvocation hook, local MCP server, and right-pane telemetry Sidecar; reads transcripts read-only, writes only its own SQLite DB and settings, contacts only the local Antigravity language server for relay, makes zero outbound network requests, and never touches app.asar, Powertools files, or OS keyrings."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
