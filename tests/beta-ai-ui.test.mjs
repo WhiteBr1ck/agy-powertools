@@ -1131,7 +1131,7 @@ test('Composer ghost text triggers only on running -> idle when empty, hides nat
   assert.ok(ghost);
   assert.equal(ghost.getAttribute('data-agy-powertools-root'), 'beta-ghost');
   assert.equal(ghost.querySelector('.agy-beta-ghost-label')?.textContent, '顺便补充一下单元测试');
-  assert.equal(ghost.querySelector('kbd.agy-ghost-tab')?.textContent, 'Tab');
+  assert.equal(ghost.querySelector('button.agy-ghost-tab')?.textContent, 'Tab');
   assert.equal(ghost.style.fontSize, '14px');
   assert.equal(ghost.style.paddingLeft, '12px');
   // Lexical editor DOM was NOT mutated while idle
@@ -1698,7 +1698,7 @@ test('Accepting via Tab and deleting back to empty restores cached suggestion wi
   assert.ok(ghost);
   assert.equal(ghost.getAttribute('data-agy-ghost-phase'), 'ready');
   assert.equal(ghost.querySelector('.agy-beta-ghost-label')?.textContent, '顺便补充一下单元测试');
-  assert.equal(ghost.querySelector('kbd.agy-ghost-tab')?.textContent, 'Tab');
+  assert.equal(ghost.querySelector('button.agy-ghost-tab')?.textContent, 'Tab');
 
   // Paste hides ghost immediately; deleting back to empty restores it again with 0 extra RPCs
   document.dispatchEvent({ type: 'paste', target: editor });
@@ -1947,7 +1947,7 @@ test('Loading ghost stays inline, ignores Tab, rotates without repeats, and rest
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
 
-  // At 160ms: loading overlay appears with phase="loading" and NO <kbd>Tab</kbd>
+  // At 160ms: loading overlay appears with phase="loading" and NO the Tab button
   timers.advance(1);
   assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
   const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
@@ -1960,7 +1960,7 @@ test('Loading ghost stays inline, ignores Tab, rotates without repeats, and rest
   assert.ok(overlay);
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'loading');
   assert.equal(overlay.getAttribute('aria-hidden'), 'true');
-  assert.equal(overlay.querySelector('kbd.agy-ghost-tab'), null);
+  assert.equal(overlay.querySelector('button.agy-ghost-tab'), null);
   const firstPhrase = overlay.querySelector('.agy-beta-ghost-label')?.textContent || '';
   assert.ok(firstPhrase.length > 0);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(firstPhrase), false);
@@ -1990,7 +1990,7 @@ test('Loading ghost stays inline, ignores Tab, rotates without repeats, and rest
     prevPhrase = nextPhrase;
   }
 
-  // Resolving RPC transitions cleanly to phase="ready" with <kbd>Tab</kbd> and clears all loading timers
+  // Resolving RPC transitions cleanly to phase="ready" with the Tab button and clears all loading timers
   pending.resolve({ ok: true, suggestion: '跑一下全量测试' });
   await flushMicrotasks();
   assert.equal(timers.pendingCount(), 0);
@@ -1999,7 +1999,7 @@ test('Loading ghost stays inline, ignores Tab, rotates without repeats, and rest
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'ready');
   assert.equal(overlay.querySelector('.agy-beta-ghost-label')?.textContent, '跑一下全量测试');
   assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
-  assert.equal(overlay.querySelector('kbd.agy-ghost-tab')?.textContent, 'Tab');
+  assert.equal(overlay.querySelector('button.agy-ghost-tab')?.textContent, 'Tab');
 
   // Empty resolution during loading removes loading overlay cleanly so native placeholder returns
   assistantEl.textContent = 'Scheduler tests green.';
@@ -3699,10 +3699,10 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   assert.ok(ghost);
   assert.equal(ghost.hasAttribute('aria-hidden'), false, 'overlay wrapper must not set aria-hidden when hosting interactive refresh button');
   assert.equal(ghost.querySelector('.agy-beta-ghost-label')?.getAttribute('aria-hidden'), 'true');
-  const tabTrigger = ghost.querySelector('kbd.agy-ghost-tab');
+  const tabTrigger = ghost.querySelector('button.agy-ghost-tab');
   assert.ok(tabTrigger);
   assert.equal(tabTrigger.hasAttribute('aria-hidden'), false, 'interactive Tab accept trigger must not set aria-hidden');
-  assert.equal(tabTrigger.getAttribute('role'), 'button');
+  assert.equal(tabTrigger.getAttribute('type'), 'button');
   assert.equal(tabTrigger.getAttribute('data-testid'), 'agy-predict-accept-trigger');
   assert.equal(tabTrigger.getAttribute('aria-label'), '点击或按 Tab 填入建议');
   assert.equal(tabTrigger.getAttribute('title'), '点击或按 Tab 填入建议');
@@ -3964,11 +3964,17 @@ test('Composer prediction [Tab] badge darkens on hover and clicking it accepts t
 
   let tabBtn = editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]');
   assert.ok(tabBtn);
-  assert.equal(tabBtn.tagName, 'KBD');
-  assert.equal(tabBtn.getAttribute('role'), 'button');
-  assert.equal(tabBtn.getAttribute('tabindex'), '-1');
+  assert.equal(tabBtn.tagName, 'BUTTON');
+  assert.equal(tabBtn.getAttribute('type'), 'button');
+  assert.equal(tabBtn.hasAttribute('tabindex'), false);
   assert.equal(tabBtn.hasAttribute('aria-hidden'), false);
   assert.equal(tabBtn.textContent, 'Tab');
+  for (const [type, key] of [['keydown', 'Enter'], ['keyup', ' ']]) {
+    const event = { type, key };
+    tabBtn.dispatchEvent(event);
+    assert.equal(event.propagationStopped, true);
+    assert.equal(event.defaultPrevented, false, 'native button activation must still run');
+  }
 
   for (const eventType of ['mousedown', 'pointerdown']) {
     let prevented = false;
@@ -3999,6 +4005,7 @@ test('Composer prediction [Tab] badge darkens on hover and clicking it accepts t
   assert.deepEqual(inserted, [{ cmd: 'insertText', val: '顺便跑一下单元测试' }]);
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  const staleButton = tabBtn;
 
   // Case 2: Clicking [Tab] while editor is NOT focused focuses editor and still accepts,
   // whereas pressing Tab while unfocused does not accept.
@@ -4014,6 +4021,9 @@ test('Composer prediction [Tab] badge darkens on hover and clicking it accepts t
 
   tabBtn = editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]');
   assert.ok(tabBtn);
+  staleButton.click();
+  assert.equal(editor.textContent, '', 'a removed badge must not accept a newer prediction');
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]'), tabBtn);
   document.activeElement = document.body;
   const tabUnfocused = { type: 'keydown', key: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, target: document.body };
   document.dispatchEvent(tabUnfocused);
