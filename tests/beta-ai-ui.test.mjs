@@ -1131,7 +1131,7 @@ test('Composer ghost text triggers only on running -> idle when empty, hides nat
   assert.ok(ghost);
   assert.equal(ghost.getAttribute('data-agy-powertools-root'), 'beta-ghost');
   assert.equal(ghost.querySelector('.agy-beta-ghost-label')?.textContent, '顺便补充一下单元测试');
-  assert.equal(ghost.querySelector('kbd.agy-ghost-tab')?.textContent, 'Tab');
+  assert.equal(ghost.querySelector('button.agy-ghost-tab')?.textContent, 'Tab');
   assert.equal(ghost.style.fontSize, '14px');
   assert.equal(ghost.style.paddingLeft, '12px');
   // Lexical editor DOM was NOT mutated while idle
@@ -1698,7 +1698,7 @@ test('Accepting via Tab and deleting back to empty restores cached suggestion wi
   assert.ok(ghost);
   assert.equal(ghost.getAttribute('data-agy-ghost-phase'), 'ready');
   assert.equal(ghost.querySelector('.agy-beta-ghost-label')?.textContent, '顺便补充一下单元测试');
-  assert.equal(ghost.querySelector('kbd.agy-ghost-tab')?.textContent, 'Tab');
+  assert.equal(ghost.querySelector('button.agy-ghost-tab')?.textContent, 'Tab');
 
   // Paste hides ghost immediately; deleting back to empty restores it again with 0 extra RPCs
   document.dispatchEvent({ type: 'paste', target: editor });
@@ -1947,7 +1947,7 @@ test('Loading ghost stays inline, ignores Tab, rotates without repeats, and rest
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
 
-  // At 160ms: loading overlay appears with phase="loading" and NO <kbd>Tab</kbd>
+  // At 160ms: loading overlay appears with phase="loading" and NO the Tab button
   timers.advance(1);
   assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
   const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
@@ -1960,7 +1960,7 @@ test('Loading ghost stays inline, ignores Tab, rotates without repeats, and rest
   assert.ok(overlay);
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'loading');
   assert.equal(overlay.getAttribute('aria-hidden'), 'true');
-  assert.equal(overlay.querySelector('kbd.agy-ghost-tab'), null);
+  assert.equal(overlay.querySelector('button.agy-ghost-tab'), null);
   const firstPhrase = overlay.querySelector('.agy-beta-ghost-label')?.textContent || '';
   assert.ok(firstPhrase.length > 0);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(firstPhrase), false);
@@ -1990,7 +1990,7 @@ test('Loading ghost stays inline, ignores Tab, rotates without repeats, and rest
     prevPhrase = nextPhrase;
   }
 
-  // Resolving RPC transitions cleanly to phase="ready" with <kbd>Tab</kbd> and clears all loading timers
+  // Resolving RPC transitions cleanly to phase="ready" with the Tab button and clears all loading timers
   pending.resolve({ ok: true, suggestion: '跑一下全量测试' });
   await flushMicrotasks();
   assert.equal(timers.pendingCount(), 0);
@@ -1999,7 +1999,7 @@ test('Loading ghost stays inline, ignores Tab, rotates without repeats, and rest
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'ready');
   assert.equal(overlay.querySelector('.agy-beta-ghost-label')?.textContent, '跑一下全量测试');
   assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
-  assert.equal(overlay.querySelector('kbd.agy-ghost-tab')?.textContent, 'Tab');
+  assert.equal(overlay.querySelector('button.agy-ghost-tab')?.textContent, 'Tab');
 
   // Empty resolution during loading removes loading overlay cleanly so native placeholder returns
   assistantEl.textContent = 'Scheduler tests green.';
@@ -2100,9 +2100,132 @@ test('Changing betaAiTranslateModel invalidates thinking translation cache key a
   controller.dispose();
 });
 
+test('Issue #524: empty thinking replies preserve original text and show Retry', async t => {
+  const harness = createHarness({
+    enabled: true, language: 'en', betaThinkingTranslate: true,
+    betaThinkingDisplay: 'replace', betaThinkingTrigger: 'auto'
+  });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const source = 'Inspect the translation cache.';
+  const md = h('div', { 'data-markdown-root': 'true' }, h('p', {}, source));
+  const block = h('div', {},
+    h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 2s'),
+    md
+  );
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, block));
+
+  let reply = { ok: false, text: '' };
+  harness.setRequestHandler(method => method === 'beta.translateThinking' ? reply : { ok: true });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  const getRetry = () => block.querySelector('[data-testid="agy-thinking-translate-retry"]');
+  await flushMicrotasks();
+  assert.ok(getRetry());
+  assert.equal(md.textContent, source);
+  assert.equal(md.hasAttribute('data-agy-translate-hidden'), false);
+
+  reply = { ok: true, text: ' \n' };
+  getRetry().click();
+  await flushMicrotasks();
+  assert.ok(getRetry(), 'a legacy empty success also stays retryable');
+  assert.equal(md.hasAttribute('data-agy-translate-hidden'), false);
+
+  reply = { ok: true, text: '检查翻译缓存。' };
+  getRetry().click();
+  await flushMicrotasks();
+  assert.equal(getRetry(), null);
+  assert.equal(md.getAttribute('data-agy-translate-hidden'), 'true');
+  assert.equal(block.querySelector('.agy-beta-translate-body')?.textContent, reply.text);
+  assert.equal(requests.filter(r => r.method === 'beta.translateThinking').length, 3);
+});
+
+test('Issue #525: late thinking blocks inherit the latest intersection of a shared target', async t => {
+  const harness = createHarness({
+    enabled: true, language: 'zh-CN', betaThinkingTranslate: true, betaThinkingTrigger: 'auto'
+  }, { useFakeIO: true });
+  const { h, document, api, env, ioInstances, requests, flushMicrotasks } = harness;
+  const makeBlock = text => h('div', { style: { display: 'contents' } },
+    h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 2s'),
+    h('div', { 'data-markdown-root': 'true', style: { display: 'contents' } }, h('p', {}, text))
+  );
+  const first = 'Inspect the first block.';
+  const second = 'Inspect the second block.';
+  const third = 'Inspect the third block.';
+  const target = h('div', {}, makeBlock(first));
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, target));
+  harness.setRequestHandler(method => method === 'beta.translateThinking'
+    ? { ok: true, text: '检查思考块。' } : { ok: true });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  const texts = () => requests.filter(r => r.method === 'beta.translateThinking').map(r => r.params.text);
+  const io = ioInstances[0];
+  assert.deepEqual([...io.observed], [target]);
+  assert.deepEqual(texts(), []);
+
+  io.trigger(target, true);
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first]);
+  target.appendChild(makeBlock(second));
+  controller.sync();
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first, second]);
+  assert.deepEqual([...io.observed], [target]);
+
+  io.trigger(target, false);
+  target.appendChild(makeBlock(third));
+  controller.sync();
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first, second]);
+  io.trigger(target, true);
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first, second, third]);
+});
+
 // ---------------------------------------------------------------------------
 // 18. Part 1B Inline Activity Translation: Opt-in OFF Default & Zero-Cost MO
 // ---------------------------------------------------------------------------
+test('Issue #523: a failed AI summary stays original and valid items in the batch still render', async t => {
+  const harness = createHarness({
+    enabled: true, language: 'zh-CN', betaThinkingTranslate: true, betaThinkingEngine: 'ai',
+    betaThinkingTrigger: 'auto', betaActivityTranslate: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, timers, flushMicrotasks } = harness;
+  const source = 'Run the unit tests and show the logs.';
+  const validSource = 'Inspect the translation cache.';
+  const view = h('div', { 'data-testid': 'conversation-view' },
+    h('div', {},
+      h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 2s'),
+      h('div', { 'data-markdown-root': 'true' }, h('p', {}, source))
+    )
+  );
+  document.body.appendChild(view);
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.translateThinking') return { ok: true, text: '思考块的译文。' };
+    if (method === 'beta.translateBatch') return {
+      ok: true,
+      results: params.texts.map(text => text === source ? { ok: false, text } : { text: '检查翻译缓存。' })
+    };
+    return { ok: true };
+  });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  const failedStep = h('span', { title: source }, source);
+  const validStep = h('span', { title: validSource }, validSource);
+  view.appendChild(h('div', { 'data-testid': 'step-plan' },
+    h('div', { 'data-testid': 'step-plan-item' }, failedStep),
+    h('div', { 'data-testid': 'step-plan-item' }, validStep)
+  ));
+  controller.sync();
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.deepEqual([...requests.find(r => r.method === 'beta.translateBatch').params.texts], [source, validSource]);
+  assert.equal(failedStep.textContent, source);
+  assert.equal(failedStep.hasAttribute('data-agy-inline-translate'), false);
+  assert.equal(validStep.textContent, '检查翻译缓存。');
+});
+
 test('Inline activity translation is OFF by default (0 RPCs, 0 DOM mutations, title mutations ignored by MutationObserver)', async () => {
   const harness = createHarness({
     enabled: true,
@@ -3699,7 +3822,14 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   assert.ok(ghost);
   assert.equal(ghost.hasAttribute('aria-hidden'), false, 'overlay wrapper must not set aria-hidden when hosting interactive refresh button');
   assert.equal(ghost.querySelector('.agy-beta-ghost-label')?.getAttribute('aria-hidden'), 'true');
-  assert.equal(ghost.querySelector('kbd.agy-ghost-tab')?.getAttribute('aria-hidden'), 'true');
+  const tabTrigger = ghost.querySelector('button.agy-ghost-tab');
+  assert.ok(tabTrigger);
+  assert.equal(tabTrigger.hasAttribute('aria-hidden'), false, 'interactive Tab accept trigger must not set aria-hidden');
+  assert.equal(tabTrigger.getAttribute('type'), 'button');
+  assert.equal(tabTrigger.getAttribute('data-testid'), 'agy-predict-accept-trigger');
+  assert.equal(tabTrigger.getAttribute('aria-label'), '点击或按 Tab 填入建议');
+  assert.equal(tabTrigger.getAttribute('aria-describedby'), ghost.querySelector('.agy-beta-ghost-label').getAttribute('id'));
+  assert.equal(tabTrigger.getAttribute('title'), '点击或按 Tab 填入建议');
   trigger = ghost.querySelector('[data-testid="agy-predict-refresh-trigger"]');
   assert.ok(trigger);
   assert.equal(trigger.getAttribute('data-agy-predict-slot'), 'inline');
@@ -3899,4 +4029,163 @@ test('Issue #508: side-question-tab-conversation thinking block and activity ste
   await new Promise(resolve => setTimeout(resolve, 70));
   await flushMicrotasks();
   assert.equal(sideStepSpan.textContent, '正在读取侧面提问文件');
+});
+
+test('Composer prediction [Tab] badge darkens on hover and clicking it accepts the suggestion identically to pressing Tab', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, flushMicrotasks } = harness;
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  let focusCalls = 0;
+  editor.focus = () => {
+    focusCalls += 1;
+    document.activeElement = editor;
+  };
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  const inputBox = h('div', { 'data-testid': 'agent-input-box' }, editorWrap);
+  const assistantEl = h('div', { 'data-testid': 'planner-response-text' }, '已修复解析器并更新测试。');
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, '修一下解析器'),
+    h('div', { 'data-testid': 'agent-response' }, assistantEl),
+    inputBox
+  ));
+
+  let inserted = [];
+  document.execCommand = (cmd, _ui, val) => {
+    inserted.push({ cmd, val });
+    if (cmd === 'insertText') editor.textContent = String(val || '');
+    return true;
+  };
+
+  let nextSuggestion = '顺便跑一下单元测试';
+  harness.setRequestHandler(() => ({ ok: true, suggestion: nextSuggestion }));
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+
+  // Verify hover/focus-visible/active CSS rules darken both text and border
+  const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
+  const extractRule = selector => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return styleCss.match(new RegExp(`${escaped}\\{([^}]*)\\}`))?.[1] || '';
+  };
+  const baseRule = extractRule('.agy-beta-ghost-overlay .agy-ghost-tab');
+  assert.match(baseRule, /(?:^|;)cursor:pointer(?:;|$)/);
+  assert.match(baseRule, /(?:^|;)pointer-events:auto(?:;|$)/);
+  assert.match(baseRule, /(?:^|;)transition:[^;]*border-color[^;]*(?:;|$)/);
+  const hoverRule = extractRule('.agy-beta-ghost-overlay .agy-ghost-tab:hover,.agy-beta-ghost-overlay .agy-ghost-tab:focus-visible');
+  assert.match(hoverRule, /(?:^|;)opacity:1(?:;|$)/);
+  assert.match(hoverRule, /(?:^|;)color:var\(--foreground,inherit\)(?:;|$)/);
+  assert.match(hoverRule, /(?:^|;)border-color:var\(--foreground,currentColor\)(?:;|$)/);
+
+  // Trigger prediction and verify [Tab] badge attributes & focus-preserving mousedown/pointerdown
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+
+  let tabBtn = editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]');
+  assert.ok(tabBtn);
+  assert.equal(tabBtn.tagName, 'BUTTON');
+  assert.equal(tabBtn.getAttribute('type'), 'button');
+  assert.equal(tabBtn.hasAttribute('tabindex'), false);
+  assert.equal(tabBtn.hasAttribute('aria-hidden'), false);
+  assert.equal(tabBtn.textContent, 'Tab');
+  for (const [type, key] of [['keydown', 'Enter'], ['keyup', ' ']]) {
+    const event = { type, key };
+    tabBtn.dispatchEvent(event);
+    assert.equal(event.propagationStopped, true);
+    assert.equal(event.defaultPrevented, false, 'native button activation must still run');
+  }
+
+  for (const eventType of ['mousedown', 'pointerdown']) {
+    let prevented = false;
+    let stopped = false;
+    tabBtn.dispatchEvent({
+      type: eventType,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; }
+    });
+    assert.equal(prevented, true, `${eventType} must preventDefault to keep composer focus`);
+    assert.equal(stopped, true, `${eventType} must stopPropagation`);
+  }
+
+  // Case 1: Clicking [Tab] while editor is focused accepts suggestion identically to Tab key
+  document.activeElement = editor;
+  focusCalls = 0;
+  let clickPrevented = false;
+  let clickStopped = false;
+  tabBtn.dispatchEvent({
+    type: 'click',
+    preventDefault() { clickPrevented = true; },
+    stopPropagation() { clickStopped = true; }
+  });
+  assert.equal(clickPrevented, true);
+  assert.equal(clickStopped, true);
+  assert.equal(focusCalls, 0);
+  assert.equal(editor.textContent, '顺便跑一下单元测试');
+  assert.deepEqual(inserted, [{ cmd: 'insertText', val: '顺便跑一下单元测试' }]);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  const staleButton = tabBtn;
+
+  // Case 2: Clicking [Tab] while editor is NOT focused focuses editor and still accepts,
+  // whereas pressing Tab while unfocused does not accept.
+  editor.textContent = '';
+  inserted = [];
+  nextSuggestion = '继续核对一下边界条件';
+  assistantEl.textContent = '单元测试全部通过。';
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  await flushMicrotasks();
+
+  tabBtn = editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]');
+  assert.ok(tabBtn);
+  staleButton.click();
+  assert.equal(editor.textContent, '', 'a removed badge must not accept a newer prediction');
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]'), tabBtn);
+  document.activeElement = document.body;
+  const tabUnfocused = { type: 'keydown', key: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, target: document.body };
+  document.dispatchEvent(tabUnfocused);
+  assert.equal(editor.textContent, '');
+  assert.ok(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'));
+
+  const focusEditor = editor.focus;
+  editor.focus = () => {};
+  tabBtn.click();
+  assert.deepEqual(inserted, [], 'a failed focus must not insert into a different editor');
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]'), tabBtn);
+  editor.focus = focusEditor;
+
+  focusCalls = 0;
+  tabBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.equal(focusCalls, 1);
+  assert.equal(document.activeElement, editor);
+  assert.equal(editor.textContent, '继续核对一下边界条件');
+  assert.deepEqual(inserted, [{ cmd: 'insertText', val: '继续核对一下边界条件' }]);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+
+  // Case 3: Keyboard Tab while focused continues to work identically
+  editor.textContent = '';
+  inserted = [];
+  nextSuggestion = '现在提交这个改动吧';
+  assistantEl.textContent = '边界条件已全部覆盖。';
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  await flushMicrotasks();
+
+  document.activeElement = editor;
+  const tabFocused = { type: 'keydown', key: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, target: editor };
+  document.dispatchEvent(tabFocused);
+  assert.equal(tabFocused.defaultPrevented, true);
+  assert.equal(editor.textContent, '现在提交这个改动吧');
+  assert.deepEqual(inserted, [{ cmd: 'insertText', val: '现在提交这个改动吧' }]);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
 });
