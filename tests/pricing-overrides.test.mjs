@@ -190,6 +190,61 @@ test('pricing store: refresh() updates official pricing.json while preserving ov
   }
 });
 
+test('refresh preserves quota overrides when a fetched model disappears', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-removed-official-rate-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const carbon = 'gemini-4-carbon';
+  const multiplierModel = 'gemini-audit-multiplier';
+  const directModel = 'gemini-audit-direct';
+  const customModel = 'gemini-audit-custom';
+  const section = (model, input, scheduled = false) => [
+    `## ${model} {% id="${model}" %}`, '{% tab title="Standard" %}',
+    '* Input price', scheduled ? `$${input}, $${input * 2} starting January 1, 2030` : `$${input}`, '---',
+    '* Output price', scheduled ? '$10, $20' : '$10', '---',
+    '* Context caching price', scheduled ? '$0.1, $0.2' : '$0.1', '{% /tab %}'
+  ].join('\n');
+  let markdown = [section(carbon, 4), section(multiplierModel, 3, true), section(directModel, 2)].join('\n');
+  const fetcher = async url => ({ ok: !url.includes('partner-models'), text: async () => markdown });
+  const store = createPricingStore(dir, { fetcher });
+  const rate = (data, model) => data.rates.find(entry => entry.model === model);
+  await store.refresh();
+  store.setOverride(multiplierModel, { multiplier: 2 });
+  store.setOverride(directModel, { input: 0 });
+  const before = store.setOverride(customModel, { input: 1, output: 5, cache: 0.1 });
+  const overrides = readFileSync(join(dir, 'pricing-overrides.json'), 'utf8');
+
+  markdown = section(carbon, 5);
+  const refreshed = await store.refresh();
+  assert.notStrictEqual(refreshed, before);
+  assert.strictEqual(refreshed, store.getQuota());
+  assert.equal(readFileSync(join(dir, 'pricing-overrides.json'), 'utf8'), overrides);
+  assert.deepEqual(rate(refreshed, multiplierModel), rate(before, multiplierModel));
+  assert.equal(rate(refreshed, multiplierModel).next.input, 12);
+  assert.deepEqual(rate(refreshed, directModel), rate(before, directModel));
+  assert.deepEqual(rate(refreshed, customModel), rate(before, customModel));
+  assert.equal(rate(store.get(), multiplierModel), undefined);
+  assert.equal(rate(store.get(), directModel), undefined);
+
+  const refreshedAgain = await store.refresh();
+  assert.deepEqual(refreshedAgain.rates, refreshed.rates);
+  assert.equal(readFileSync(join(dir, 'pricing-overrides.json'), 'utf8'), overrides);
+  const restarted = createPricingStore(dir, { fetcher });
+  assert.deepEqual(restarted.getQuota(), refreshedAgain);
+  const edited = restarted.setOverride(multiplierModel, { multiplier: 4 });
+  assert.equal(rate(edited, multiplierModel).next.input, 24);
+  assert.equal(rate(restarted.clearOverride(multiplierModel), multiplierModel), undefined);
+
+  markdown = [section(carbon, 5), section(directModel, 7, true)].join('\n');
+  const restored = await restarted.refresh();
+  assert.equal(rate(restored, directModel).next.input, 0);
+  assert.equal(rate(restored, directModel).next.official.input, 14);
+  assert.equal(rate(restored, directModel).next.output, 20);
+  const cleared = restarted.clearOverride('*');
+  assert.strictEqual(cleared, restarted.getQuota());
+  assert.equal(rate(cleared, directModel).next.input, 14);
+  assert.equal(rate(cleared, customModel), undefined);
+});
+
 test('quota.observe: immediately recomputes estimateUsd on price change and guards against stale priceBasis when local history is lost', t => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-custom-pricing-quota-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -243,6 +298,69 @@ test('quota.observe: immediately recomputes estimateUsd on price change and guar
   writeFileSync(quotaFile, JSON.stringify(legacy));
   const migrated = createQuotaTracker(dir).observe(groups3, truncatedReqs, pricing.getQuota().rates, t0 + 50 * 60_000, 'user@example.com', { pricingMode: 'standard' });
   assert.equal(migrated.estimates[0].estimateUsd, null, 'unrecoverable checkpoints from beta have no known price basis');
+});
+
+test('quota repricing uses the same usage cutoff as the original snapshot, including after restart', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-reprice-cutoff-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const time = Date.UTC(2026, 11, 10, 10);
+  const groups = [{ buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.9, resetTimeMs: time + 4 * 3600_000 }] }];
+  const requests = [-6000, -4000, -2000, 100].map(offset => ({
+    model: 'Gemini 4 Carbon', timestampMs: time + offset, inputTokens: 1e6
+  }));
+  const options = { pricingMode: 'standard', capturedAtMs: time };
+  const pricing = createPricingStore(dir);
+  const tracker = createQuotaTracker(dir);
+  tracker.observe(groups, requests, pricing.getQuota().rates, time + 1000, '', options);
+
+  pricing.setOverride('gemini-4-carbon', { multiplier: 1 });
+  const repriced = tracker.observe(groups, requests, pricing.getQuota().rates, time + 2000, '', { ...options, reprice: true }).estimates[0];
+  assert.equal(repriced.observedRequests, 3);
+  assert.ok(Math.abs(repriced.estimateUsd - 120) < 1e-8, `expected $120, got ${repriced.estimateUsd}`);
+  const restarted = createQuotaTracker(dir).observe(groups, requests, createPricingStore(dir).getQuota().rates, time + 3000, '', options).estimates[0];
+  assert.equal(restarted.estimateUsd, repriced.estimateUsd);
+});
+
+test('repricing an older window snapshot uses checkpoints through its capture time', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-older-quota-capture-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const time = Date.UTC(2026, 11, 10, 10);
+  const groups = remainingFraction => [{ buckets: [{ bucketId: 'gemini-5h', remainingFraction, resetTimeMs: time + 4 * 3600_000 }] }];
+  const early = [-6000, -4000, -2000];
+  const late = [2000, 4000, 6000];
+  const requests = [...early, ...late].map(offset => ({ model: 'Gemini 4 Carbon', timestampMs: time + offset, inputTokens: 1e6 }));
+  const options = { pricingMode: 'standard' };
+  const pricing = createPricingStore(dir);
+  const tracker = createQuotaTracker(dir);
+  tracker.observe(groups(0.9), requests, pricing.getQuota().rates, time, '', options);
+  tracker.observe(groups(0.8), requests, pricing.getQuota().rates, time + 10_000, '', options);
+  pricing.setOverride('gemini-4-carbon', { multiplier: 1 });
+  const repriced = tracker.observe(groups(0.9), requests, pricing.getQuota().rates, time + 20_000, '', {
+    ...options, reprice: true, capturedAtMs: time
+  }).estimates[0];
+  assert.equal(repriced.observedRequests, 3);
+  assert.ok(Math.abs(repriced.estimateUsd - 120) < 1e-8, `expected $120, got ${repriced.estimateUsd}`);
+});
+
+test('quota withholds the whole-cycle USD fallback when newer requests hide missing history at a stale price', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-reprice-missing-prefix-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const time = Date.UTC(2026, 11, 10, 10);
+  const groups = remainingFraction => [{ buckets: [{ bucketId: 'gemini-5h', remainingFraction, resetTimeMs: time + 4 * 3600_000 }] }];
+  const request = offset => ({ model: 'Gemini 4 Carbon', timestampMs: time + offset, inputTokens: 1e6 });
+  const prefix = [-6000, -4000, -2000].map(request);
+  const pricing = createPricingStore(dir);
+  const options = { pricingMode: 'standard' };
+  createQuotaTracker(dir).observe(groups(0.9), prefix, pricing.getQuota().rates, time, '', options);
+
+  pricing.setOverride('gemini-4-carbon', { multiplier: 1 });
+  const tracker = createQuotaTracker(dir);
+  const rates = createPricingStore(dir).getQuota().rates;
+  const later = [1000, 2000].map(request);
+  const partial = tracker.observe(groups(0.8), [...prefix.slice(1), ...later], rates, time + 10_000, '', options).estimates[0];
+  assert.equal(partial.estimateUsd, null);
+  const recovered = tracker.observe(groups(0.8), [...prefix, ...later], rates, time + 20_000, '', options).estimates[0];
+  assert.ok(Math.abs(recovered.estimateUsd - 100) < 1e-8, `expected $100, got ${recovered.estimateUsd}`);
 });
 
 test('native-host RPC: pricing.setOverride and pricing.clearOverride work with top-level and params payloads and update dashboard immediately', async t => {
@@ -330,8 +448,11 @@ test('native-host RPC: pricing.setOverride and pricing.clearOverride work with t
     return capturedClient.replies.find(r => r.id === id)?.payload;
   };
 
-  // 顶层传参
-  const r1 = await rpc(1, { method: 'pricing.setOverride', model: 'gemini-4-carbon', multiplier: 2 });
+  // Save distinct models concurrently using both supported payload shapes.
+  const [r1, r2] = await Promise.all([
+    rpc(1, { method: 'pricing.setOverride', model: 'gemini-4-carbon', multiplier: 2 }),
+    rpc(3, { method: 'pricing.setOverride', params: { model: 'gemini-4-neon', input: 6, output: 30, cache: 0.3 } })
+  ]);
   const c1 = r1.rates.find(r => r.model === 'gemini-4-carbon');
   assert.equal(c1.custom, true);
   assert.equal(c1.multiplier, 2);
@@ -343,11 +464,10 @@ test('native-host RPC: pricing.setOverride and pricing.clearOverride work with t
   assert.equal(dc1.custom, true);
   assert.equal(dc1.multiplier, 2);
 
-  // params 嵌套传参
-  const r2 = await rpc(3, { method: 'pricing.setOverride', params: { model: 'gemini-4-neon', input: 6, output: 30, cache: 0.3 } });
   const n2 = r2.rates.find(r => r.model === 'gemini-4-neon');
   assert.equal(n2.custom, true);
   assert.equal(n2.input, 6);
+  assert.equal(dash1.pricing.rates.find(r => r.model === 'gemini-4-neon').input, 6);
 
   // 单模型清除
   const r3 = await rpc(4, { method: 'pricing.clearOverride', params: { model: 'gemini-4-neon' } });

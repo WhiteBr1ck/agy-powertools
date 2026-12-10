@@ -26,6 +26,8 @@ test('Pricing saves a single edited rate, previews Carbon defaults, and resets o
   });
   ui.find(ui.renderPage(), 'agy-tab-pricing').props.onClick();
   let tree = ui.renderPage();
+  assert.equal(ui.find(tree, 'agy-price-quota-note'), null);
+  assert.match(ui.collectText(ui.find(tree, `agy-price-custom-badge-${model}`)), /3×/);
   ui.find(tree, `agy-price-edit-${model}`).props.onClick({ currentTarget: { focus() { focused++; } } });
   tree = ui.renderPage();
   const input = ui.find(tree, 'agy-price-edit-input');
