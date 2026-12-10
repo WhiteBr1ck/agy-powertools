@@ -3807,3 +3807,31 @@ test('Issue #458: intent prediction extracts mixed planner + unmarked final repl
     assert.equal(requests[0].params.turns[0].assistant, '### 完成\n- 修改了 `lib/session-parser.mjs`');
   }
 });
+
+test('Auto reasoning effort button stays hidden when disabled and toggles local pause without unmounting when enabled', () => {
+  const harness = createHarness();
+  const { h, document, api, env, setOptions } = harness;
+  const trigger = h('button', { 'data-testid': 'model-selector-trigger' }, 'Gemini 4 (Medium)');
+  const row = h('div', { style: { display: 'flex', flexDirection: 'row' } }, trigger);
+  document.body.appendChild(row);
+
+  setOptions({ enabled: true, betaAutoEffort: false });
+  const controller = api.mountBetaAi(env);
+  try {
+    assert.equal(document.querySelector('[data-testid="agy-composer-auto-effort-btn"]'), null);
+
+    setOptions({ enabled: true, betaAutoEffort: true });
+    controller.sync();
+    const btn = document.querySelector('[data-testid="agy-composer-auto-effort-btn"]');
+    assert.ok(btn, 'Auto button should mount when betaAutoEffort is enabled');
+    assert.equal(btn.getAttribute('aria-pressed'), 'true');
+    assert.equal(btn.getAttribute('data-state'), 'on');
+
+    btn.dispatchEvent({ type: 'click', isTrusted: true, target: btn });
+    assert.ok(document.querySelector('[data-testid="agy-composer-auto-effort-btn"]'), 'Auto button should remain mounted when paused');
+    assert.equal(btn.getAttribute('aria-pressed'), 'false');
+    assert.equal(btn.getAttribute('data-state'), 'off');
+  } finally {
+    controller.dispose();
+  }
+});
