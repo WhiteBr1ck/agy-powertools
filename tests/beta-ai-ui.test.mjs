@@ -3705,6 +3705,7 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   assert.equal(tabTrigger.getAttribute('type'), 'button');
   assert.equal(tabTrigger.getAttribute('data-testid'), 'agy-predict-accept-trigger');
   assert.equal(tabTrigger.getAttribute('aria-label'), '点击或按 Tab 填入建议');
+  assert.equal(tabTrigger.getAttribute('aria-describedby'), ghost.querySelector('.agy-beta-ghost-label').getAttribute('id'));
   assert.equal(tabTrigger.getAttribute('title'), '点击或按 Tab 填入建议');
   trigger = ghost.querySelector('[data-testid="agy-predict-refresh-trigger"]');
   assert.ok(trigger);
@@ -4029,6 +4030,13 @@ test('Composer prediction [Tab] badge darkens on hover and clicking it accepts t
   document.dispatchEvent(tabUnfocused);
   assert.equal(editor.textContent, '');
   assert.ok(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'));
+
+  const focusEditor = editor.focus;
+  editor.focus = () => {};
+  tabBtn.click();
+  assert.deepEqual(inserted, [], 'a failed focus must not insert into a different editor');
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]'), tabBtn);
+  editor.focus = focusEditor;
 
   focusCalls = 0;
   tabBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
