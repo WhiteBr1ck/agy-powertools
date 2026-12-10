@@ -19113,9 +19113,9 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
   vm.runInContext(source, p.context);
   await flush();
 
-  const makeLinkNode = (uri, { editable = false, overlay = false } = {}) => {
+  const makeLinkNode = (uri, { editable = false, overlay = false, dataUri = null } = {}) => {
     const node = {
-      getAttribute: attr => (attr === 'href' ? uri : null),
+      getAttribute: attr => (attr === 'href' ? uri : attr === 'data-uri' ? dataUri : null),
       closest: sel => {
         if (editable && sel.includes('[contenteditable="true"]')) return node;
         if (overlay && sel.includes('[data-agy-powertools-root]')) return node;
@@ -19143,7 +19143,7 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
     return { prevented, stopped, immediateStopped };
   };
 
-  const chatLink = makeLinkNode('file:///Users/dev/demo.txt#L12');
+  const chatLink = makeLinkNode('file:///Users/dev/demo.txt#L12', { dataUri: 'https://example.com/metadata' });
 
   // 1. Default 'off' never intercepts Option+Click
   const offRes = dispatchClick(chatLink, { altKey: true });
@@ -19165,6 +19165,13 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
   assert.equal(dispatchClick(chatLink, { altKey: true, shiftKey: true }).prevented, false);
   assert.equal(dispatchClick(chatLink, { altKey: true, metaKey: true }).prevented, false);
   assert.equal(dispatchClick(chatLink, { altKey: true, button: 2 }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { altKey: true, detail: 0 }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { altKey: true, isTrusted: false }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { altKey: true, defaultPrevented: true }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { altKey: true, getModifierState: key => key === 'AltGraph' }).prevented, false);
+  p.document.title = 'Antigravity [SSH: remote]';
+  assert.equal(dispatchClick(chatLink, { altKey: true }).prevented, false);
+  p.document.title = 'Antigravity';
   assert.equal(dispatchClick(makeLinkNode('https://example.com'), { altKey: true }).prevented, false);
   assert.equal(dispatchClick(makeLinkNode('file:///Users/dev/edit.txt', { editable: true }), { altKey: true }).prevented, false);
   assert.equal(dispatchClick(makeLinkNode('file:///Users/dev/menu.txt', { overlay: true }), { altKey: true }).prevented, false);
@@ -19195,6 +19202,7 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
   await env.change({ fileRevealClickModifier: 'mod+shift' });
   // On macOS, mod = metaKey (Cmd), not ctrlKey
   assert.equal(dispatchClick(chatLink, { ctrlKey: true, shiftKey: true }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { metaKey: true }).prevented, false);
   assert.equal(dispatchClick(chatLink, { metaKey: true, shiftKey: true }).prevented, true);
   await flush();
   assert.equal(nativeReveals.length, 5);
@@ -19202,6 +19210,7 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
   // On Windows, mod = ctrlKey, not metaKey
   p.context.__agyPlatform = 'win32';
   assert.equal(dispatchClick(chatLink, { metaKey: true, shiftKey: true }).prevented, false);
+  assert.equal(dispatchClick(chatLink, { ctrlKey: true }).prevented, false);
   assert.equal(dispatchClick(chatLink, { ctrlKey: true, shiftKey: true }).prevented, true);
   await flush();
   assert.equal(nativeReveals.length, 6);
@@ -19214,10 +19223,10 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
 
   // 7. Reveal failure surfaces toast error without unhandled rejection
   await env.change({ fileContextMenu: true, fileRevealClickModifier: 'alt' });
-  revealUriReply = () => ({ ok: false, error: 'SSH 远端文件暂不支持在本地直接打开' });
+  revealUriReply = () => ({ ok: false, error: 'File not found' });
   assert.equal(dispatchClick(chatLink, { altKey: true }).prevented, true);
   await flush();
-  assert.ok(toasts.some(t => t.tag === 'agy-file-action-error' && /SSH/.test(t.message)));
+  assert.ok(toasts.some(t => t.tag === 'agy-file-action-error' && /File not found/.test(t.message)));
 
   p.context.__agyPowertools.dispose();
 });
