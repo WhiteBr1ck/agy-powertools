@@ -318,6 +318,23 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.20.1
+
+**Fehlerbehebungen**
+- **settings** Gespeicherte Einstellungen werden nicht mehr auf Standardwerte zurückgesetzt, wenn die Einstellungsdatei beim Start nicht gelesen werden konnte; die Durchschnittsgeschwindigkeit erscheint nicht mehr höher als die Spitzengeschwindigkeit (#534)
+- **translate** Eigene KI-Übersetzung beantwortet Schritt- und Befehlszusammenfassungen nicht mehr als Anweisungen, leere Übersetzungen von Denkprozessen gelten nicht mehr als erfolgreich, und spät geladene Denkblöcke sowie Seitenfragen (`/btw`) werden übersetzt (#523, #524, #525, #508)
+- **perf** Gelegentlich hohe CPU-Last im Hintergrund bei aktivierter automatischer Übersetzung neuer Gesprächstitel behoben (#491)
+- **update** Unterbrochene Updates in der App werden wiederhergestellt, und danach wird geprüft, ob die neue Version tatsächlich läuft (#477)
+- **edit** Enter und Esc funktionieren beim direkten Bearbeiten von Nachrichten wieder zuverlässig, das Eingabefeld bleibt nicht mehr in einer alten Nachricht hängen (PR #538)
+- **sidebar** Projektname wird bei Gruppierung nach Projekt in Antigravity 2.39 nicht mehr doppelt angezeigt, und das Untermenü der Überwachungsliste schließt sich nicht mehr vorzeitig (#537, PR #484)
+- **ui** Verschobene Tooltips der Gliederungspunkte sowie zurückbleibende Ringe und Titeländerungen nach dem Ausschalten von UI-Optionen behoben (#530, PR #533, PR #502)
+- **i18n** Systemkontextmenüs von Antigravity 2.39 werden übersetzt, verbliebene vereinfachte Zeichen auf der traditionell-chinesischen Startseite wurden ersetzt (PR #486, #497)
+- **subagents** Fehlende Benachrichtigung des Hauptgesprächs nach Abschluss externer Subagenten, nach einem Absturz als laufend hängende Worker und nicht auf das aktuelle Gespräch beschränkte Rückfrage-Berechtigungen behoben; das 1M-Kontextfenster von DeepSeek V4 wird erkannt (#540, #496, #479, PR #483)
+- **progress** Ungenaue Zeitmessung paralleler Werkzeuge und doppelte Abzeichen in der Übersicht behoben (PR #513)
+- **wsl** Wiederholte Aufforderung zum Neustart unter WSL2 behoben, wenn appendWindowsPath auf false gesetzt ist (#518)
+- **macos** Kopieren von Dateien mit Nicht-ASCII-Zeichen oder Leerzeichen im Pfad behoben (#507)
+- **accounts** Bei fehlgeschlagenem Kontowechsel wird der konkrete Grund angezeigt; Fehler beim Start-Hook oder bei der Kontingentaktualisierung in Antigravity 2.39 werden selbstständig behoben (PR #482, #478)
+
 ### v2.20.0
 
 **Funktionen**

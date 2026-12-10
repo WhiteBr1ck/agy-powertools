@@ -318,6 +318,23 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.20.1
+
+**Correções**
+- **settings** As configurações salvas não voltam mais ao padrão quando o arquivo não pode ser lido na inicialização, e a velocidade média não aparece mais maior que a máxima (#534)
+- **translate** A tradução por IA personalizada não responde mais a resumos de etapas e comandos como instruções, não registra traduções vazias do raciocínio como bem-sucedidas e traduz blocos de raciocínio tardios e perguntas paralelas (`/btw`) (#523, #524, #525, #508)
+- **perf** Corrigido o uso alto e ocasional de CPU em segundo plano com a tradução automática de títulos de novas conversas (#491)
+- **update** Atualizações interrompidas dentro do app se recuperam sozinhas, e depois é verificado se a nova versão está realmente em uso (#477)
+- **edit** Enter e Esc voltam a funcionar ao editar mensagens no lugar, e a caixa de entrada não fica mais presa em uma mensagem antiga (PR #538)
+- **sidebar** O nome do projeto não se repete mais nos títulos ao agrupar por projeto no Antigravity 2.39, e o submenu da lista de monitoramento não fecha mais antes da hora (#537, PR #484)
+- **ui** Corrigidas as dicas desalinhadas dos pontos do sumário e os anéis ou mudanças de título que ficavam após desativar opções da interface (#530, PR #533, PR #502)
+- **i18n** Os menus de contexto do sistema do Antigravity 2.39 agora são traduzidos, e os textos restantes da tela inicial em chinês tradicional foram concluídos (PR #486, #497)
+- **subagents** Corrigidos o aviso que não chegava à conversa principal ao terminar um subagente externo, trabalhos presos em execução após uma falha do host e permissões de continuação não limitadas à conversa atual; a janela de 1M do DeepSeek V4 é reconhecida (#540, #496, #479, PR #483)
+- **progress** Corrigidos o tempo de ferramentas em paralelo e os selos duplicados na visão geral (PR #513)
+- **wsl** Corrigido o aviso repetido de reinício no WSL2 quando appendWindowsPath está como false (#518)
+- **macos** Corrigida a cópia de arquivos cujo caminho contém caracteres não ASCII ou espaços (#507)
+- **accounts** O motivo específico aparece quando a troca de conta falha, e falhas de conexão na inicialização ou de atualização de cota no Antigravity 2.39 se recuperam sozinhas (PR #482, #478)
+
 ### v2.20.0
 
 **Novidades**

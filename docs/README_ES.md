@@ -318,6 +318,23 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.20.1
+
+**Correcciones**
+- **settings** La configuración guardada ya no vuelve a los valores predeterminados cuando no se puede leer el archivo al iniciar, y la velocidad media ya no aparece más alta que la máxima (#534)
+- **translate** La traducción con IA personalizada ya no responde a los resúmenes de pasos y comandos como instrucciones, no marca como correctas las traducciones vacías del razonamiento y traduce los bloques de razonamiento tardíos y las preguntas laterales (`/btw`) (#523, #524, #525, #508)
+- **perf** Corregido el uso alto ocasional de CPU en segundo plano con la traducción automática de títulos de conversaciones nuevas (#491)
+- **update** Las actualizaciones interrumpidas dentro de la app se recuperan solas y después se comprueba que la nueva versión está en uso (#477)
+- **edit** Enter y Esc vuelven a funcionar al editar mensajes en su sitio, y el cuadro de entrada ya no queda dentro de un mensaje anterior (PR #538)
+- **sidebar** El nombre del proyecto ya no se repite en los títulos al agrupar por proyecto en Antigravity 2.39, y el submenú de la lista de monitoreo ya no se cierra antes de tiempo (#537, PR #484)
+- **ui** Corregidas las descripciones emergentes desalineadas de los puntos del índice y los anillos o cambios de título que quedaban al desactivar opciones de la interfaz (#530, PR #533, PR #502)
+- **i18n** Se traducen los menús contextuales del sistema de Antigravity 2.39 y se completan los textos en chino tradicional de la pantalla de inicio (PR #486, #497)
+- **subagents** Corregidos los avisos que no llegaban a la conversación principal al terminar un subagente externo, los trabajadores que quedaban en ejecución tras un fallo del host y los permisos de seguimiento no limitados a la conversación actual; se reconoce la ventana de 1M de DeepSeek V4 (#540, #496, #479, PR #483)
+- **progress** Corregidos los tiempos de herramientas en paralelo y las insignias duplicadas en la vista general (PR #513)
+- **wsl** Corregido el aviso repetido de reinicio en WSL2 cuando appendWindowsPath está en false (#518)
+- **macos** Corregida la copia de archivos cuya ruta contiene caracteres no ASCII o espacios (#507)
+- **accounts** Se muestra el motivo concreto cuando falla un cambio de cuenta, y los fallos de enganche al iniciar o de actualización de cuota en Antigravity 2.39 se recuperan solos (PR #482, #478)
+
 ### v2.20.0
 
 **Funciones**

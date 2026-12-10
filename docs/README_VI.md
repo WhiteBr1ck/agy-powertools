@@ -318,6 +318,23 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.20.1
+
+**Sửa lỗi**
+- **settings** Cài đặt đã lưu không còn bị đặt lại về mặc định khi không đọc được tệp cài đặt lúc khởi động, và tốc độ trung bình không còn hiển thị cao hơn tốc độ đỉnh (#534)
+- **translate** Dịch AI tùy chỉnh không còn trả lời bản tóm tắt bước và lệnh như chỉ dẫn, không còn ghi nhận bản dịch suy nghĩ rỗng là thành công, và dịch cả các khối suy nghĩ tải muộn cùng câu hỏi phụ (`/btw`) (#523, #524, #525, #508)
+- **perf** Sửa lỗi đôi khi CPU nền tăng cao khi bật tự động dịch tiêu đề cuộc trò chuyện mới (#491)
+- **update** Bản cập nhật trong ứng dụng bị gián đoạn sẽ tự khôi phục, và sau khi cập nhật sẽ kiểm tra phiên bản mới đã thực sự chạy (#477)
+- **edit** Sửa lỗi Enter và Esc đôi khi không hoạt động khi sửa tin nhắn tại chỗ, khiến ô nhập bị kẹt trong tin nhắn cũ (PR #538)
+- **sidebar** Tên dự án không còn bị lặp trong tiêu đề khi Antigravity 2.39 nhóm theo dự án, và menu con của danh sách theo dõi không còn đóng sớm (#537, PR #484)
+- **ui** Sửa chú thích bị lệch của các chấm mục lục, cùng vòng sáng và thay đổi tiêu đề còn sót lại sau khi tắt tùy chọn giao diện (#530, PR #533, PR #502)
+- **i18n** Dịch menu ngữ cảnh hệ thống của Antigravity 2.39 và hoàn thiện văn bản tiếng Trung phồn thể còn sót trên màn hình chính (PR #486, #497)
+- **subagents** Sửa lỗi cuộc trò chuyện chính không được đánh thức khi tác tử phụ bên ngoài hoàn tất, tác vụ kẹt ở trạng thái đang chạy sau khi máy chủ gặp sự cố, và quyền hỏi tiếp không giới hạn trong cuộc trò chuyện hiện tại; nhận diện cửa sổ 1M của DeepSeek V4 (#540, #496, #479, PR #483)
+- **progress** Sửa thời gian của các công cụ chạy song song và huy hiệu trùng lặp trong phần tổng quan (PR #513)
+- **wsl** Sửa lời nhắc khởi động lại lặp lại trên WSL2 khi appendWindowsPath đặt là false (#518)
+- **macos** Sửa lỗi sao chép tệp có đường dẫn chứa ký tự không phải ASCII hoặc khoảng trắng (#507)
+- **accounts** Hiển thị lý do cụ thể khi chuyển tài khoản thất bại, và tự khôi phục khi kết nối lúc khởi động hoặc làm mới hạn mức trong Antigravity 2.39 thất bại (PR #482, #478)
+
 ### v2.20.0
 
 **Tính năng**

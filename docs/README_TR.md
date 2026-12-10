@@ -318,6 +318,23 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.20.1
+
+**Düzeltmeler**
+- **settings** Başlangıçta ayar dosyası okunamadığında kayıtlı ayarlar artık varsayılanlara sıfırlanmıyor ve ortalama hız en yüksek hızdan yüksek görünmüyor (#534)
+- **translate** Özel yapay zekâ çevirisi artık adım ve komut özetlerini talimat gibi yanıtlamıyor, boş düşünce çevirilerini başarılı saymıyor ve geç yüklenen düşünce bloklarını ve yan soruları (`/btw`) da çeviriyor (#523, #524, #525, #508)
+- **perf** Yeni sohbet başlıklarının otomatik çevirisi açıkken arka planda ara sıra görülen yüksek CPU kullanımı düzeltildi (#491)
+- **update** Yarıda kalan uygulama içi güncellemeler kendiliğinden toparlanır ve güncellemeden sonra yeni sürümün gerçekten çalıştığı doğrulanır (#477)
+- **edit** Mesajı yerinde düzenlerken Enter ve Esc tuşlarının bazen çalışmaması ve giriş kutusunun eski mesajda kalması düzeltildi (PR #538)
+- **sidebar** Antigravity 2.39 projeye göre gruplarken başlıklarda proje adının tekrarlanması ve izleme listesi alt menüsünün erken kapanması düzeltildi (#537, PR #484)
+- **ui** Ana hat noktalarının kayan ipuçları ile arayüz seçenekleri kapatıldıktan sonra kalan halka ve başlık değişiklikleri düzeltildi (#530, PR #533, PR #502)
+- **i18n** Antigravity 2.39 sistem bağlam menüleri çevrildi ve Geleneksel Çince ana ekranda kalan Basitleştirilmiş Çince metinler tamamlandı (PR #486, #497)
+- **subagents** Harici alt ajan bittikten sonra ana sohbete bildirim gelmemesi, ana süreç çöktükten sonra çalışıyor olarak kalan işler ve geçerli sohbetle sınırlı olmayan devam izinleri düzeltildi; DeepSeek V4 1M bağlam penceresi tanınır (#540, #496, #479, PR #483)
+- **progress** Genel bakıştaki paralel araç zamanlaması ve yinelenen rozetler düzeltildi (PR #513)
+- **wsl** WSL2 altında appendWindowsPath false olduğunda tekrar tekrar yeniden başlatma istenmesi düzeltildi (#518)
+- **macos** Yolunda ASCII dışı karakter veya boşluk bulunan dosyaların kopyalanması düzeltildi (#507)
+- **accounts** Hesap değiştirme başarısız olduğunda somut neden gösterilir; Antigravity 2.39 başlangıç bağlantısı veya kota yenileme hataları kendiliğinden toparlanır (PR #482, #478)
+
 ### v2.20.0
 
 **Özellikler**

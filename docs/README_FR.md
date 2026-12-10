@@ -318,6 +318,23 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.20.1
+
+**Corrections**
+- **settings** Les réglages enregistrés ne sont plus remis par défaut lorsque le fichier n'a pas pu être lu au démarrage, et la vitesse moyenne ne dépasse plus la vitesse maximale affichée (#534)
+- **translate** La traduction IA personnalisée ne répond plus aux résumés d'étapes et de commandes comme à des instructions, n'enregistre plus les traductions vides du raisonnement comme réussies et traduit les blocs de raisonnement tardifs et les questions annexes (`/btw`) (#523, #524, #525, #508)
+- **perf** Correction d'une forte utilisation occasionnelle du processeur en arrière-plan avec la traduction automatique des titres de nouvelles conversations (#491)
+- **update** Les mises à jour interrompues dans l'application sont récupérées, puis la nouvelle version est vérifiée comme réellement active (#477)
+- **edit** Entrée et Échap fonctionnent de nouveau lors de la modification d'un message sur place, et la zone de saisie ne reste plus dans un ancien message (PR #538)
+- **sidebar** Le nom du projet n'est plus répété dans les titres lors du regroupement par projet dans Antigravity 2.39, et le sous-menu de la liste de suivi ne se ferme plus trop tôt (#537, PR #484)
+- **ui** Correction des infobulles décalées des points du sommaire et des anneaux ou titres modifiés qui restaient après la désactivation d'options d'interface (#530, PR #533, PR #502)
+- **i18n** Traduction des menus contextuels système d'Antigravity 2.39 et des derniers libellés en chinois simplifié de l'accueil en chinois traditionnel (PR #486, #497)
+- **subagents** Correction du réveil manquant de la conversation principale à la fin d'un sous-agent externe, des tâches bloquées en cours après un plantage de l'hôte et des autorisations de relance non limitées à la conversation actuelle ; la fenêtre de 1M de DeepSeek V4 est reconnue (#540, #496, #479, PR #483)
+- **progress** Correction du minutage des outils parallèles et des badges en double dans la vue d'ensemble (PR #513)
+- **wsl** Correction de la demande de redémarrage répétée sous WSL2 lorsque appendWindowsPath vaut false (#518)
+- **macos** Correction de la copie de fichiers dont le chemin contient des caractères non ASCII ou des espaces (#507)
+- **accounts** Le motif précis s'affiche en cas d'échec de changement de compte, et les échecs d'accroche au démarrage ou d'actualisation du quota sous Antigravity 2.39 sont récupérés automatiquement (PR #482, #478)
+
 ### v2.20.0
 
 **Nouveautés**

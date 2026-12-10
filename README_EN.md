@@ -318,6 +318,23 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.20.1
+
+**Bug Fixes**
+- **settings** Stop saved settings from being reset to defaults after the settings file could not be read at startup, and fix average speed sometimes showing higher than peak speed (#534)
+- **translate** Stop custom AI translation from answering step and command summaries as instructions, stop recording empty thinking translations as successful, and translate late-loading thinking blocks and side questions (`/btw`) (#523, #524, #525, #508)
+- **perf** Fix occasional high background CPU usage when automatic new-chat title translation is on (#491)
+- **update** Recover from interrupted in-app updates and confirm the new version is actually running afterwards (#477)
+- **edit** Fix Enter and Esc occasionally not working during inline message editing, which could leave the composer inside an old message (PR #538)
+- **sidebar** Stop repeating the project name in titles when Antigravity 2.39 groups by project, and keep the monitor list submenu from closing early (#537, PR #484)
+- **ui** Fix misaligned outline dot tooltips, and leftover composer rings and title changes after turning UI toggles off (#530, PR #533, PR #502)
+- **i18n** Translate the Antigravity 2.39 system context menus and finish remaining Traditional Chinese home screen labels (PR #486, #497)
+- **subagents** Fix missing parent wake-ups after external subagents finish, workers stuck as running after a host crash, and follow-up permissions not scoped to the current conversation; recognize the DeepSeek V4 1M context window (#540, #496, #479, PR #483)
+- **progress** Fix concurrent tool timing and duplicate badges in Overview (PR #513)
+- **wsl** Fix the repeated restart prompt under WSL2 when appendWindowsPath is set to false (#518)
+- **macos** Fix file copy for paths containing non-ASCII characters or spaces (#507)
+- **accounts** Show specific reasons when an account switch fails, and recover from Antigravity 2.39 startup hook or quota refresh failures (PR #482, #478)
+
 ### v2.20.0
 
 **Features**
