@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -2267,4 +2267,51 @@ test('Issue #470: localizeHostUi defaults true, validates booleans, stays portab
   });
   assert.deepEqual(imported.patch, { localizeHostUi: false });
   assert.equal(store.reset().localizeHostUi, true);
+});
+
+test('Issue #534: a BOM-prefixed settings file is read instead of being reset to defaults', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-bom-'));
+  try {
+    writeFileSync(join(directory, 'settings.json'), '﻿' + JSON.stringify({ sshCommandPaste: false, localHtmlPreview: true }), 'utf8');
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().sshCommandPaste, false);
+    settings.set({ localHtmlPreview: false });
+    const saved = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
+    assert.equal(saved.sshCommandPaste, false, 'unrelated saved values must survive the next save');
+    assert.equal(saved.localHtmlPreview, false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Issue #534: a corrupt settings file falls back to the last backup and is preserved before overwrite', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-corrupt-'));
+  try {
+    const first = createSettingsStore(directory);
+    first.set({ sshCommandPaste: false });
+    writeFileSync(join(directory, 'settings.json'), '{"sshCommandPaste": fal', 'utf8');
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().sshCommandPaste, false, 'backup copy is used while the main file is corrupt');
+    settings.set({ localHtmlPreview: true });
+    const saved = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
+    assert.equal(saved.sshCommandPaste, false);
+    assert.equal(saved.localHtmlPreview, true);
+    const preserved = readdirSync(directory).filter(name => name.startsWith('settings.json.corrupt-'));
+    assert.equal(preserved.length, 1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Issue #534: an unreadable settings file never gets overwritten with defaults', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-unreadable-'));
+  try {
+    // A directory at the settings path makes every read fail with a non-ENOENT error.
+    mkdirSync(join(directory, 'settings.json'));
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().enabled, DEFAULT_SETTINGS.enabled);
+    assert.throws(() => settings.set({ sshCommandPaste: false }));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
