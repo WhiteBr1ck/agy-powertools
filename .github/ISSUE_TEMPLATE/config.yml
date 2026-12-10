@@ -6,6 +6,6 @@ contact_links:
   - name: 想法与讨论 (Ideas)
     url: https://github.com/WhiteBr1ck/agy-powertools/discussions/categories/ideas
     about: 还没想清楚要不要做的想法，先在这里聊
-  - name: 项目说明与交流群
+  - name: 项目说明与贡献须知
     url: https://github.com/WhiteBr1ck/agy-powertools/issues/546
-    about: 项目理念、PR 须知和交流群
+    about: 用前须知、PR 须知和交流群
