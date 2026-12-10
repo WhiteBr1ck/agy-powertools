@@ -93,7 +93,7 @@ test('Orchestrator planner and execution requests price by underlying model and 
   assert.equal(estimateCost({model:'Orchestrator (Neon)',role:'planner',inputTokens:1e6,cacheReadTokens:1e6,outputTokens:1e6,timestampMs:ts},rates),18.15);
   assert.equal(estimateCost({model:'Orchestrator (Neon)',role:'execution',inputTokens:1e6,cacheReadTokens:1e6,outputTokens:1e6,timestampMs:ts},rates),9.075);
   assert.equal(estimateCost({model:'Gemini 4 Hydrogen (High)',role:'execution',inputTokens:1e6,cacheReadTokens:1e6,outputTokens:1e6,timestampMs:ts},rates),9.075);
-  assert.equal(estimateCost({model:'Orchestrator (Carbon)',role:'planner',inputTokens:1e6,cacheReadTokens:1e6,outputTokens:1e6,timestampMs:ts},rates),24.2);
+  assert.equal(estimateCost({model:'Orchestrator (Carbon)',role:'planner',inputTokens:1e6,cacheReadTokens:1e6,outputTokens:1e6,timestampMs:ts},rates),72.6);
   assert.equal(estimateCost({model:'Orchestrator (Argon)',role:'planner',inputTokens:1e6,cacheReadTokens:1e6,outputTokens:1e6,timestampMs:ts},rates),24.2);
   assert.equal(estimateCost({model:'Orchestrator Gemini 4 Neon Extra High',role:'planner',inputTokens:1e6,cacheReadTokens:1e6,outputTokens:1e6,timestampMs:ts},rates),18.15);
   assert.equal(estimateCost({model:'Orchestrator (Claude Opus 5.5)',role:'planner',inputTokens:1e6,cacheReadTokens:1e6,outputTokens:1e6,timestampMs:ts},rates),24.2);
@@ -282,7 +282,7 @@ test('quota tracker self-heals pre-upgrade checkpoints missing CLI requests and 
     const rates=createPricingStore(dir).get().rates;
 
     // Simulate pre-upgrade quota-samples.json where CLI spent 8% first (recorded as 0 local requests)
-    // and Desktop spent 2% afterward ($1.20 across 2 requests in standard mode)
+    // and Desktop spent 2% afterward ($3.60 across 2 requests at Carbon's 3x quota price)
     const preUpgradeSamples=[{
       id:'alice@example.com::gemini-5h',
       resetTimeMs,
@@ -296,9 +296,9 @@ test('quota tracker self-heals pre-upgrade checkpoints missing CLI requests and 
     writeFileSync(join(dir,'quota-samples.json'),JSON.stringify(preUpgradeSamples,null,2));
 
     const tracker=createQuotaTracker(dir);
-    // CLI spent $4.80 across 4 requests before +10m (Gemini 4 Carbon standard input=$4/1M => 300k tokens = $1.20 each)
-    // Desktop spent $1.20 across 2 requests between +10m and +20m (150k tokens = $0.60 each)
-    // Total combined = $6.00 across 10% delta => true 100% quota = $60.00
+    // CLI spent $14.40 across 4 requests before +10m (Gemini 4 Carbon quota input=$12/1M => 300k tokens = $3.60 each)
+    // Desktop spent $3.60 across 2 requests between +10m and +20m (150k tokens = $1.80 each)
+    // Total combined = $18.00 across 10% delta => true 100% quota = $180.00
     const cliReqs=[1,2,3,4].map(i=>({
       id:`cli-${i}`,model:'Gemini 4 Carbon (High)',timestampMs:baseMs+i*60_000,durationMs:500,
       inputTokens:300_000,cacheReadTokens:0,outputTokens:0
@@ -317,15 +317,15 @@ test('quota tracker self-heals pre-upgrade checkpoints missing CLI requests and 
     );
     const est=observed.estimates[0];
     assert.equal(est.observedRequests,6);
-    assert.ok(Math.abs(est.observedCostUsd-6)<1e-9,`Expected $6.00 observedCostUsd, got ${est.observedCostUsd}`);
-    assert.ok(Math.abs(est.estimateUsd-60)<1e-9,`Expected $60.00 estimateUsd, got ${est.estimateUsd}`);
+    assert.ok(Math.abs(est.observedCostUsd-18)<1e-9,`Expected $18.00 observedCostUsd, got ${est.observedCostUsd}`);
+    assert.ok(Math.abs(est.estimateUsd-180)<1e-9,`Expected $180.00 estimateUsd, got ${est.estimateUsd}`);
 
     const healed=JSON.parse(readFileSync(join(dir,'quota-samples.json'),'utf8'));
     const healedCps=healed.find(s=>s.id==='alice@example.com::gemini-5h').checkpoints;
     assert.equal(healedCps[0].observedRequests,4);
-    assert.ok(Math.abs(healedCps[0].observedCost-4.8)<1e-9);
+    assert.ok(Math.abs(healedCps[0].observedCost-14.4)<1e-9);
     assert.equal(healedCps[1].observedRequests,6);
-    assert.ok(Math.abs(healedCps[1].observedCost-6)<1e-9);
+    assert.ok(Math.abs(healedCps[1].observedCost-18)<1e-9);
 
     // Verify dedicated Argon pool vs Gemini pool separation when Argon group is present
     const argonReqs=[1,2,3].map(i=>({
@@ -346,7 +346,7 @@ test('quota tracker self-heals pre-upgrade checkpoints missing CLI requests and 
     const geminiEst=poolRes.estimates.find(e=>e.bucketId==='gemini-5h');
     const argonEst=poolRes.estimates.find(e=>e.bucketId==='argon-5h');
     assert.equal(geminiEst.observedRequests,6);
-    assert.ok(Math.abs(geminiEst.estimateUsd-60)<1e-9);
+    assert.ok(Math.abs(geminiEst.estimateUsd-180)<1e-9);
     // Argon: 3 * 250k * $4/1M = $3.00 across 5% => $60.00
     assert.equal(argonEst.observedRequests,3);
     assert.ok(Math.abs(argonEst.estimateUsd-60)<1e-9);

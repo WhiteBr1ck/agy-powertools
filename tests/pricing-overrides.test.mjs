@@ -1,0 +1,316 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createPricingStore, estimateCost, resolveRate } from '../lib/pricing.mjs';
+import { createQuotaTracker } from '../lib/quota.mjs';
+import { startNativeIntegration } from '../lib/native-host.mjs';
+import { createSettingsStore } from '../lib/settings.mjs';
+
+test('pricing store: Carbon defaults to Antigravity 3x quota price, manual override + custom model + validation', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-custom-pricing-unit-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const store = createPricingStore(dir);
+  const initial = store.get();
+  const initialAgain = store.get();
+  assert.strictEqual(initial, initialAgain, 'get() must return stable reference when unchanged');
+  assert.deepEqual(store.getOverrides(), {});
+
+  const carbon0 = initial.rates.find(r => r.model === 'gemini-4-carbon');
+  assert.ok(carbon0);
+  assert.equal(carbon0.custom, undefined);
+  assert.equal(carbon0.quotaDefault, true);
+  assert.equal(carbon0.multiplier, 3);
+  assert.ok(carbon0.officialInput > 0);
+  const carbon0Active = resolveRate(carbon0, { pricingMode: 'standard', date: '2026-12-10' }).active;
+  assert.deepEqual(
+    { input: carbon0Active.input, cache: carbon0Active.cache, output: carbon0Active.output },
+    { input: 12, cache: 0.6, output: 60 }
+  );
+  // Neon / Hydrogen 保持官方价
+  const neon0 = initial.rates.find(r => r.model === 'gemini-4-neon');
+  assert.equal(neon0.quotaDefault, undefined);
+  assert.equal(neon0.input, 3);
+
+  // 设为与内置相同的 3x 是空操作，不写磁盘覆盖
+  store.setOverride('gemini-4-carbon', { multiplier: 3 });
+  assert.deepEqual(store.getOverrides(), {});
+
+  // 1. 手动倍率：Carbon 改成 2x
+  const after3x = store.setOverride('gemini-4-carbon', { multiplier: 2 });
+  assert.notStrictEqual(after3x.rates, initial.rates, 'setOverride must invalidate rates reference');
+  assert.strictEqual(store.get().rates, after3x.rates, 'subsequent get() stays reference-stable');
+
+  const carbon3x = after3x.rates.find(r => r.model === 'gemini-4-carbon');
+  assert.equal(carbon3x.custom, true);
+  assert.equal(carbon3x.quotaDefault, undefined);
+  assert.equal(carbon3x.multiplier, 2);
+  assert.equal(carbon3x.officialInput, carbon0.officialInput);
+  assert.equal(carbon3x.officialOutput, carbon0.officialOutput);
+  assert.equal(carbon3x.officialCache, carbon0.officialCache);
+  const carbon3xActive = resolveRate(carbon3x, { pricingMode: 'standard', date: '2026-12-10' }).active;
+  assert.deepEqual(
+    { input: carbon3xActive.input, cache: carbon3xActive.cache, output: carbon3xActive.output },
+    { input: 8, cache: 0.4, output: 40 }
+  );
+  const req = { model: 'Gemini 4 Carbon (High)', inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6, timestampMs: Date.UTC(2026, 11, 10) };
+  assert.ok(Math.abs(estimateCost(req, after3x.rates, { pricingMode: 'standard' }) - 48.4) < 1e-9);
+
+  // 持久化于独立 pricing-overrides.json
+  const diskOv = JSON.parse(readFileSync(join(dir, 'pricing-overrides.json'), 'utf8'));
+  assert.equal(diskOv.overrides['gemini-4-carbon'].multiplier, 2);
+  assert.ok(diskOv.overrides['gemini-4-carbon'].updatedAt);
+
+  // 2. 显式单价覆盖模式：Neon
+  const afterNeon = store.setOverride('gemini-4-neon', { input: 5.5, output: 25, cache: 0.25, cacheWrite: 1.25 });
+  const neonOv = afterNeon.rates.find(r => r.model === 'gemini-4-neon');
+  assert.equal(neonOv.custom, true);
+  assert.equal(neonOv.multiplier, undefined);
+  assert.equal(neonOv.input, 5.5);
+  assert.equal(neonOv.output, 25);
+  assert.equal(neonOv.cache, 0.25);
+  assert.equal(neonOv.cacheWrite, 1.25);
+  assert.equal(neonOv.officialInput, 3);
+  assert.equal(neonOv.officialOutput, 15);
+  assert.equal(neonOv.officialCache, 0.15);
+
+  // 3. 新自定义模型追加
+  const afterNew = store.setOverride('custom-model-x', { input: 1, output: 5, cache: 0.1 });
+  const customX = afterNew.rates.find(r => r.model === 'custom-model-x');
+  assert.ok(customX);
+  assert.equal(customX.custom, true);
+  assert.equal(estimateCost({ model: 'custom-model-x', inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 }, afterNew.rates), 6.1);
+
+  // 4. 非法输入校验
+  assert.throws(() => store.setOverride('gemini-4-carbon', { multiplier: 0 }));
+  assert.throws(() => store.setOverride('gemini-4-carbon', { multiplier: 101 }));
+  assert.throws(() => store.setOverride('gemini-4-carbon', { input: -1 }));
+  assert.throws(() => store.setOverride('unknown-model-no-prices', { multiplier: 2 }));
+
+  // 5. 新实例重新加载磁盘持久化
+  const reloaded = createPricingStore(dir);
+  assert.equal(reloaded.getOverrides()['gemini-4-carbon'].multiplier, 2);
+  assert.equal(reloaded.get().rates.find(r => r.model === 'gemini-4-neon').input, 5.5);
+  assert.equal(reloaded.get().rates.find(r => r.model === 'custom-model-x').output, 5);
+
+  // 6. 单模型 clearOverride 与全部 clearOverride('*')
+  store.clearOverride('gemini-4-neon');
+  assert.equal(store.get().rates.find(r => r.model === 'gemini-4-neon').custom, undefined);
+  assert.equal(store.get().rates.find(r => r.model === 'gemini-4-neon').input, 3);
+  assert.equal(store.get().rates.find(r => r.model === 'gemini-4-carbon').multiplier, 2);
+
+  store.clearOverride('*');
+  assert.deepEqual(store.getOverrides(), {});
+  const carbonBack = store.get().rates.find(r => r.model === 'gemini-4-carbon');
+  assert.equal(carbonBack.custom, undefined);
+  assert.equal(carbonBack.quotaDefault, true);
+  assert.equal(resolveRate(carbonBack, { pricingMode: 'standard', date: '2026-12-10' }).active.input, 12);
+  assert.equal(store.get().rates.find(r => r.model === 'custom-model-x'), undefined);
+});
+
+test('pricing store: refresh() updates official pricing.json while preserving overrides without double-multiplying partner rates', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-custom-pricing-refresh-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const markdown = [
+    '## Gemini 4 Carbon {% id="gemini-4-carbon" %}', '{% tab title="Standard" %}',
+    '* Input price', '$5', '---', '* Output price', '$25', '---',
+    '* Context caching price', '$0.25', '{% /tab %}',
+    '## Gemini 4 Neon {% id="gemini-4-neon" %}', '{% tab title="Standard" %}',
+    '* Input price', '$3.5', '---', '* Output price', '$16', '---',
+    '* Context caching price', '$0.18', '{% /tab %}'
+  ].join('\n');
+
+  const store = createPricingStore(dir, {
+    fetcher: async url => {
+      if (url.includes('partner-models')) return { ok: false, status: 503, text: async () => '' };
+      return { ok: true, status: 200, text: async () => markdown };
+    }
+  });
+
+  store.setOverride('gemini-4-carbon', { multiplier: 3 });
+  store.setOverride('gemini-4-neon', { input: 9, output: 45, cache: 0.45 });
+  store.setOverride('claude-opus-5-5', { multiplier: 2 });
+
+  const refreshed = await store.refresh();
+
+  // 磁盘 pricing.json 仅写官方原始单价，不污染、不二次乘倍
+  const diskPricing = JSON.parse(readFileSync(join(dir, 'pricing.json'), 'utf8'));
+  const diskCarbon = diskPricing.rates.find(r => r.model === 'gemini-4-carbon');
+  const diskClaude = diskPricing.rates.find(r => r.model === 'claude-opus-5-5');
+  assert.deepEqual({ input: diskCarbon.input, cache: diskCarbon.cache, output: diskCarbon.output }, { input: 5, cache: 0.25, output: 25 });
+  assert.deepEqual({ input: diskClaude.input, cache: diskClaude.cache, output: diskClaude.output, cacheWrite: diskClaude.cacheWrite }, { input: 4, cache: 0.2, output: 20, cacheWrite: 5 });
+
+  // refresh() 返回与 get() 均应用覆盖：Carbon 3x 新官价 = 15/0.75/75，Neon 保持显式单价，Claude 仍为 2x = 8/0.4/40/10
+  for (const data of [refreshed, store.get()]) {
+    const c = data.rates.find(r => r.model === 'gemini-4-carbon');
+    assert.deepEqual({ input: c.input, cache: c.cache, output: c.output, officialInput: c.officialInput, multiplier: c.multiplier, quotaDefault: c.quotaDefault },
+      { input: 15, cache: 0.75, output: 75, officialInput: 5, multiplier: 3, quotaDefault: true });
+    const n = data.rates.find(r => r.model === 'gemini-4-neon');
+    assert.deepEqual({ input: n.input, cache: n.cache, output: n.output, officialInput: n.officialInput, custom: n.custom },
+      { input: 9, cache: 0.45, output: 45, officialInput: 3.5, custom: true });
+    const cl = data.rates.find(r => r.model === 'claude-opus-5-5');
+    assert.deepEqual({ input: cl.input, cache: cl.cache, output: cl.output, cacheWrite: cl.cacheWrite, multiplier: cl.multiplier },
+      { input: 8, cache: 0.4, output: 40, cacheWrite: 10, multiplier: 2 });
+  }
+});
+
+test('quota.observe: immediately recomputes estimateUsd on price change and guards against stale priceBasis when local history is lost', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-custom-pricing-quota-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const pricing = createPricingStore(dir);
+  const tracker = createQuotaTracker(dir);
+  const t0 = Date.UTC(2026, 11, 10, 10, 0, 0);
+  const resetTimeMs = t0 + 5 * 3600_000;
+  const makeReq = (offsetMin) => ({
+    model: 'Gemini 4 Carbon (High)',
+    inputTokens: 1_000_000,
+    cacheReadTokens: 1_000_000,
+    outputTokens: 1_000_000,
+    timestampMs: t0 + offsetMin * 60_000,
+    durationMs: 1000
+  });
+  const reqs1 = [makeReq(5), makeReq(10), makeReq(15)]; // 默认 3x：3 * $72.6 = $217.8
+  const groups1 = [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.90, resetTimeMs }] }];
+
+  const obs1 = tracker.observe(groups1, reqs1, pricing.get().rates, t0 + 20 * 60_000, 'user@example.com', { pricingMode: 'standard' });
+  const est1 = obs1.estimates.find(e => e.bucketId === 'gemini-5h');
+  assert.ok(Math.abs(est1.estimateUsd - 2178) < 1e-6, `expected $2178 at default 3x, got ${est1.estimateUsd}`);
+
+  // 手动改回 1x：本地请求仍在，recoverCheckpoint 应即时按 1x 重算旧 checkpoint
+  pricing.setOverride('gemini-4-carbon', { multiplier: 1 });
+  const reqs2 = [...reqs1, makeReq(25), makeReq(30), makeReq(35)]; // 6 reqs @ 1x = $145.2
+  const groups2 = [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.80, resetTimeMs }] }];
+
+  const obs2 = tracker.observe(groups2, reqs2, pricing.get().rates, t0 + 40 * 60_000, 'user@example.com', { pricingMode: 'standard' });
+  const est2 = obs2.estimates.find(e => e.bucketId === 'gemini-5h');
+  assert.ok(Math.abs(est2.estimateUsd - 726) < 1e-6, `expected $726 (1x) immediately after override, got ${est2.estimateUsd}`);
+
+  // 极端场景：历史本地会话库被删除，且价格同时恢复默认 3x（避免新旧价格混减）
+  pricing.clearOverride('gemini-4-carbon');
+  const truncatedReqs = [makeReq(25), makeReq(30), makeReq(35), makeReq(45)]; // 少于之前 6 条 -> 触发 historyRegressed 且旧 cp 无法重算
+  const groups3 = [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.70, resetTimeMs }] }];
+  const obs3 = tracker.observe(groups3, truncatedReqs, pricing.get().rates, t0 + 50 * 60_000, 'user@example.com', { pricingMode: 'standard' });
+  const est3 = obs3.estimates.find(e => e.bucketId === 'gemini-5h');
+  assert.equal(est3.estimateUsd, null, 'must refuse mixing stale priceBasis checkpoints with new prices when history regresses');
+});
+
+test('native-host RPC: pricing.setOverride and pricing.clearOverride work with top-level and params payloads and update dashboard immediately', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-custom-pricing-rpc-'));
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const portFile = join(dir, 'DevToolsActivePort');
+  writeFileSync(portFile, '12359\n/devtools/browser/test\n');
+  const originalFetch = globalThis.fetch;
+  const target = { id: 'price-win', type: 'page', title: 'Local - Antigravity', url: 'https://127.0.0.1:5059/c/conv-price', webSocketDebuggerUrl: 'ws://127.0.0.1:12359/devtools/page/price-win' };
+  globalThis.fetch = async () => ({ ok: true, json: async () => [target] });
+
+  let capturedClient = null;
+  let stop;
+  t.after(async () => {
+    await stop?.();
+    globalThis.fetch = originalFetch;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  createSettingsStore(dataDir).set({ enabled: true, currency: 'USD' });
+  stop = startNativeIntegration({
+    portFile,
+    dataDir,
+    home: dir,
+    wsl: false,
+    onStatus() {},
+    parseSessionData: () => ({ conversationId: 'conv-price', requests: [], turns: [], errors: [] }),
+    discover: async () => ['sampleNativeName'],
+    connect: async () => {
+      const listeners = new Set();
+      const replies = [];
+      const chunks = new Map();
+      const client = {
+        listeners,
+        replies,
+        onEvent(fn) { listeners.add(fn); },
+        emit(event) { return Promise.all([...listeners].map(fn => fn(event))); },
+        socket: { addEventListener() {}, close() {} },
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script-price' };
+          if (method === 'Runtime.evaluate') {
+            const expr = String(params.expression || '');
+            if (expr.includes('navigator.userAgent')) return { result: { value: { ua: 'Antigravity/2.39.0', isHub: true, sshKind: '', sshHost: '', title: target.title } } };
+            if (expr.includes('globalThis.__agyPowertoolsReceiveChunk')) {
+              const match = expr.match(/globalThis\.__agyPowertoolsReceiveChunk\?\.\((\d+),(-?\d+),(\d+),([\s\S]+)\)$/);
+              if (match) {
+                const id = Number(match[1]), idx = Number(match[2]), total = Number(match[3]);
+                if (idx < 0 || total <= 0) chunks.delete(id);
+                else {
+                  const buf = chunks.get(id) || Array(total).fill('');
+                  buf[idx] = JSON.parse(match[4]);
+                  chunks.set(id, buf);
+                  if (idx === total - 1) {
+                    replies.push({ id, payload: JSON.parse(buf.join('')) });
+                    chunks.delete(id);
+                  }
+                }
+              }
+              return { result: { value: 'ok' } };
+            }
+            if (expr.includes('globalThis.__agyPowertoolsReceive')) {
+              const match = expr.match(/globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)$/);
+              if (match) replies.push({ id: Number(match[1]), payload: JSON.parse(match[2]) });
+              return { result: { value: true } };
+            }
+            return { result: { value: false } };
+          }
+          return {};
+        }
+      };
+      capturedClient = client;
+      return client;
+    }
+  });
+
+  await stop.ready;
+  await capturedClient.emit({ method: 'Runtime.executionContextCreated', params: { context: { id: 30, origin: 'https://127.0.0.1:5059', auxData: { isDefault: true, frameId: 'main-frame' } } } });
+  const rpc = async (id, body) => {
+    await capturedClient.emit({
+      method: 'Runtime.bindingCalled',
+      params: { name: '__agyPowertoolsHost', executionContextId: 30, payload: JSON.stringify({ id, ...body }) }
+    });
+    return capturedClient.replies.find(r => r.id === id)?.payload;
+  };
+
+  // 顶层传参
+  const r1 = await rpc(1, { method: 'pricing.setOverride', model: 'gemini-4-carbon', multiplier: 2 });
+  const c1 = r1.rates.find(r => r.model === 'gemini-4-carbon');
+  assert.equal(c1.custom, true);
+  assert.equal(c1.multiplier, 2);
+  assert.equal(resolveRate(c1, { pricingMode: 'standard', date: '2026-12-10' }).active.input, 8);
+
+  // dashboard 立即返回最新自定义价格
+  const dash1 = await rpc(2, { method: 'dashboard', force: false });
+  const dc1 = dash1.pricing.rates.find(r => r.model === 'gemini-4-carbon');
+  assert.equal(dc1.custom, true);
+  assert.equal(dc1.multiplier, 2);
+
+  // params 嵌套传参
+  const r2 = await rpc(3, { method: 'pricing.setOverride', params: { model: 'gemini-4-neon', input: 6, output: 30, cache: 0.3 } });
+  const n2 = r2.rates.find(r => r.model === 'gemini-4-neon');
+  assert.equal(n2.custom, true);
+  assert.equal(n2.input, 6);
+
+  // 单模型清除
+  const r3 = await rpc(4, { method: 'pricing.clearOverride', params: { model: 'gemini-4-neon' } });
+  assert.equal(r3.rates.find(r => r.model === 'gemini-4-neon').custom, undefined);
+  assert.equal(r3.rates.find(r => r.model === 'gemini-4-carbon').multiplier, 2);
+
+  // 全部清除：回到内置 3x
+  const r4 = await rpc(5, { method: 'pricing.clearOverride', model: '*' });
+  const c4 = r4.rates.find(r => r.model === 'gemini-4-carbon');
+  assert.equal(c4.custom, undefined);
+  assert.equal(c4.quotaDefault, true);
+  assert.equal(c4.multiplier, 3);
+});

@@ -12,18 +12,26 @@ import {
 import { nativeSource, startNativeIntegration } from '../lib/native-host.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
 
-test('the baseline uses settled Carbon and Argon rates in both pricing modes', t => {
+test('the baseline uses settled Carbon and Argon rates in both pricing modes, with Carbon at its 3x Antigravity quota price', t => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-settled-prices-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { rates } = createPricingStore(dir).get();
   for (const model of ['gemini-4-carbon', 'gemini-4-argon']) {
     const rate = rates.find(candidate => candidate.model === model);
     const date = '2026-11-24';
+    const isCarbon = model === 'gemini-4-carbon';
     assert.equal(resolveRate(rate, { date }).hasScheduled, false);
-    assert.deepEqual({ input: rate.input, cache: rate.cache, output: rate.output }, { input: 4, cache: 0.2, output: 20 });
+    const official = isCarbon
+      ? { input: rate.officialInput, cache: rate.officialCache, output: rate.officialOutput }
+      : { input: rate.input, cache: rate.cache, output: rate.output };
+    assert.deepEqual(official, { input: 4, cache: 0.2, output: 20 });
+    if (isCarbon) {
+      assert.equal(rate.quotaDefault, true);
+      assert.deepEqual({ input: rate.input, cache: rate.cache, output: rate.output }, { input: 12, cache: 0.6, output: 60 });
+    }
     const request = { model, inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 };
     for (const pricingMode of ['promo', 'standard']) {
-      assert.equal(estimateCost(request, rates, { pricingMode, date }), 24.2);
+      assert.equal(estimateCost(request, rates, { pricingMode, date }), isCarbon ? 72.6 : 24.2);
     }
   }
 });

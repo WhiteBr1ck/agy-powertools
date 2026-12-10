@@ -87,7 +87,8 @@ test('native panels read boot pricing before the dashboard loads and refreshed r
   };
   vm.runInContext(source, p.context);
   t.after(() => p.context.__agyPowertools.dispose());
-  assert.equal(env.rates().find(rate => rate.model === 'gemini-4-carbon').input, 4);
+  // Boot pricing already reflects Carbon's 3x Antigravity quota price.
+  assert.equal(env.rates().find(rate => rate.model === 'gemini-4-carbon').input, 12);
   await env.loadDashboard(false, { refreshQuota: false });
   assert.deepEqual(env.rates(), refreshedRates);
 });
