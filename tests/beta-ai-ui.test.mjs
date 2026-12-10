@@ -4284,3 +4284,142 @@ test('Composer prediction [Tab] badge darkens on hover and clicking it accepts t
   assert.deepEqual(inserted, [{ cmd: 'insertText', val: '现在提交这个改动吧' }]);
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
 });
+
+test('betaComposerPredictCards renders 3 distinct borderless chips below reply footer with left-aligned hover popover, click-to-fill, and clean fallback on stale composerCascadeId', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true,
+    betaComposerPredictCards: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  let replacedText = '';
+  env.adapter = {
+    ...(env.adapter || {}),
+    // Simulate stale Fiber cascadeId while active conversation is conv-cards
+    composerCascadeId: () => 'conv-stale',
+    replaceComposerText(text, ed) {
+      replacedText = text;
+      ed.textContent = text;
+      return true;
+    }
+  };
+  harness.setConvId('conv-cards');
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  const inputBox = h('div', { 'data-testid': 'agent-input-box', className: 'surface-composer-card' }, editorWrap);
+  const footerRow = h('div', { className: 'footer-row', style: { display: 'flex', flexDirection: 'row' } },
+    h('button', { 'aria-label': 'Copy' }, 'Copy'),
+    h('span', { 'data-agy-powertools-root': 'turn-meta' }, '刚刚 Neon')
+  );
+  const turnBox = h('div', { className: 'turn-wrapper' },
+    h('div', { 'data-testid': 'user-input-step' }, '修一下解析器'),
+    h('div', { 'data-testid': 'agent-response' },
+      h('div', { 'data-testid': 'planner-response-text' }, '已修复解析器并更新测试。')
+    ),
+    footerRow
+  );
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, turnBox, inputBox));
+
+  document.execCommand = (cmd, _ui, val) => {
+    if (cmd === 'insertText') { editor.textContent = String(val || ''); return true; }
+    return false;
+  };
+
+  let callCount = 0;
+  harness.setRequestHandler(method => {
+    if (method === 'beta.predictIntent') {
+      callCount += 1;
+      if (callCount === 1) {
+        return {
+          ok: true,
+          suggestion: '谢谢，已生效',
+          suggestions: [
+            { title: '重复项过滤', prompt: '谢谢，已生效' },
+            { title: '跑全量测试', prompt: '顺便跑一下全量单元测试确认无回归' },
+            { title: '检查边界用例', prompt: '再检查一下空输入和超时边界条件' },
+            { title: '整理提交 PR', prompt: '确认无误后帮我整理变更并提交 PR' }
+          ]
+        };
+      }
+      return {
+        ok: true,
+        suggestion: '看下构建产物',
+        suggestions: [
+          { title: '验证打包脚本', prompt: '跑一下 build-release 确认产物正常' },
+          { title: '检查多语言', prompt: '核对一下 13 种语言包是否齐全' },
+          { title: '清理临时文件', prompt: '检查 git status 确认没有多余文件' }
+        ]
+      };
+    }
+    return { ok: true, skipped: true, suggestion: '' };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+
+  // Visible-editor fallback mounts idle corner trigger even when composerCascadeId is stale
+  const cornerTrigger = document.querySelector('[data-testid="agy-predict-refresh-trigger"]');
+  assert.ok(cornerTrigger);
+
+  // Trigger via trusted click on composer
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+
+  // Composer ghost text coexists with 3 distinct chips directly below footerRow
+  const ghost = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.equal(ghost?.querySelector('.agy-beta-ghost-label')?.textContent, '谢谢，已生效');
+  const bar = turnBox.querySelector('[data-testid="agy-predict-chips-bar"]');
+  assert.ok(bar, 'chips bar must render when betaComposerPredictCards is enabled');
+  assert.equal(bar.parentElement, turnBox);
+  const barIdx = turnBox.children.indexOf(bar);
+  const footerIdx = turnBox.children.indexOf(footerRow);
+  assert.equal(barIdx, footerIdx + 1, 'chips bar must sit immediately below the reply footer row');
+
+  const chips = bar.querySelectorAll('[data-testid="agy-predict-chip"]');
+  assert.equal(chips.length, 3);
+  assert.deepEqual(chips.map(c => c.querySelector('.agy-predict-chip-title')?.textContent), ['跑全量测试', '检查边界用例', '整理提交 PR']);
+
+  // Hover opens borderless left-aligned floating popover; scroll hides it cleanly
+  chips[0].getBoundingClientRect = () => ({ left: 136, right: 240, top: 380, bottom: 406, width: 104, height: 26 });
+  chips[0].dispatchEvent({ type: 'pointerenter' });
+  const tip = document.querySelector('[data-testid="agy-predict-chip-tip"]');
+  assert.ok(tip);
+  assert.equal(tip.getAttribute('data-open'), 'true');
+  assert.equal(tip.style.left, '136px');
+  assert.equal(tip.textContent, '顺便跑一下全量单元测试确认无回归');
+
+  document.dispatchEvent({ type: 'scroll' });
+  assert.equal(tip.getAttribute('data-open'), 'false');
+
+  // Click chip #1 fills composer directly; click chip #2 swaps composer text cleanly
+  chips[0].dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.equal(editor.textContent, '顺便跑一下全量单元测试确认无回归');
+  assert.equal(chips[0].getAttribute('data-agy-selected'), 'true');
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  chips[1].dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.equal(editor.textContent, '再检查一下空输入和超时边界条件');
+  assert.equal(replacedText, '再检查一下空输入和超时边界条件');
+  assert.equal(chips[1].getAttribute('data-agy-selected'), 'true');
+  assert.equal(chips[0].hasAttribute('data-agy-selected'), false);
+
+  // Clicking chip-bar refresh works even when composer is non-empty
+  const chipRefresh = bar.querySelector('[data-testid="agy-predict-chips-refresh"]');
+  chipRefresh.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
+  const freshChips = turnBox.querySelectorAll('[data-testid="agy-predict-chip"]');
+  assert.deepEqual(freshChips.map(c => c.querySelector('.agy-predict-chip-title')?.textContent), ['验证打包脚本', '检查多语言', '清理临时文件']);
+
+  // Disabling betaComposerPredictCards hides chips cleanly while leaving composer prediction intact
+  harness.setOptions({ betaComposerPredictCards: false });
+  harness.emit();
+  assert.equal(turnBox.querySelector('[data-testid="agy-predict-chips-bar"]'), null);
+
+  controller.dispose();
+  assert.equal(document.querySelector('[data-testid="agy-predict-chip-tip"]'), null);
+  assert.equal(document._listenerCount(), 0);
+});

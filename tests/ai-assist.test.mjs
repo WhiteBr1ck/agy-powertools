@@ -52,7 +52,8 @@ import {
 import {
   buildMinimalContextSummary,
   createIntentPredictor,
-  parsePredictedIntent
+  parsePredictedIntent,
+  parsePredictedIntentBundle
 } from '../lib/intent-predictor.mjs';
 
 import { createSettingsStore, formatPromptEnhanceHotkey, normalizePromptEnhanceHotkey } from '../lib/settings.mjs';
@@ -6886,4 +6887,78 @@ test('Gemini aliases preserve capability metadata when calibrating thinking leve
   assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-4-argon', 'xhigh', { reasoningEfforts: ['high'] }), null);
   assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-4-hydrogen', 'none'), null);
   assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-4-hydrogen', 'none', { reasoningEfforts: ['none'] }), { thinkingConfig: { thinkingBudget: 0 } });
+});
+
+test('parsePredictedIntentBundle and includeCards mode return 1 inline + 3 distinct suggestion cards and isolate cache keys', async () => {
+  const bundle = parsePredictedIntentBundle(JSON.stringify({
+    inline: '跑一下全量测试',
+    cards: [
+      { title: '重复项', prompt: '跑一下全量测试！' },
+      { title: '补边界用例', prompt: '给刚才的新增逻辑补几个边界测试用例' },
+      { title: '核对样式细节', prompt: '帮我再微调一下悬停浮窗的间距和字号' },
+      { title: '整理提交说明', prompt: '确认无误后帮我整理变更并提交 PR' }
+    ]
+  }), 3);
+  assert.equal(bundle.suggestion, '跑一下全量测试');
+  assert.equal(bundle.suggestions.length, 3);
+  assert.deepEqual(bundle.suggestions.map(s => s.title), ['补边界用例', '核对样式细节', '整理提交说明']);
+
+  // Fallback for plain numbered lines
+  const fallback = parsePredictedIntentBundle('1. 继续排查日志\n2. 核对配置：检查配置文件字段是否完整\n3. 回滚修改：先回退刚才的变更验证基线\n4. 补充文档：把排查步骤写进 README', 3);
+  assert.equal(fallback.suggestion, '继续排查日志');
+  assert.equal(fallback.suggestions.length, 3);
+  assert.equal(fallback.suggestions[0].title, '核对配置');
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'agy-intent-cards-'));
+  try {
+    const bodies = [];
+    const fetcher = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      if (bodies.length === 1) {
+        return makeJsonResponse({ output_text: 'Run unit tests next' });
+      }
+      return makeJsonResponse({
+        output_text: JSON.stringify({
+          inline: 'Run unit tests next',
+          cards: [
+            { title: 'Check edge cases', prompt: 'Review null and timeout edge cases in the new handler' },
+            { title: 'Update docs', prompt: 'Document the new follow-up cards toggle in the README' },
+            { title: 'Prepare PR', prompt: 'Summarize the diff and open a pull request against beta' }
+          ]
+        })
+      });
+    };
+    const predictor = createIntentPredictor({ maxCache: 4 });
+    const baseReq = {
+      conversationId: 'conv-cards',
+      turnId: 'turn-1',
+      language: 'en',
+      turns: [{ user: 'Add suggestion cards', assistant: 'Implemented the cards toggle and UI.' }],
+      aiConfig: { provider: 'openai-responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', apiKey: 'sk-cards' },
+      home: tmpDir,
+      fetcher
+    };
+
+    const single = await predictor.predict({ ...baseReq, includeCards: false });
+    assert.equal(single.ok, true);
+    assert.equal(single.suggestion, 'Run unit tests next');
+    assert.equal(Object.hasOwn(single, 'suggestions'), false);
+    assert.equal(bodies[0].max_output_tokens, 256);
+
+    const withCards = await predictor.predict({ ...baseReq, includeCards: true });
+    assert.equal(withCards.ok, true);
+    assert.equal(withCards.cached, false);
+    assert.equal(withCards.suggestion, 'Run unit tests next');
+    assert.equal(withCards.suggestions.length, 3);
+    assert.equal(bodies[1].max_output_tokens, 768);
+    assert.equal(bodies[1].temperature, 0.25);
+
+    const cachedCards = await predictor.predict({ ...baseReq, includeCards: true });
+    assert.equal(cachedCards.cached, true);
+    assert.equal(cachedCards.suggestions.length, 3);
+    assert.equal(bodies.length, 2);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

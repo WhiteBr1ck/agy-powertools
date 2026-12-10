@@ -2438,3 +2438,25 @@ test('Issue #534: an unreadable settings file never gets overwritten with defaul
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('betaComposerPredictCards defaults false, validates booleans, and stays non-portable on export/import', () => {
+  assert.equal(DEFAULT_SETTINGS.betaComposerPredictCards, false);
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-predict-cards-'));
+  try {
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().betaComposerPredictCards, false);
+    const saved = settings.set({ betaComposerPredict: true, betaComposerPredictCards: true });
+    assert.equal(saved.betaComposerPredictCards, true);
+    const exported = exportSettingsPayload(saved, { pluginVersion: '2.21.0' });
+    assert.equal(Object.hasOwn(exported.settings, 'betaComposerPredictCards'), false);
+    const imported = sanitizeImportedSettings({
+      format: SETTINGS_EXPORT_FORMAT,
+      schemaVersion: 1,
+      settings: { compact: true, betaComposerPredictCards: true }
+    });
+    assert.equal(Object.hasOwn(imported.patch, 'betaComposerPredictCards'), false);
+    assert.throws(() => settings.set({ betaComposerPredictCards: 'yes' }));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -4526,3 +4526,38 @@ test('fileRevealClickModifier UI labels and descriptions cover all 13 languages 
   }
   ctx.__agyLocalization.dispose();
 });
+
+test('betaComposerPredictCards UI strings cover all 13 languages without forbidden dots', () => {
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const ctx = vm.createContext({
+    document: { nodeType: 9, body: null, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] },
+    localStorage: { getItem: () => 'en', setItem() {} },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyInitialSettings: { enabled: true, language: 'en' },
+    __agyToZhTw: toZhTw
+  });
+  vm.runInContext(source, ctx);
+  const { uiText } = ctx.__agyI18n;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+  const pairs = [
+    ['换一组建议', 'Refresh suggestions'],
+    ['回复下方建议卡片', 'Follow-up suggestion cards'],
+    [
+      '默认关闭。开启后在最新回复图标栏下方显示 3 条与输入框不同的后续建议，悬停预览完整语句，点击直接填入输入框。',
+      'Disabled by default. Shows 3 distinct follow-up suggestion chips below the latest reply footer; hover to preview the full prompt and click to insert into the composer.'
+    ]
+  ];
+  for (const lang of SUPPORTED_LANGUAGES) {
+    ctx.__agyLocalePack = getLocalePack(lang);
+    for (const [zh, en] of pairs) {
+      const out = uiText(zh, en, lang);
+      assert.doesNotMatch(out, forbiddenDot, `${lang}: forbidden dot in ${en}`);
+      if (lang === 'en') assert.equal(out, en);
+      else if (lang === 'zh-CN') assert.equal(out, zh);
+      else if (lang === 'zh-TW') assert.equal(out, toZhTw(zh));
+      else assert.notEqual(out, en, `${lang}: missing translation for ${en}`);
+    }
+  }
+  ctx.__agyLocalization.dispose();
+});
