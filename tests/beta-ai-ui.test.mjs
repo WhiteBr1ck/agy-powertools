@@ -2093,9 +2093,132 @@ test('Changing betaAiTranslateModel invalidates thinking translation cache key a
   controller.dispose();
 });
 
+test('Issue #524: empty thinking replies preserve original text and show Retry', async t => {
+  const harness = createHarness({
+    enabled: true, language: 'en', betaThinkingTranslate: true,
+    betaThinkingDisplay: 'replace', betaThinkingTrigger: 'auto'
+  });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const source = 'Inspect the translation cache.';
+  const md = h('div', { 'data-markdown-root': 'true' }, h('p', {}, source));
+  const block = h('div', {},
+    h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 2s'),
+    md
+  );
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, block));
+
+  let reply = { ok: false, text: '' };
+  harness.setRequestHandler(method => method === 'beta.translateThinking' ? reply : { ok: true });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  const getRetry = () => block.querySelector('[data-testid="agy-thinking-translate-retry"]');
+  await flushMicrotasks();
+  assert.ok(getRetry());
+  assert.equal(md.textContent, source);
+  assert.equal(md.hasAttribute('data-agy-translate-hidden'), false);
+
+  reply = { ok: true, text: ' \n' };
+  getRetry().click();
+  await flushMicrotasks();
+  assert.ok(getRetry(), 'a legacy empty success also stays retryable');
+  assert.equal(md.hasAttribute('data-agy-translate-hidden'), false);
+
+  reply = { ok: true, text: '检查翻译缓存。' };
+  getRetry().click();
+  await flushMicrotasks();
+  assert.equal(getRetry(), null);
+  assert.equal(md.getAttribute('data-agy-translate-hidden'), 'true');
+  assert.equal(block.querySelector('.agy-beta-translate-body')?.textContent, reply.text);
+  assert.equal(requests.filter(r => r.method === 'beta.translateThinking').length, 3);
+});
+
+test('Issue #525: late thinking blocks inherit the latest intersection of a shared target', async t => {
+  const harness = createHarness({
+    enabled: true, language: 'zh-CN', betaThinkingTranslate: true, betaThinkingTrigger: 'auto'
+  }, { useFakeIO: true });
+  const { h, document, api, env, ioInstances, requests, flushMicrotasks } = harness;
+  const makeBlock = text => h('div', { style: { display: 'contents' } },
+    h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 2s'),
+    h('div', { 'data-markdown-root': 'true', style: { display: 'contents' } }, h('p', {}, text))
+  );
+  const first = 'Inspect the first block.';
+  const second = 'Inspect the second block.';
+  const third = 'Inspect the third block.';
+  const target = h('div', {}, makeBlock(first));
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, target));
+  harness.setRequestHandler(method => method === 'beta.translateThinking'
+    ? { ok: true, text: '检查思考块。' } : { ok: true });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  const texts = () => requests.filter(r => r.method === 'beta.translateThinking').map(r => r.params.text);
+  const io = ioInstances[0];
+  assert.deepEqual([...io.observed], [target]);
+  assert.deepEqual(texts(), []);
+
+  io.trigger(target, true);
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first]);
+  target.appendChild(makeBlock(second));
+  controller.sync();
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first, second]);
+  assert.deepEqual([...io.observed], [target]);
+
+  io.trigger(target, false);
+  target.appendChild(makeBlock(third));
+  controller.sync();
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first, second]);
+  io.trigger(target, true);
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first, second, third]);
+});
+
 // ---------------------------------------------------------------------------
 // 18. Part 1B Inline Activity Translation: Opt-in OFF Default & Zero-Cost MO
 // ---------------------------------------------------------------------------
+test('Issue #523: a failed AI summary stays original and valid items in the batch still render', async t => {
+  const harness = createHarness({
+    enabled: true, language: 'zh-CN', betaThinkingTranslate: true, betaThinkingEngine: 'ai',
+    betaThinkingTrigger: 'auto', betaActivityTranslate: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, timers, flushMicrotasks } = harness;
+  const source = 'Run the unit tests and show the logs.';
+  const validSource = 'Inspect the translation cache.';
+  const view = h('div', { 'data-testid': 'conversation-view' },
+    h('div', {},
+      h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 2s'),
+      h('div', { 'data-markdown-root': 'true' }, h('p', {}, source))
+    )
+  );
+  document.body.appendChild(view);
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.translateThinking') return { ok: true, text: '思考块的译文。' };
+    if (method === 'beta.translateBatch') return {
+      ok: true,
+      results: params.texts.map(text => text === source ? { ok: false, text } : { text: '检查翻译缓存。' })
+    };
+    return { ok: true };
+  });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  const failedStep = h('span', { title: source }, source);
+  const validStep = h('span', { title: validSource }, validSource);
+  view.appendChild(h('div', { 'data-testid': 'step-plan' },
+    h('div', { 'data-testid': 'step-plan-item' }, failedStep),
+    h('div', { 'data-testid': 'step-plan-item' }, validStep)
+  ));
+  controller.sync();
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.deepEqual([...requests.find(r => r.method === 'beta.translateBatch').params.texts], [source, validSource]);
+  assert.equal(failedStep.textContent, source);
+  assert.equal(failedStep.hasAttribute('data-agy-inline-translate'), false);
+  assert.equal(validStep.textContent, '检查翻译缓存。');
+});
+
 test('Inline activity translation is OFF by default (0 RPCs, 0 DOM mutations, title mutations ignored by MutationObserver)', async () => {
   const harness = createHarness({
     enabled: true,
