@@ -2268,3 +2268,36 @@ test('Issue #470: localizeHostUi defaults true, validates booleans, stays portab
   assert.deepEqual(imported.patch, { localizeHostUi: false });
   assert.equal(store.reset().localizeHostUi, true);
 });
+
+test('betaAutoEffort, betaAiRouterModel, and betaAiRouterEffort validate and stay non-portable', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-powertools-settings-router-'));
+  try {
+    const store = createSettingsStore(join(dir, 'settings.json'));
+    assert.equal(store.get().betaAutoEffort, false);
+    assert.equal(store.get().betaAiRouterModel, '');
+    assert.equal(store.get().betaAiRouterEffort, '');
+
+    const updated = store.set({
+      betaAutoEffort: true,
+      betaAiRouterModel: '  prov_1::deepseek-flash  ',
+      betaAiRouterEffort: 'low'
+    });
+    assert.equal(updated.betaAutoEffort, true);
+    assert.equal(updated.betaAiRouterModel, 'prov_1::deepseek-flash');
+    assert.equal(updated.betaAiRouterEffort, 'low');
+
+    assert.throws(() => store.set({ betaAutoEffort: 'yes' }));
+    assert.throws(() => store.set({ betaAiRouterModel: 'bad\nmodel' }));
+    assert.throws(() => store.set({ betaAiRouterEffort: 'invalid_effort' }));
+    assert.equal(store.get().betaAutoEffort, true);
+    assert.equal(store.get().betaAiRouterModel, 'prov_1::deepseek-flash');
+    assert.equal(store.get().betaAiRouterEffort, 'low');
+
+    const exported = exportSettingsPayload(updated, { pluginVersion: '2.20.0' });
+    assert.equal('betaAutoEffort' in exported.settings, false);
+    assert.equal('betaAiRouterModel' in exported.settings, false);
+    assert.equal('betaAiRouterEffort' in exported.settings, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
