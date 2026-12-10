@@ -7860,6 +7860,173 @@ test('Beta AI backend RPCs: zero-byte injection when off, lazy beta.ensureLoaded
   }
 });
 
+test('Issue #536: native-host beta.predictIntent background prewarm reads transcript, guards incomplete/stale/remote turns, and coalesces with foreground', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { startNativeIntegration } = await import('../lib/native-host.mjs');
+  const { createIntentPredictor } = await import('../lib/intent-predictor.mjs');
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-bg-predict-'));
+  const portFile = join(dataDir, 'debug-port');
+  const origin = 'https://127.0.0.1:4200';
+  const fetchBefore = globalThis.fetch;
+  let receiveLocalEvent = null;
+  let receiveSshEvent = null;
+  const replies = new Map();
+  let llmCalls = 0;
+  let stop;
+
+  try {
+    writeFileSync(portFile, '12356\n');
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, language: 'zh-CN' }));
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/json/list') || String(url).includes('127.0.0.1:12356')) {
+        return {
+          json: async () => [
+            { id: 'w-bg', type: 'page', title: 'Antigravity', url: origin + '/c/bg1', webSocketDebuggerUrl: 'ws://127.0.0.1:12356/devtools/page/bg1' },
+            { id: 'w-ssh', type: 'page', title: 'Antigravity [SSH: devbox]', url: origin + '/c/ssh1', webSocketDebuggerUrl: 'ws://127.0.0.1:12356/devtools/page/ssh1' }
+          ]
+        };
+      }
+      llmCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ choices: [{ message: { content: `预热建议 #${llmCalls}` } }] }),
+        json: async () => ({ choices: [{ message: { content: `预热建议 #${llmCalls}` } }] })
+      };
+    };
+
+    const realPredictor = createIntentPredictor();
+    stop = startNativeIntegration({
+      portFile,
+      dataDir,
+      wsl: false,
+      parseSessionData: () => ({}),
+      onStatus: () => {},
+      discover: async () => [],
+      intentPredictor: realPredictor,
+      env: { ...process.env, ANTIGRAVITY_APP_DATA_DIR: dataDir },
+      connect: async wsUrl => {
+        const isSshTarget = String(wsUrl).includes('/ssh1');
+        return {
+          socket: { addEventListener() {}, close() {} },
+          onEvent(cb) {
+            if (isSshTarget) receiveSshEvent = cb;
+            else receiveLocalEvent = cb;
+          },
+          async send(method, params = {}) {
+            if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+            if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+            if (method === 'Runtime.evaluate') {
+              const expr = String(params.expression || '');
+              if (expr.includes('navigator.userAgent')) {
+                return { result: { value: { ua: 'Antigravity/2.39.0', isHub: true, sshKind: isSshTarget ? 'ssh' : '', sshHost: isSshTarget ? 'devbox' : '', title: isSshTarget ? 'Antigravity [SSH: devbox]' : 'Antigravity' } } };
+              }
+              if (expr.startsWith('globalThis.__agyPowertoolsReceive?.(')) {
+                vm.runInNewContext(expr, { __agyPowertoolsReceive: (id, data) => { replies.set(id, JSON.parse(JSON.stringify(data))); } });
+                return { result: { value: true } };
+              }
+              return { result: { value: true } };
+            }
+            return {};
+          }
+        };
+      }
+    });
+
+    await stop.ready;
+    await receiveLocalEvent({ method: 'Runtime.executionContextCreated', params: { context: { id: 99, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+    await receiveSshEvent({ method: 'Runtime.executionContextCreated', params: { context: { id: 100, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+    let seq = 1;
+    const rpc = async (method, payload = {}, { ssh = false } = {}) => {
+      const id = seq++;
+      const recv = ssh ? receiveSshEvent : receiveLocalEvent;
+      await recv({ method: 'Runtime.bindingCalled', params: { name: '__agyPowertoolsHost', executionContextId: ssh ? 100 : 99, payload: JSON.stringify({ ...payload, id, method }) } });
+      return replies.get(id);
+    };
+
+    const saved = await rpc('beta.providerSave', {
+      provider: { name: 'Relay', protocol: 'openai', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-bg-host', models: ['gpt-4o-mini'] }
+    });
+    assert.equal(saved.ok, true);
+    await rpc('settings.set', { settings: { betaComposerPredict: true, betaAiModel: `${saved.provider.id}::gpt-4o-mini` } });
+
+    // 1) Missing transcript -> skips with reason 'no-turns' and 0 LLM calls
+    const missingRes = await rpc('beta.predictIntent', {
+      reqId: 'bg-missing', conversationId: 'c-missing', turnId: '', turns: [], background: true, language: 'zh-CN'
+    });
+    assert.equal(missingRes.ok, true);
+    assert.equal(missingRes.skipped, true);
+    assert.equal(missingRes.reason, 'no-turns');
+    assert.equal(llmCalls, 0);
+
+    // 2) Incomplete turn (USER_INPUT without PLANNER_RESPONSE yet) -> skips with 'incomplete-turn' and 0 LLM calls
+    const logsDir = join(dataDir, 'brain', 'c-bg', '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    writeFileSync(join(logsDir, 'transcript.jsonl'), JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: '修复缓存并发问题' }) + '\n');
+    const incRes = await rpc('beta.predictIntent', {
+      reqId: 'bg-inc', conversationId: 'c-bg', turnId: '', turns: [], background: true, language: 'zh-CN'
+    });
+    assert.equal(incRes.ok, true);
+    assert.equal(incRes.skipped, true);
+    assert.equal(incRes.reason, 'incomplete-turn');
+    assert.equal(incRes.resolvedStepIndex, 1);
+    assert.equal(llmCalls, 0);
+
+    // 3) Complete turn -> background prewarm runs, returns suggestion + resolvedStepIndex
+    writeFileSync(join(logsDir, 'transcript.jsonl'), [
+      { step_index: 1, type: 'USER_INPUT', content: '修复缓存并发问题' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', content: '已完成锁与缓存清理修复。' }
+    ].map(s => JSON.stringify(s)).join('\n') + '\n');
+    const bgRes = await rpc('beta.predictIntent', {
+      reqId: 'bg-1', conversationId: 'c-bg', turnId: '', turns: [], background: true, language: 'zh-CN'
+    });
+    assert.equal(bgRes.ok, true);
+    assert.equal(bgRes.skipped, false);
+    assert.equal(bgRes.suggestion, '预热建议 #1');
+    assert.equal(bgRes.resolvedStepIndex, 1);
+    assert.equal(llmCalls, 1);
+
+    // 4) Stale transcript guard when afterStepIndex >= resolvedStepIndex -> skips with 0 LLM calls
+    const staleRes = await rpc('beta.predictIntent', {
+      reqId: 'bg-stale', conversationId: 'c-bg', turnId: '', turns: [], background: true, afterStepIndex: 1, language: 'zh-CN'
+    });
+    assert.equal(staleRes.ok, true);
+    assert.equal(staleRes.skipped, true);
+    assert.equal(staleRes.reason, 'stale-transcript');
+    assert.equal(staleRes.resolvedStepIndex, 1);
+    assert.equal(llmCalls, 1);
+
+    // 5) Foreground request with DOM turnId & matching turn hits prewarmed memory cache with 0 extra LLM calls
+    const fgRes = await rpc('beta.predictIntent', {
+      reqId: 'fg-1',
+      conversationId: 'c-bg',
+      turnId: 't2-domhash',
+      turns: [{ user: '修复缓存并发问题', assistant: '已完成锁与缓存清理修复。', stepIndex: 1 }],
+      language: 'zh-CN'
+    });
+    assert.equal(fgRes.ok, true);
+    assert.equal(fgRes.cached, true);
+    assert.equal(fgRes.suggestion, '预热建议 #1');
+    assert.equal(fgRes.resolvedStepIndex, 1);
+    assert.equal(llmCalls, 1);
+
+    // 6) SSH remote client background prewarm with empty turns skips cleanly as remote-context-unavailable (0 LLM calls)
+    const sshBgRes = await rpc('beta.predictIntent', {
+      reqId: 'bg-ssh', conversationId: 'c-bg', turnId: '', turns: [], background: true, language: 'zh-CN'
+    }, { ssh: true });
+    assert.equal(sshBgRes.ok, true);
+    assert.equal(sshBgRes.skipped, true);
+    assert.equal(sshBgRes.reason, 'remote-context-unavailable');
+    assert.equal(llmCalls, 1);
+  } finally {
+    await stop?.();
+    globalThis.fetch = fetchBefore;
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and disposes cleanly when toggled off', async () => {
   const p = page(true);
   const hostCalls = [];

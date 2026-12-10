@@ -4189,3 +4189,376 @@ test('Composer prediction [Tab] badge darkens on hover and clicking it accepts t
   assert.deepEqual(inserted, [{ cmd: 'insertText', val: '现在提交这个改动吧' }]);
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
 });
+
+// ---------------------------------------------------------------------------
+// 26. Issue #536: Background Completion Prewarm, Seamless In-Flight Handoff,
+//     Retries, Concurrency Cap, SSH Fallback & Virtualized Cache Stability
+// ---------------------------------------------------------------------------
+test('Issue #536: background completion prewarms cache via adapter store and mounts ghost immediately on switch-back without focus or click', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true, initialNow: 50000 });
+  const { h, document, api, env, timers, requests, context, flushMicrotasks } = harness;
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  const userStep = h('div', { 'data-testid': 'user-input-step' }, '分析一下当前架构');
+  const assistantStep = h('div', { 'data-testid': 'agent-response' },
+    h('div', { 'data-testid': 'planner-response-text' }, '当前架构分为宿主层和渲染层。')
+  );
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    userStep,
+    assistantStep,
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  ));
+
+  let runningList = [
+    { id: 'conv-bg', status: 'running', archived: false },
+    { id: 'conv-archived', status: 'running', archived: false },
+    { id: 'conv-deleted', status: 'running', archived: false },
+    { id: 'conv-autocommit', status: 'running', archived: false }
+  ];
+  const summaries = new Map([
+    ['conv-bg', { id: 'conv-bg', status: 'idle', archived: false }],
+    ['conv-archived', { id: 'conv-archived', status: 'idle', archived: true }],
+    ['conv-autocommit', { id: 'conv-autocommit', status: 'idle', archived: false }]
+  ]);
+  const storeListeners = new Set();
+  env.adapter = {
+    runningConversations: () => runningList,
+    conversationSummary: id => summaries.get(id) ?? null,
+    isAutoCommitConversation: id => id === 'conv-autocommit',
+    subscribeStore: fn => { storeListeners.add(fn); return () => storeListeners.delete(fn); }
+  };
+  const emitAdapterStore = () => { for (const fn of [...storeListeners]) fn(); };
+  context.__agyNativeAdapter = {
+    intentUserStepIndex: (_step, cid) => (cid === 'conv-bg' ? 3 : 1)
+  };
+
+  harness.setConvId('conv-main');
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.predictIntent' && params.conversationId === 'conv-bg') {
+      assert.equal(params.background, true);
+      assert.equal(params.turnId, '');
+      assert.deepEqual(JSON.parse(JSON.stringify(params.turns)), []);
+      return { ok: true, suggestion: '顺便跑一下完整回归测试', resolvedStepIndex: 3 };
+    }
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Idle mount fires 0 RPCs
+  assert.equal(requests.length, 0);
+
+  // Background conversations finish (only conv-bg is eligible; archived/deleted/autocommit must be filtered)
+  runningList = [];
+  emitAdapterStore();
+  timers.advance(80); // adapter store debounce
+  assert.equal(requests.length, 0, 'settle delay should guard rapid transcript flush');
+  timers.advance(250); // settle delay
+  await flushMicrotasks();
+
+  const predReqs = requests.filter(r => r.method === 'beta.predictIntent');
+  assert.equal(predReqs.length, 1);
+  assert.equal(predReqs[0].params.conversationId, 'conv-bg');
+  // Current conv-main composer stays untouched
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // Switch to conv-bg WITHOUT clicking or focusing the composer -> ghost mounts immediately with 0 extra RPCs!
+  userStep.textContent = '修一下后台预热';
+  assistantStep.querySelector('[data-testid="planner-response-text"]').textContent = '已完成后台预热实现。';
+  harness.setConvId('conv-bg');
+  harness.emit();
+  await flushMicrotasks();
+
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  const ghost = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.ok(ghost);
+  assert.equal(ghost.getAttribute('data-agy-ghost-phase'), 'ready');
+  assert.equal(ghost.querySelector('.agy-beta-ghost-label')?.textContent, '顺便跑一下完整回归测试');
+
+  // Option A preserved: switching to an unrelated old idle conversation still fires 0 RPCs
+  harness.setConvId('conv-old-history');
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // Switching back to conv-bg restores from turnState cache with 0 extra RPCs
+  harness.setConvId('conv-bg');
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '顺便跑一下完整回归测试');
+});
+
+test('Issue #536: in-flight background prewarm attaches on switch, survives switch-away, honors Escape, retries transient lag, and promotes during settle', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true, initialNow: 80000 });
+  const { h, document, api, env, timers, requests, advanceNow, flushMicrotasks } = harness;
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  const userStep = h('div', { 'data-testid': 'user-input-step' }, '执行打包脚本');
+  const assistantStep = h('div', { 'data-testid': 'agent-response' }, '打包已完成。');
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    userStep,
+    assistantStep,
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  ));
+
+  let runningList = [{ id: 'conv-inflight', status: 'running', archived: false }];
+  env.adapter = {
+    runningConversations: () => runningList,
+    conversationSummary: id => ({ id, status: 'idle', archived: false })
+  };
+
+  const pendingByConv = new Map();
+  let transientSkipsLeft = 0;
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.predictIntent') {
+      if (params.conversationId === 'conv-retry' && transientSkipsLeft > 0) {
+        transientSkipsLeft -= 1;
+        return { ok: true, suggestion: '', skipped: true, reason: 'incomplete-turn' };
+      }
+      const d = Promise.withResolvers();
+      pendingByConv.set(params.conversationId, { ...d, params });
+      return d.promise;
+    }
+    return { ok: true };
+  });
+
+  harness.setConvId('conv-main');
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // 1) Background conversation finishes -> starts in-flight prewarm
+  runningList = [];
+  harness.emit();
+  timers.advance(250);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.ok(pendingByConv.has('conv-inflight'));
+
+  // Switch into conv-inflight while prewarm is still running -> attaches with 0 duplicate RPCs!
+  harness.setConvId('conv-inflight');
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]')?.getAttribute('aria-busy'), 'true');
+
+  // After loading grace period -> loading overlay mounts
+  advanceNow(170);
+  timers.advance(170);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
+
+  // Switch AWAY to conv-other -> clears foreground loading UI WITHOUT aborting background prewarm!
+  harness.setConvId('conv-other');
+  harness.emit();
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(requests.filter(r => r.method === 'beta.abortPredict').length, 0);
+
+  // Switch BACK to conv-inflight -> re-attaches immediately (>160ms elapsed) and mounts ready result on resolve!
+  harness.setConvId('conv-inflight');
+  harness.emit();
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
+  pendingByConv.get('conv-inflight').resolve({ ok: true, suggestion: '检查打包产物大小', resolvedStepIndex: 2 });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'ready');
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '检查打包产物大小');
+
+  // 2) Escape while attached to in-flight background prewarm aborts it cleanly
+  runningList = [{ id: 'conv-esc', status: 'running', archived: false }];
+  harness.emit();
+  runningList = [];
+  harness.emit();
+  timers.advance(250);
+  await flushMicrotasks();
+  const escPending = pendingByConv.get('conv-esc');
+  assert.ok(escPending);
+
+  harness.setConvId('conv-esc');
+  harness.emit();
+  document.activeElement = editor;
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: editor });
+  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === escPending.params.reqId));
+  escPending.resolve({ ok: true, suggestion: 'Should be ignored' });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // 3) Transient incomplete-turn skip retries once after 1000ms and caches result
+  harness.setConvId('conv-main');
+  harness.emit();
+  transientSkipsLeft = 1;
+  runningList = [{ id: 'conv-retry', status: 'running', archived: false }];
+  harness.emit();
+  runningList = [];
+  harness.emit();
+  timers.advance(250);
+  await flushMicrotasks();
+  assert.equal(pendingByConv.has('conv-retry'), false);
+  timers.advance(1000);
+  await flushMicrotasks();
+  assert.ok(pendingByConv.has('conv-retry'));
+  pendingByConv.get('conv-retry').resolve({ ok: true, suggestion: '重试后生成的建议', resolvedStepIndex: 5 });
+  await flushMicrotasks();
+  harness.setConvId('conv-retry');
+  harness.emit();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '重试后生成的建议');
+
+  // 4) Switching back BEFORE the 250ms settle timer fires cancels timer and triggers live DOM turn-end immediately
+  harness.setConvId('conv-main');
+  harness.emit();
+  runningList = [{ id: 'conv-fast-switch', status: 'running', archived: false }];
+  harness.emit();
+  runningList = [];
+  harness.emit();
+  timers.advance(100); // still inside 250ms settle window
+  const beforeSwitchCount = requests.filter(r => r.method === 'beta.predictIntent').length;
+  harness.setConvId('conv-fast-switch');
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, beforeSwitchCount + 1);
+  const fastReq = pendingByConv.get('conv-fast-switch');
+  assert.equal(fastReq.params.background, undefined, 'promoted switch should use foreground DOM turns directly');
+  timers.advance(500);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, beforeSwitchCount + 1, 'cancelled settle timer must not double-fire');
+});
+
+test('Issue #536: enforces concurrency cap, invalidates on restart, handles SSH deferred fallback, virtualized stepCount drift, and clean dispose', async () => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true, initialNow: 100000 });
+  const { h, document, api, env, timers, requests, context, flushMicrotasks } = harness;
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  const stepsHost = h('div', { className: 'steps-host' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Old turn'),
+    h('div', { 'data-testid': 'agent-response' }, 'Old reply'),
+    h('div', { 'data-testid': 'user-input-step' }, 'Latest turn'),
+    h('div', { 'data-testid': 'agent-response' }, 'Latest reply')
+  );
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    stepsHost,
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  ));
+
+  let isSsh = false;
+  let runningList = [
+    { id: 'c-1', status: 'running', archived: false },
+    { id: 'c-2', status: 'running', archived: false },
+    { id: 'c-3', status: 'running', archived: false }
+  ];
+  let unsubscribed = false;
+  env.isRemoteSsh = () => isSsh;
+  env.adapter = {
+    runningConversations: () => runningList,
+    conversationSummary: id => ({ id, status: 'idle', archived: false }),
+    subscribeStore: () => () => { unsubscribed = true; }
+  };
+
+  const pending = new Map();
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.predictIntent') {
+      const d = Promise.withResolvers();
+      pending.set(params.conversationId, { ...d, params });
+      return d.promise;
+    }
+    return { ok: true };
+  });
+
+  harness.setConvId('conv-main');
+  const controller = api.mountBetaAi(env);
+  await flushMicrotasks();
+
+  // 1) 3 background conversations finish -> max 2 concurrent RPCs, 3rd queued until one completes
+  runningList = [];
+  harness.emit();
+  timers.advance(250);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
+  assert.ok(pending.has('c-1'));
+  assert.ok(pending.has('c-2'));
+  assert.equal(pending.has('c-3'), false);
+
+  // c-2 restarts while in-flight -> aborted and slot immediately drains c-3!
+  const c2ReqId = pending.get('c-2').params.reqId;
+  runningList = [{ id: 'c-2', status: 'running', archived: false }];
+  harness.emit();
+  await flushMicrotasks();
+  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === c2ReqId));
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 3);
+  assert.ok(pending.has('c-3'));
+
+  // Resolve c-1 -> switch to c-1, verify virtualized DOM stepCount drift still hits cache & Escape persists across remount!
+  pending.get('c-1').resolve({ ok: true, suggestion: '验证 c-1 变更', resolvedStepIndex: 4 });
+  await flushMicrotasks();
+  context.__agyNativeAdapter = { intentUserStepIndex: () => 4 };
+
+  harness.setConvId('c-1');
+  harness.emit();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '验证 c-1 变更');
+
+  // Switch away, drop first 2 virtualized DOM steps (stepCount 4 -> 2), switch back -> still restores with 0 extra RPCs!
+  harness.setConvId('conv-main');
+  harness.emit();
+  stepsHost.children[0].remove();
+  stepsHost.children[0].remove();
+  const countBeforeVirtualReturn = requests.filter(r => r.method === 'beta.predictIntent').length;
+  harness.setConvId('c-1');
+  harness.emit();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, countBeforeVirtualReturn);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '验证 c-1 变更');
+
+  // Press Escape, switch away, change virtualized stepCount again (2 -> 3), switch back -> stays dismissed even on click!
+  document.activeElement = editor;
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: editor });
+  harness.setConvId('conv-main');
+  harness.emit();
+  stepsHost.insertBefore(h('div', { 'data-testid': 'user-input-step' }, 'Earlier step'), stepsHost.children[0]);
+  harness.setConvId('c-1');
+  harness.emit();
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, countBeforeVirtualReturn);
+
+  // 2) SSH remote mode: skips empty background RPC, defers until switch-back with live DOM turns
+  isSsh = true;
+  harness.setConvId('conv-main');
+  harness.emit();
+  const countBeforeSsh = requests.filter(r => r.method === 'beta.predictIntent').length;
+  runningList = [{ id: 'c-ssh', status: 'running', archived: false }];
+  harness.emit();
+  runningList = [];
+  harness.emit();
+  timers.advance(500);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, countBeforeSsh, 'SSH must not send empty background RPC');
+
+  harness.setConvId('c-ssh');
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, countBeforeSsh + 1);
+  assert.equal(pending.get('c-ssh').params.turns.at(-1).assistant, 'Latest reply');
+
+  // 3) Dispose aborts remaining in-flight background requests (c-3), unsubscribes store, leaves 0 timers
+  const c3ReqId = pending.get('c-3').params.reqId;
+  controller.dispose();
+  assert.equal(unsubscribed, true);
+  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === c3ReqId));
+  assert.equal(timers.pendingCount(), 0);
+});

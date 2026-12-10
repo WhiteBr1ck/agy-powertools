@@ -2765,6 +2765,112 @@ test('createIntentPredictor handles independent abort on shared in-flight reques
   assert.equal(res2.suggestion, 'Run tests');
 });
 
+test('Issue #536: background prewarm (empty turnId) shares cache and in-flight promises bidirectionally with foreground while isolating explicit turnIds', async () => {
+  const predictor = createIntentPredictor({ maxCache: 4 });
+  let fetchCalls = 0;
+  const gates = [];
+  const baseAiConfig = {
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-bg-1'
+  };
+  const fetcher = async (_url, init) => {
+    fetchCalls += 1;
+    const callNum = fetchCalls;
+    const gate = Promise.withResolvers();
+    let aborted = false;
+    init.signal?.addEventListener('abort', () => { aborted = true; });
+    gates.push({ callNum, resolve: text => gate.resolve(makeJsonResponse({ choices: [{ message: { content: text } }] })), isAborted: () => aborted });
+    return gate.promise;
+  };
+
+  // 1) Background prewarm resolves -> foreground with DOM turnId hits cache with 0 extra fetches
+  const bgReq1 = {
+    conversationId: 'conv-bg-1',
+    turnId: '',
+    language: 'en',
+    turns: [{ user: 'Add logging', assistant: 'Added structured logger.' }],
+    aiConfig: baseAiConfig,
+    fetcher
+  };
+  const pBg1 = predictor.predict(bgReq1);
+  gates.shift().resolve('Add unit tests for logger');
+  const rBg1 = await pBg1;
+  assert.equal(rBg1.ok, true);
+  assert.equal(rBg1.cached, false);
+  assert.equal(rBg1.suggestion, 'Add unit tests for logger');
+  assert.equal(fetchCalls, 1);
+
+  const rFg1 = await predictor.predict({ ...bgReq1, turnId: 't4-domhash' });
+  assert.equal(rFg1.ok, true);
+  assert.equal(rFg1.cached, true);
+  assert.equal(rFg1.suggestion, 'Add unit tests for logger');
+  assert.equal(fetchCalls, 1);
+
+  // 2) Background prewarm in-flight -> foreground joins same promise; aborting foreground does not abort background
+  const bgReq2 = {
+    ...bgReq1,
+    conversationId: 'conv-bg-2',
+    turns: [{ user: 'Fix retry loop', assistant: 'Fixed exponential backoff.' }]
+  };
+  const fgAbort = new AbortController();
+  const pBg2 = predictor.predict(bgReq2);
+  const pFg2 = predictor.predict({ ...bgReq2, turnId: 't6-domhash', signal: fgAbort.signal });
+  assert.equal(fetchCalls, 2);
+  const g2 = gates.shift();
+  fgAbort.abort();
+  const rFg2Aborted = await pFg2;
+  assert.equal(rFg2Aborted.aborted, true);
+  assert.equal(g2.isAborted(), false);
+  g2.resolve('Verify backoff under timeout');
+  const rBg2 = await pBg2;
+  assert.equal(rBg2.ok, true);
+  assert.equal(rBg2.suggestion, 'Verify backoff under timeout');
+
+  // 3) Foreground starts first -> background prewarm from another window joins same in-flight & later hits cache
+  const fgReq3 = {
+    ...bgReq1,
+    conversationId: 'conv-bg-3',
+    turnId: 't8-domhash',
+    turns: [{ user: 'Refactor parser', assistant: 'Refactored token scanner.' }]
+  };
+  const pFg3 = predictor.predict(fgReq3);
+  const pBg3 = predictor.predict({ ...fgReq3, turnId: '' });
+  assert.equal(fetchCalls, 3);
+  gates.shift().resolve('Benchmark scanner throughput');
+  const [rFg3, rBg3] = await Promise.all([pFg3, pBg3]);
+  assert.equal(rFg3.suggestion, 'Benchmark scanner throughput');
+  assert.equal(rBg3.suggestion, 'Benchmark scanner throughput');
+  const rBg3Cached = await predictor.predict({ ...fgReq3, turnId: '' });
+  assert.equal(rBg3Cached.cached, true);
+  assert.equal(rBg3Cached.suggestion, 'Benchmark scanner throughput');
+  assert.equal(fetchCalls, 3);
+
+  // 4) Distinct explicit non-empty turnIds remain isolated
+  const pFg3OtherTurn = predictor.predict({ ...fgReq3, turnId: 't9-other' });
+  assert.equal(fetchCalls, 4);
+  gates.shift().resolve('Check edge cases');
+  assert.equal((await pFg3OtherTurn).suggestion, 'Check edge cases');
+
+  // 5) forceRefresh from foreground supersedes cached & in-flight background prewarm
+  const pBgRefresh = predictor.predict({ ...bgReq1, conversationId: 'conv-bg-4', turns: [{ user: 'Deploy', assistant: 'Deployed.' }] });
+  const gBgRefresh = gates.shift();
+  const pFgForce = predictor.predict({
+    ...bgReq1,
+    conversationId: 'conv-bg-4',
+    turnId: 't2-dom',
+    turns: [{ user: 'Deploy', assistant: 'Deployed.' }],
+    forceRefresh: true
+  });
+  assert.equal(gBgRefresh.isAborted(), true);
+  assert.equal((await pBgRefresh).aborted, true);
+  gates.shift().resolve('Check production health');
+  const rFgForce = await pFgForce;
+  assert.equal(rFgForce.ok, true);
+  assert.equal(rFgForce.suggestion, 'Check production health');
+});
+
 test('Issue #152: parsePredictedIntent strips <think> and <thought> blocks including unclosed leading tags', () => {
   assert.equal(
     parsePredictedIntent('<think>Let me analyze the context.\nThe user finished coding.</think>\nRun the unit tests'),
