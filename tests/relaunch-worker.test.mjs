@@ -13,6 +13,9 @@ import {
   parseCredentialWriterPids,
   listWindowsImagePids,
   listWindowsCredentialWriters,
+  tokenizeWindowsCommandLine,
+  isIsolatedAgyCliCommandLine,
+  queryWindowsAgyCommandLines,
   verifiedSwitchProfileDir,
   buildCleanTargetEnv,
   runRelaunchJob,
@@ -1769,4 +1772,105 @@ test('relaunch-worker lives in lib/ with zero static relative imports and script
   assert.match(accountsSrc, /from\s+['"]\.\/relaunch-worker\.mjs['"]/);
   assert.doesNotMatch(launcherSrc, /from\s+['"]\.\.\/scripts\/relaunch-worker\.mjs['"]/);
   assert.match(launcherSrc, /from\s+['"]\.\/relaunch-worker\.mjs['"]/);
+});
+
+test('tokenizeWindowsCommandLine and isIsolatedAgyCliCommandLine only exempt custom --app-data-dir ACP processes', () => {
+  const cmd = '"C:\\Program Files\\Agy\\agy.exe" --model gemini-4-hydrogen-medium --settings "{\\"agentMode\\":\\"\\",\\"toolPermission\\":\\"strict\\"}" --input-format stream-json --output-format stream-json';
+  const tokens = tokenizeWindowsCommandLine(cmd);
+  assert.equal(tokens[0], 'C:\\Program Files\\Agy\\agy.exe');
+  assert.equal(tokens[3], '--settings');
+  assert.equal(tokens[4], '{"agentMode":"","toolPermission":"strict"}');
+
+  // Isolated ACP sessions with dedicated --app-data-dir / --app_data_dir use per-dir token files instead of global CredMan.
+  assert.equal(isIsolatedAgyCliCommandLine('C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe acp --dangerously-skip-permissions --gemini-dir C:\\Users\\alice\\.gemini --app-data-dir ..\\AppData\\Roaming\\orca\\agy-sessions\\0123456789abcdef'), true);
+  assert.equal(isIsolatedAgyCliCommandLine('agy.exe acp --app-data-dir="C:\\My Dir\\acp"'), true);
+  assert.equal(isIsolatedAgyCliCommandLine('agy.exe acp --app_data_dir D:\\t3\\acp'), true);
+
+  // Default shared profiles, interactive CLI, headless workers without isolated dir, and missing cmdlines fail closed.
+  assert.equal(isIsolatedAgyCliCommandLine('agy.exe acp --app-data-dir antigravity-cli'), false);
+  assert.equal(isIsolatedAgyCliCommandLine('agy.exe acp --app-data-dir C:\\Users\\alice\\.gemini\\antigravity-cli'), false);
+  assert.equal(isIsolatedAgyCliCommandLine('agy.exe acp --app-data-dir antigravity'), false);
+  assert.equal(isIsolatedAgyCliCommandLine('agy.exe --model gemini-4-neon-high'), false);
+  assert.equal(isIsolatedAgyCliCommandLine('agy.exe --input-format stream-json --output-format stream-json'), false);
+  assert.equal(isIsolatedAgyCliCommandLine(''), false);
+  assert.equal(isIsolatedAgyCliCommandLine(null), false);
+});
+
+test('queryWindowsAgyCommandLines parses single object, array, BOM, and fails closed on errors', () => {
+  const single = queryWindowsAgyCommandLines({
+    runCommand: () => ({
+      status: 0,
+      stdout: '\uFEFF{"ProcessId":1234,"CommandLine":"agy.exe acp --app-data-dir C:\\\\iso"}'
+    })
+  });
+  assert.equal(single.get(1234), 'agy.exe acp --app-data-dir C:\\iso');
+
+  const multi = queryWindowsAgyCommandLines({
+    runCommand: () => ({
+      status: 0,
+      stdout: '[{"ProcessId":101,"CommandLine":"agy.exe"},{"ProcessId":202,"CommandLine":"agy.exe acp --app-data-dir D:\\\\acp"}]'
+    })
+  });
+  assert.equal(multi.size, 2);
+  assert.equal(multi.get(202), 'agy.exe acp --app-data-dir D:\\acp');
+
+  assert.equal(queryWindowsAgyCommandLines({ runCommand: () => ({ status: 1, stdout: '' }) }).size, 0);
+  assert.equal(queryWindowsAgyCommandLines({ runCommand: () => ({ status: 0, stdout: 'not-json' }) }).size, 0);
+  assert.equal(queryWindowsAgyCommandLines({ runCommand: () => { throw new Error('spawn failed'); } }).size, 0);
+});
+
+test('listWindowsCredentialWriters with excludeIsolatedAgy exempts only isolated agy.exe and fails closed on missing info', () => {
+  const fullCsv = [
+    '"Antigravity.exe","1001","Console","1","10,000 K"',
+    '"language_server.exe","1002","Console","1","10,000 K"',
+    '"agy.exe","2001","Console","1","10,000 K"',
+    '"agy.exe","2002","Console","1","10,000 K"',
+    '"agy.exe","2003","Console","1","10,000 K"'
+  ].join('\r\n');
+
+  const mockRunCommand = (_cmd, args) => {
+    if (!args.includes('/FI')) return { status: 0, stdout: fullCsv };
+    const img = args[1].slice('IMAGENAME eq '.length);
+    if (img === 'Antigravity.exe') return { status: 0, stdout: '"Antigravity.exe","1001","Console","1","10,000 K"' };
+    if (img === 'language_server.exe') return { status: 0, stdout: '"language_server.exe","1002","Console","1","10,000 K"' };
+    if (img === 'agy.exe') {
+      return {
+        status: 0,
+        stdout: [
+          '"agy.exe","2001","Console","1","10,000 K"',
+          '"agy.exe","2002","Console","1","10,000 K"',
+          '"agy.exe","2003","Console","1","10,000 K"'
+        ].join('\r\n')
+      };
+    }
+    return { status: 1, stdout: '' };
+  };
+
+  const env = { USERNAME: 'Alice.Dev', USERDOMAIN: 'Example' };
+  const writers = listWindowsCredentialWriters({
+    env,
+    runCommand: mockRunCommand,
+    requireUser: true,
+    excludeIsolatedAgy: true,
+    queryAgyCommandLines: () => new Map([
+      [2001, 'agy.exe acp --app-data-dir ..\\AppData\\Roaming\\orca\\agy-sessions\\0123456789abcdef'],
+      [2002, 'agy.exe --model gemini-4-neon-high']
+      // 2003 intentionally missing -> must fail closed and remain in writers
+    ])
+  });
+  assert.deepEqual(writers, [1001, 1002, 2002, 2003]);
+
+  // Empty map or error must fail closed and NOT exempt 2001.
+  for (const queryFn of [() => new Map(), () => { throw new Error('cim failed'); }]) {
+    assert.deepEqual(
+      listWindowsCredentialWriters({
+        env,
+        runCommand: mockRunCommand,
+        requireUser: true,
+        excludeIsolatedAgy: true,
+        queryAgyCommandLines: queryFn
+      }),
+      [1001, 1002, 2001, 2002, 2003]
+    );
+  }
 });
