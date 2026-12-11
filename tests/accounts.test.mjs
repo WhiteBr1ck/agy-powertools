@@ -322,6 +322,70 @@ test('QuickPopover portals the risk, add-account and switch-account dialogs and 
   assert.ok(ui.find(render(), 'agy-quick-popover'));
 });
 
+test('Restart button confirms first, warns about running turns and recovers from a stalled restart', async () => {
+  const accountsData = { activeId: 'first', accounts: [{ id: 'first', email: 'first@example.com', groups: [] }] };
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  for (const [renderName, buttonId] of [['renderQuickPopover', 'agy-quick-restart'], ['renderPage', 'agy-restart-antigravity']]) {
+    let available = true;
+    let running = false;
+    let calls = 0;
+    let restartImpl = async () => {};
+    const timers = [];
+    const ui = createPanelHarness(accountsData, {}, {
+      canRestartAntigravity: () => available,
+      isTurnRunning: () => running,
+      restartAntigravity: () => { calls += 1; return restartImpl(); },
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }
+    });
+    const render = () => ui[renderName]();
+    if (renderName === 'renderQuickPopover') {
+      ui.findAll(render(), n => typeof n.props?.onOpenChange === 'function')[0]?.props.onOpenChange(true);
+      if (!ui.find(render(), 'agy-quick-refresh')) ui.find(render(), 'agy-titlebar-quick-trigger').props.onClick();
+    }
+
+    const button = ui.find(render(), buttonId);
+    assert.ok(button, buttonId);
+    assert.equal(button.props['aria-label'], '重启 Antigravity');
+    available = false;
+    assert.equal(ui.find(render(), buttonId), null, `${buttonId} must be hidden when unsupported`);
+    available = true;
+
+    // 開いただけ・キャンセルしただけでは再起動しない。閉じたらフォーカスをボタンへ戻す。
+    let focused = 0;
+    button.props.onClick({ currentTarget: { focus: () => { focused += 1; } } });
+    assert.ok(ui.find(render(), 'agy-restart-dialog'));
+    assert.equal(ui.find(render(), 'agy-restart-running-warning'), null);
+    ui.find(render(), 'agy-restart-cancel').props.onClick();
+    assert.equal(ui.find(render(), 'agy-restart-dialog'), null);
+    assert.equal(focused, 1);
+    assert.equal(calls, 0);
+
+    running = true;
+    ui.find(render(), buttonId).props.onClick();
+    assert.ok(ui.find(render(), 'agy-restart-running-warning'));
+    assert.match(ui.collectText(ui.find(render(), 'agy-restart-confirm')), /仍要重启/);
+
+    // 呼び出しの失敗はダイアログに出し、もう一度試せる。
+    restartImpl = async () => { throw new Error('restart-denied'); };
+    ui.find(render(), 'agy-restart-confirm').props.onClick();
+    await flush();
+    assert.equal(calls, 1);
+    assert.match(ui.collectText(ui.find(render(), 'agy-restart-dialog')), /restart-denied/);
+    assert.equal(ui.find(render(), 'agy-restart-confirm').props.disabled, false);
+
+    // 受け付け後は操作できず、時間内に閉じなければ手動での再起動を案内する。
+    restartImpl = async () => {};
+    ui.find(render(), 'agy-restart-confirm').props.onClick();
+    await flush();
+    assert.equal(calls, 2);
+    assert.equal(ui.find(render(), 'agy-restart-confirm').props.disabled, true);
+    assert.equal(ui.find(render(), 'agy-restart-cancel').props.disabled, true);
+    timers.findLast(timer => timer.ms === 15000).fn();
+    assert.match(ui.collectText(ui.find(render(), 'agy-restart-dialog')), /请手动完全退出/);
+    assert.equal(ui.find(render(), 'agy-restart-confirm').props.disabled, false);
+  }
+});
+
 function createPanelHarness(accountsData, opts = {}, hooks = {}) {
   const componentStates = new Map();
   const prevHookSignatures = new Map();
@@ -461,6 +525,8 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     openUpdateSettings: () => hooks.onOpenUpdateSettings?.(),
     syncUpdateResult: res => hooks.onSyncUpdateResult?.(res),
     isTurnRunning: () => Boolean(hooks.isTurnRunning?.()),
+    canRestartAntigravity: () => Boolean(hooks.canRestartAntigravity?.()),
+    restartAntigravity: () => hooks.restartAntigravity?.(),
     betaProviders: () => (typeof hooks.betaProviders === 'function' ? hooks.betaProviders() : hooks.betaProviders),
     betaProvidersList: () => (hooks.betaProvidersList ? hooks.betaProvidersList() : Promise.resolve({ ok: true, providers: [] })),
     betaProviderSave: payload => (hooks.betaProviderSave ? hooks.betaProviderSave(payload) : Promise.resolve({ ok: true, provider: payload, providers: [payload] })),
