@@ -113,6 +113,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-followup-cards",
+      "name": "agy-powertools-mods-followup-cards",
+      "author": "huron09280",
+      "repoUrl": "https://github.com/huron09280/agy-powertools-mods-followup-cards",
+      "releasesUrl": "https://github.com/huron09280/agy-powertools-mods-followup-cards/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "在每轮助手回复底部展示 3 枚原生无边框追问建议卡片，悬停展示左对齐完整预览，点击直接填入输入框。",
+        "en": "Display 3 native-styled borderless follow-up suggestion cards below each reply with left-aligned hover previews and click-to-fill insertion."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。仅注册 1 个本地 Sidecar（127.0.0.1 回环设置面板）并通过本地回环 CDP 挂载卡片；私有配置与 API Key 以 0600 权限存于本插件数据目录（或读取环境变量）；仅只读 Powertools ai-providers.json 非敏感元数据，不触碰系统钥匙串或 OAuth 凭据；出站请求仅发往用户配置的模型 API；不修改 app.asar 或 Powertools 文件。",
+        "en": "Community-maintained. Registers 1 local Sidecar (127.0.0.1 settings pane) attaching over loopback CDP. Stores private config/API key (0600) in its own plugin_data or reads env vars. Reads ai-providers.json metadata read-only; no keyrings/OAuth access. Outbound only to user-configured LLM APIs. Never modifies app.asar or Powertools files."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
