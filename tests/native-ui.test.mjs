@@ -18446,6 +18446,36 @@ test('Issue #447: composerHideVoiceButton toggles data-agy-hide-voice root attri
   assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-voice'), false);
 });
 
+test('Issue #559: hide-voice CSS never nests :has() inside :has(), so Chromium keeps the whole rule', () => {
+  const rule = source.split('\n').find(line => line.includes('html[data-agy-hide-voice] .surface-composer-card'));
+  assert.ok(rule, 'hide-voice rule should exist');
+  // Selectors Level 4 forbids :has() inside :has(). One invalid selector makes
+  // Chromium drop the whole comma-separated rule, so check every :has() scope.
+  const nestedHas = [];
+  const scopes = [];
+  let depth = 0;
+  for (let i = 0; i < rule.length; i++) {
+    if (rule.startsWith(':has(', i)) {
+      if (scopes.length) nestedHas.push(i);
+      scopes.push(depth);
+      depth++;
+      i += ':has('.length - 1;
+    } else if (rule[i] === '(') {
+      depth++;
+    } else if (rule[i] === ')') {
+      depth--;
+      if (scopes.length && scopes[scopes.length - 1] === depth) scopes.pop();
+    }
+  }
+  assert.equal(depth, 0, 'parentheses should balance');
+  assert.deepEqual(nestedHas, [], 'no :has() may be nested inside another :has()');
+  // The in-call and error guards must stay on the first (span) selector.
+  const first = rule.trim().split(/,(?=html\[)/)[0];
+  assert.match(first, /:not\(\.bg-red-600\)/);
+  assert.match(first, /\[data-testid="voice-end-button"\]/);
+  assert.match(first, /\[data-testid="voice-error-tip"\]/);
+});
+
 test('real sidebarMonitor retains blurred-finish chat after focus/switch even when running summary lags, and does not replay stale RPC execution after dismiss', async () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-focus-1';
