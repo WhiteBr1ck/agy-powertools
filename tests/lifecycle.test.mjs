@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,rmSync,symlinkSync,unlinkSync,lstatSync,renameSync,realpathSync,openSync,closeSync} from 'node:fs';
+import fs, {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,rmSync,symlinkSync,unlinkSync,lstatSync,renameSync,realpathSync,openSync,closeSync,utimesSync} from 'node:fs';
 import {dirname,join,resolve,parse as parsePath} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import childProcess, {spawn,spawnSync} from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -298,9 +298,85 @@ test('update handoff copies a self-contained helper and rejects concurrent jobs'
     const fetcher=async()=>new Response(JSON.stringify({tag_name:'v'+newer.version,assets:[{name,state:'uploaded',digest:'sha256:'+sha256(bytes)}]}));
     const result=await startUpdate({home:s.home,currentVersion:older.version,expectedVersion:newer.version,project:{githubUrl:'https://github.com/test/project'},fetcher,launch:async(script,path)=>{captured={script,path};acknowledgeUpdate(path);return process.pid;}});
     assert.equal(result.status,'preparing');assert.ok(existsSync(captured.script));assert.ok(captured.script.startsWith(join(s.paths.data,'jobs')));assert.ok(!captured.script.startsWith(s.paths.installed));
+    const lock = JSON.parse(readFileSync(join(s.paths.data, 'update.lock'), 'utf8'));
+    assert.ok(Number.isFinite(lock.startedAt) && lock.startedAt > 0);
     await assert.rejects(()=>startUpdate({home:s.home,currentVersion:older.version,expectedVersion:newer.version,project:{githubUrl:'https://github.com/test/project'},fetcher}),/更新正在进行/);
-    const plan=JSON.parse(readFileSync(captured.path));await runUpdateJob(plan,{fetcher:async()=>new Response(bytes),verify:async()=>{}});assert.equal(existsSync(join(s.paths.data,'update.lock')),false);
+    const plan=JSON.parse(readFileSync(captured.path));
+    await runUpdateJob(plan, {
+      fetcher: async () => {
+        atomicJson(join(s.paths.data, 'update-state.json'), { status: 'downloading', version: newer.version, at: Date.now() - 181_000 });
+        await assert.rejects(startUpdate({
+          home: s.home, currentVersion: older.version, expectedVersion: newer.version,
+          project: { githubUrl: 'https://github.com/test/project' }, fetcher
+        }), /更新正在进行/);
+        return new Response(bytes);
+      },
+      verify: async () => {}
+    });
+    assert.equal(existsSync(join(s.paths.data,'update.lock')),false);
   }finally{s.clean();}
+});
+
+test('operation locks recover from PID reuse, corruption, and inactive own-PID records', async t => {
+  const live = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true, stdio: 'ignore' });
+  const exited = once(live, 'close');
+  try {
+    await once(live, 'spawn');
+    const now = Date.now();
+    const old = now - 20 * 60_000;
+    const cases = [
+      { name: 'expired lock with a live PID', content: { pid: live.pid, startedAt: old } },
+      { name: 'expired legacy lock with a live PID', content: { pid: live.pid }, mtime: old },
+      { name: 'corrupt lock', content: '{' },
+      { name: 'empty lock', content: '' },
+      { name: 'fresh lock with a live PID', content: { pid: live.pid, startedAt: now }, busy: true },
+      { name: 'inactive own-PID lock', content: { pid: process.pid, startedAt: now } }
+    ];
+    const launchError = new Error('test launch failed');
+    for (const { filename, busyError, failure, run } of [
+      {
+        filename: 'update.lock', busyError: /更新正在进行/, failure: launchError,
+        run: s => {
+          const release = { tag_name: 'v' + newer.version, assets: [{
+            name: releaseName(newer.version), state: 'uploaded', digest: 'sha256:' + 'a'.repeat(64)
+          }] };
+          return startUpdate({
+            home: s.home, currentVersion: older.version, expectedVersion: newer.version,
+            project: { githubUrl: 'https://github.com/test/project' },
+            fetcher: async () => Response.json(release),
+            launch: async () => { throw launchError; }
+          });
+        }
+      },
+      {
+        filename: 'maintenance.lock', busyError: /已有安装或更新正在进行/,
+        run: s => installPlugin({ bundle: older, home: s.home, stop })
+      }
+    ]) {
+      for (const { name, content, mtime, busy } of cases) {
+        await t.test(`${filename}: ${name}`, async subtest => {
+          const s = sandbox();
+          subtest.after(s.clean);
+          mkdirSync(s.paths.data, { recursive: true });
+          const lock = join(s.paths.data, filename);
+          const record = typeof content === 'string' ? content : JSON.stringify({ ...content, nonce: 'existing' });
+          writeFileSync(lock, record);
+          if (mtime) utimesSync(lock, mtime / 1000, mtime / 1000);
+          if (busy) {
+            await assert.rejects(run(s), busyError);
+            assert.equal(readFileSync(lock, 'utf8'), record);
+          } else {
+            if (failure) await assert.rejects(run(s), error => error === failure);
+            else await run(s);
+            assert.equal(existsSync(lock), false);
+          }
+        });
+      }
+    }
+  } finally {
+    live.kill();
+    await exited;
+  }
 });
 
 test('checksum-file fallback verifies the exact release asset and cleans partial jobs on error',async()=>{
