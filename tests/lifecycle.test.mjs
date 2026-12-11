@@ -130,6 +130,16 @@ test('Issue #479: staged hook uses the installer Node path and POSIX shell quoti
   assert.ok(command.includes("agy hook'\\''s path-"));
 });
 
+test('Issue #554: a macOS hook run by the Electron helper sets ELECTRON_RUN_AS_NODE', async t => {
+  const s = sandbox();
+  t.after(s.clean);
+  const execPath = '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper';
+  await installPlugin({ bundle: original, home: s.home, stop, platform: 'darwin', execPath });
+  const config = JSON.parse(readFileSync(join(s.paths.installed, 'hooks.json'), 'utf8'));
+  const { command } = config['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0];
+  assert.ok(command.startsWith(`ELECTRON_RUN_AS_NODE=1 '${execPath}' `), command);
+});
+
 test('install replaces obsolete files, preserves settings and other plugins, and records a usable backup',async()=>{
   const s=sandbox();try{
     await installPlugin({bundle:older,home:s.home,stop});mkdirSync(s.paths.data,{recursive:true});const settings='{"language":"zh-CN","contextLimit":1000000}';writeFileSync(join(s.paths.data,'settings.json'),settings);writeFileSync(join(s.paths.installed,'obsolete.txt'),'old');
