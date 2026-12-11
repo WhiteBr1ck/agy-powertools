@@ -47,6 +47,19 @@ test('redactSensitiveText scrubs secrets while keeping normal engineering text',
   assert.match(redacted, /Keep src\/auth\/login\.ts and pnpm test intact\./);
 });
 
+test('redactSensitiveText scrubs Basic credentials in Authorization headers', () => {
+  const redacted = redactSensitiveText([
+    'Authorization: Basic dXNlcjpodW50ZXIy',
+    'curl -H "Proxy-Authorization: Basic YWRtaW46czNjcjN0" https://example.com',
+    '{"authorization":"Basic Ym90OnBhc3N3b3Jk"}',
+    'Basic authentication is enabled.'
+  ].join('\n'));
+  assert.doesNotMatch(redacted, /dXNlcjpodW50ZXIy|YWRtaW46czNjcjN0|Ym90OnBhc3N3b3Jk/);
+  assert.match(redacted, /^Authorization: Basic \[REDACTED\]$/m);
+  assert.match(redacted, /"Proxy-Authorization: Basic \[REDACTED\]" https:\/\/example\.com/);
+  assert.match(redacted, /^Basic authentication is enabled\.$/m);
+});
+
 test('resolveWorkspacePath accepts file URIs and directories and rejects files or invalid paths', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-enh-path-'));
   try {
