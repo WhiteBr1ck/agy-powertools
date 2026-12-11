@@ -3614,6 +3614,117 @@ test('a cold continuation matches repeated tool call IDs one result at a time', 
   assert.deepEqual(readSession(initial.sessionId).messages.slice(0, crashed.messages.length), crashed.messages);
 });
 
+test('malformed tool-call parse errors retry at most twice, then succeed or fail without unbounded retries', async t => {
+  const malformed = 'the model returned a tool call that could not be parsed; retry the request or try a different model';
+  const failure = { ok: false, code: 'provider-error', status: 400, error: malformed, retryAfterMs: 0 };
+
+  let recoverCalls = 0;
+  const recovered = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => {
+      recoverCalls += 1;
+      if (recoverCalls < 3) return failure;
+      return { ok: true, text: 'Recovered after a malformed tool call', thinking: '', toolCalls: [], usage: { inputTokens: 10, outputTokens: 4 } };
+    }
+  });
+  const recoveredResult = await recovered.service.runWorker({ prompt: 'Retry a malformed tool call', cwd: recovered.cwd });
+  assert.equal(recoverCalls, 3);
+  assert.equal(recoveredResult.ok, true, recoveredResult.error);
+
+  let failCalls = 0;
+  const failed = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => {
+      failCalls += 1;
+      return { ...failure, error: 'HTTP 400: Failed to call a function.' };
+    }
+  });
+  const failedResult = await failed.service.runWorker({ prompt: 'Break on a malformed tool call', cwd: failed.cwd });
+  assert.equal(failCalls, 3, 'Two retries plus the initial attempt, then a clean failure');
+  assert.equal(failedResult.ok, false);
+  assert.equal(failedResult.code, 'provider-error');
+  assert.match(failedResult.error, /Failed to call a function/);
+
+  // A request schema error is not a malformed model-generated call.
+  let plainCalls = 0;
+  const plain = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => {
+      plainCalls += 1;
+      return { ok: false, code: 'http-error', status: 400, error: 'HTTP 400: Failed to parse tool definitions: invalid request schema', retryAfterMs: 0 };
+    }
+  });
+  const plainResult = await plain.service.runWorker({ prompt: 'Fail fast on a schema 400', cwd: plain.cwd });
+  assert.equal(plainCalls, 1);
+  assert.equal(plainResult.ok, false);
+});
+
+test('worker uses at most three provider requests for malformed tool calls with web search enabled', async t => {
+  const requests = [];
+  const { cwd, service } = makeDirectWorkerFixture(t, {
+    protocol: 'openai-responses',
+    fetcher: async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      return Response.json({ error: { code: 'tool_use_failed', message: 'Failed to call a function' } }, {
+        status: 400, headers: { 'retry-after': '0' }
+      });
+    }
+  });
+  const result = await service.runWorker({ prompt: 'Inspect the workspace', cwd, enableProviderWebSearch: true });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Failed to call a function/);
+  assert.equal(requests.length, 3);
+  assert.ok(requests[0].tools.some(tool => tool.type === 'web_search_preview'));
+  assert.deepEqual(requests, Array(3).fill(requests[0]), 'A tool-call decode failure does not trigger the web search fallback');
+});
+
+test('a stream compatibility fallback is reused across malformed tool-call retries', async t => {
+  const bodies = [];
+  const { cwd, service } = makeDirectWorkerFixture(t, {
+    model: 'provider-model',
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      return Response.json(body.stream
+        ? { error: { message: 'streaming is unsupported' } }
+        : { error: { code: 'tool_use_failed', message: 'Malformed tool call' } },
+      { status: 400, headers: { 'retry-after': '0' } });
+    }
+  });
+  const result = await service.runWorker({ prompt: 'Inspect the workspace', cwd, enableProviderWebSearch: false });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Malformed tool call/);
+  assert.deepEqual(bodies.map(body => body.stream === true), [true, false, false, false]);
+});
+
+test('a native Gemini malformed-call finish is retried before any tools run', async t => {
+  let requests = 0;
+  const { cwd, service } = makeDirectWorkerFixture(t, {
+    protocol: 'gemini', model: 'gemini-2.5-flash',
+    fetcher: async () => {
+      requests++;
+      const finishReason = requests === 1 ? 'MALFORMED_FUNCTION_CALL' : 'STOP';
+      const payload = { candidates: [{ finishReason, content: { parts: requests === 1 ? [] : [{ text: 'Recovered' }] } }] };
+      return requests === 1
+        ? new Response(`data: ${JSON.stringify(payload)}\n\n`, { headers: { 'content-type': 'text/event-stream', 'retry-after': '0' } })
+        : Response.json(payload);
+    }
+  });
+  const result = await service.runWorker({ prompt: 'Inspect the workspace', cwd, enableProviderWebSearch: false });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(requests, 2);
+});
+
+test('one-off text asks do not opt into malformed worker tool-call retries', async t => {
+  let requests = 0;
+  const { service } = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => {
+      requests++;
+      return { ok: false, code: 'http-error', status: 400, providerCode: 'tool_use_failed', error: 'Failed to call a function', retryAfterMs: 0 };
+    }
+  });
+  const result = await service.ask({ prompt: 'Answer directly', enableProviderWebSearch: false });
+  assert.equal(result.ok, false);
+  assert.equal(requests, 1);
+});
+
 test('HTTP 529 retries and clears stale partial draft while HTTP 400 fails immediately without retry', async t => {
   let attempt529 = 0;
   const { cwd, service: svc529 } = makeDirectWorkerFixture(t, {
