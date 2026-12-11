@@ -18105,7 +18105,7 @@ test('Issue #427: reveal prefers electronNative.revealInFilePicker on local wind
   assert.equal(hostCalls.filter(c => c.method === 'file.reveal').length, hostRevealsBeforeMissing + 1);
   delete p.context.sshRemote;
 
-  // 再起動は本体の relaunchApp があるローカルウィンドウだけで使える（SSH ではリモートの server が再起動してしまう）。
+  // Restart is only available in local windows that expose relaunchApp (over SSH it would restart the remote server).
   let relaunches = 0;
   assert.equal(env.canRestartAntigravity(), false, 'older clients without relaunchApp must hide the restart button');
   await assert.rejects(env.restartAntigravity());

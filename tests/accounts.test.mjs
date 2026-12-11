@@ -350,7 +350,7 @@ test('Restart button confirms first, warns about running turns and recovers from
     assert.equal(ui.find(render(), buttonId), null, `${buttonId} must be hidden when unsupported`);
     available = true;
 
-    // 開いただけ・キャンセルしただけでは再起動しない。閉じたらフォーカスをボタンへ戻す。
+    // Opening or canceling the dialog must not restart; closing returns focus to the button.
     let focused = 0;
     button.props.onClick({ currentTarget: { focus: () => { focused += 1; } } });
     assert.ok(ui.find(render(), 'agy-restart-dialog'));
@@ -365,7 +365,7 @@ test('Restart button confirms first, warns about running turns and recovers from
     assert.ok(ui.find(render(), 'agy-restart-running-warning'));
     assert.match(ui.collectText(ui.find(render(), 'agy-restart-confirm')), /仍要重启/);
 
-    // 呼び出しの失敗はダイアログに出し、もう一度試せる。
+    // A failed call is reported in the dialog and can be retried.
     restartImpl = async () => { throw new Error('restart-denied'); };
     ui.find(render(), 'agy-restart-confirm').props.onClick();
     await flush();
@@ -373,7 +373,7 @@ test('Restart button confirms first, warns about running turns and recovers from
     assert.match(ui.collectText(ui.find(render(), 'agy-restart-dialog')), /restart-denied/);
     assert.equal(ui.find(render(), 'agy-restart-confirm').props.disabled, false);
 
-    // 受け付け後は操作できず、時間内に閉じなければ手動での再起動を案内する。
+    // Controls stay disabled once accepted; if the app does not close in time, suggest a manual restart.
     restartImpl = async () => {};
     ui.find(render(), 'agy-restart-confirm').props.onClick();
     await flush();
