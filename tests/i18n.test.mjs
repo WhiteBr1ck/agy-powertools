@@ -4,6 +4,22 @@ import{renderAuxPaneHtml}from'../lib/sidecar-ui.mjs';
 import{formatRelativeTime,formatResetCountdown}from'../lib/account-helpers.mjs';
 import{createSettingsStore}from'../lib/settings.mjs';
 import{loadCustomI18n}from'../lib/native-host.mjs';
+test('the remote statistics hint is translated in every supported language', () => {
+  const zh = '部分统计无法显示。请在远端服务器上安装 Node.js 22.13 或更高版本。';
+  const tw = '部分統計資料無法顯示。請在遠端伺服器上安裝 Node.js 22.13 或更新版本。';
+  const en = 'Some statistics are unavailable. Install Node.js 22.13 or later on the remote server.';
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.uiEntries[en];
+    assert.ok(expected, language);
+    assert.equal(context.__agyI18n.uiText(zh, en, language), expected, language);
+    assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, language);
+  }
+});
+
 test('native settings translations preserve product names and English input terminology',()=>{
  const document={nodeType:9,createTreeWalker:()=>({nextNode:()=>null}),querySelectorAll:()=>[]};
  const context=vm.createContext({document,NodeFilter:{SHOW_TEXT:4},MutationObserver:class{observe(){} disconnect(){}}});

@@ -3896,6 +3896,17 @@ test('Issue #89: composer ring skips re-renders on popover-only changes while op
   assert.match(freshStatsText, /\$0\.42/);
   assert.match(freshStatsText, /112 tok\/s/);
 
+  const remoteNodeHint = '部分统计无法显示。请在远端服务器上安装 Node.js 22.13 或更高版本。';
+  assert.ok(!freshStatsText.includes(remoteNodeHint));
+  serverState.sqlite = false;
+  await poll();
+  assert.ok(collectText(statsDetailsEl.type(statsDetailsEl.props)).includes(remoteNodeHint));
+  assert.ok(!collectText(ctxDetailsEl.type(ctxDetailsEl.props)).includes(remoteNodeHint));
+  serverState.sqlite = true;
+  await poll();
+  assert.ok(!collectText(statsDetailsEl.type(statsDetailsEl.props)).includes(remoteNodeHint));
+  assert.equal(ringRenders, rendersBeforePopoverChanges);
+
   // Subagent ContextDetails must keep using its own passed stats rather than main conversation state
   const subCtxText = collectText(ctxDetailsEl.type({
     isSubagent: true,
