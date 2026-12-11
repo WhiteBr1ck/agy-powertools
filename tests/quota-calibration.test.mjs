@@ -73,7 +73,7 @@ test('mixed quota usage counts all requests and tokens and resumes dollar estima
   assert.equal(sample().checkpoints[0].unpricedRequests, 0);
 });
 
-test('all-unpriced local usage calibrates on both whole-cycle and incremental samples without a remote gap', t => {
+test('all-unpriced local usage calibrates tokens for the whole cycle without a remote gap', t => {
   const { base, observe, sample } = quotaFixture(t);
   const initial = [1, 2, 3].map(i => mkUnpricedReq(`first-${i}`, base - i * 2_000));
   const first = observe(0.96875, initial);
@@ -84,10 +84,11 @@ test('all-unpriced local usage calibrates on both whole-cycle and incremental sa
 
   const added = [1, 2, 3, 4].map(i => mkUnpricedReq(`added-${i}`, base + i * 10_000, 2_000_000));
   const second = observe(0.9375, [...initial, ...added], base + 90_000);
-  assert.equal(second.observedRequests, 4);
+  assert.equal(second.observedRequests, 7);
   assert.equal(second.observedCostUsd, 0);
-  assert.equal(second.estimateTokens, 4 * 2_250_000 * 32);
-  assert.equal(second.remainingTokens, 4 * 2_250_000 * 30);
+  const observedTokens = 3 * 1_250_000 + 4 * 2_250_000;
+  assert.equal(second.estimateTokens, observedTokens * 16);
+  assert.equal(second.remainingTokens, observedTokens * 15);
   assert.equal(second.estimateUsd, null);
   assert.equal(second.remainingUsd, null);
   const record = sample();
