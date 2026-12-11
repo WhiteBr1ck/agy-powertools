@@ -6789,6 +6789,14 @@ test('Search inputs match native pill styling without inner focus outlines', () 
   assert.match(src, /@layer theme\s*\{[^}]*\.pt-search input:focus-visible[^}]*outline:0 none!important/);
 });
 
+test('Issue #553: subagent composer textarea focus ring is suppressed inside the host theme layer', () => {
+  const src = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  // Unlayered !important loses to !important declared inside @layer, so the host focus ring
+  // must be overridden from the same layer for the inner textarea.
+  assert.match(src, /@layer theme\s*\{[^}]*\.pt-subws-input:focus-visible[^}]*outline:0 none!important[^}]*box-shadow:none!important/);
+  assert.match(src, /\.pt-subws-composer:focus-within/);
+});
+
 test('Settings section heading shows compact reset icon only when modified and resets only that section', () => {
   const changes = [];
   const ui = createPanelHarness(null, {
