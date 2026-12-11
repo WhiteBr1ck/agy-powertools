@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createExternalAgentService } from '../lib/external-agent.mjs';
+import { createOrUpdateBatch, readBatch, reconcileDeadWorkerBatches } from '../lib/external-wakeup.mjs';
 import { createExternalAgentMcpServer } from '../scripts/external-agent-mcp.mjs';
 
 test('MCP stdio shutdown cancels an in-flight call and its worker without clobbering another process', { timeout: 10_000 }, async t => {
@@ -98,6 +99,30 @@ test('MCP stdio shutdown cancels an in-flight call and its worker without clobbe
   assert.deepEqual(finished.active, []);
   assert.deepEqual(finished.recent.map(worker => worker.status), ['aborted', 'aborted']);
   assert.ok(requests.every(res => res.destroyed));
+
+  await t.test('the watchdog recovers an armed batch after an abrupt MCP host exit', async () => {
+    const host = startWorker(0);
+    await once(upstream, 'worker-request');
+    const [worker] = reader.getWorkerStatus().active;
+    assert.equal(worker.pid, host.pid);
+    const batchId = 'batch_mcp_crash_hardening';
+    const batch = createOrUpdateBatch({
+      dataDir,
+      batchId,
+      members: [{ sessionId: worker.sessionId, runId: worker.runId }],
+      ownerConversationId: 'conv-crash-hardening',
+      ownerVerified: true,
+      notifyOnComplete: true
+    });
+    assert.equal(batch.state, 'armed');
+
+    const closed = once(host, 'close');
+    assert.equal(host.kill('SIGKILL'), true);
+    await closed;
+    assert.equal(readBatch({ dataDir, batchId }).state, 'armed');
+    const recovered = await reconcileDeadWorkerBatches({ dataDir, env: {} });
+    assert.deepEqual(recovered.recorded, [{ batchId, sessionId: worker.sessionId, status: 'stale' }]);
+  });
 });
 
 test('external_worker_run exposes and forwards Codex idleTimeoutMs for launches and follow-ups', async t => {
