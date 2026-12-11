@@ -318,6 +318,18 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.20.2
+
+**Düzeltmeler**
+- **macos** macOS'a kurulumdan sonra tüm MCP araç çağrılarının engellenmesi düzeltildi (#554, PR #562)
+- **ui** Ses modu düğmesini gizleme seçeneği açıkken düğmenin görünmeye devam etmesi düzeltildi (#559, PR #560)
+- **subagents** Alt ajan kenar çubuğundaki giriş alanına odaklanınca çıkan kare mavi çerçeve kaldırıldı (#553)
+- **launcher** Başlangıç uyarısı artık bir güncellemeden söz etmek yerine asıl nedeni, Powertools bu sefer Antigravity ile birlikte yüklenmediğini söylüyor (#547)
+- **ssh** SSH'de istatistikleri destekleyen uzak Node tercih ediliyor; çok eskiyse oturum istatistikleri Node.js 22.13 veya üstüne güncellemeyi öneriyor (#539)
+- **outline** Satır içi düzenleme veya geri alma içeren sohbetlerde Genel Bakış ve kenar çubuğundaki gezinme noktalarının kayması düzeltildi (#561)
+- **quota** Çok sayıda örnek olduğunda haftalık kotanın %100 tahmininin çok düşük çıkması düzeltildi (#548)
+- **subagents** Harici alt ajanlar bağlam sıkıştırma ve hatalı araç çağrılarında yeniden denemeleri sınırlıyor; MCP ana makinesi beklenmedik şekilde kapansa da üst sohbet uyarılmaya devam ediyor (PR #543, PR #556)
+
 ### v2.20.1
 
 **Düzeltmeler**

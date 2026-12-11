@@ -318,6 +318,18 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.20.2
+
+**Correcciones**
+- **macos** Las llamadas a herramientas MCP ya no se bloquean todas tras instalar en macOS (#554, PR #562)
+- **ui** El botón de modo de voz ya no sigue visible cuando está activada la opción para ocultarlo (#559, PR #560)
+- **subagents** Se elimina el recuadro azul cuadrado al enfocar el campo de entrada de la barra lateral de subagentes (#553)
+- **launcher** El aviso de inicio ahora explica el motivo real, que Powertools no se cargó con Antigravity esta vez, en lugar de hablar de una actualización (#547)
+- **ssh** En SSH se prefiere un Node remoto compatible con las estadísticas y, si es demasiado antiguo, las estadísticas de sesión piden Node.js 22.13 o posterior (#539)
+- **outline** Los puntos de navegación de Resumen y de la barra lateral ya no se descolocan en chats con ediciones en línea o retrocesos (#561)
+- **quota** La estimación del 100 % de la cuota semanal ya no sale muy baja cuando hay muchas muestras (#548)
+- **subagents** Los subagentes externos limitan los reintentos por compactación de contexto o llamadas a herramientas mal formadas, y el chat principal sigue recibiendo el aviso aunque el host MCP se cierre inesperadamente (PR #543, PR #556)
+
 ### v2.20.1
 
 **Correcciones**

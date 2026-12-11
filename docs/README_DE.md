@@ -318,6 +318,18 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.20.2
+
+**Fehlerbehebungen**
+- **macos** Nach der Installation unter macOS werden MCP-Werkzeugaufrufe nicht mehr alle blockiert (#554, PR #562)
+- **ui** Die Sprachmodus-Schaltfläche bleibt nicht mehr sichtbar, wenn die Option zum Ausblenden aktiviert ist (#559, PR #560)
+- **subagents** Der eckige blaue Fokusrahmen im Eingabefeld der Subagenten-Seitenleiste ist entfernt (#553)
+- **launcher** Der Startdialog nennt jetzt den tatsächlichen Grund, dass Powertools diesmal nicht mit Antigravity geladen wurde, statt ein Update zu melden (#547)
+- **ssh** Per SSH wird ein entferntes Node mit Statistikunterstützung bevorzugt; ist es zu alt, empfiehlt die Sitzungsstatistik Node.js 22.13 oder neuer (#539)
+- **outline** Navigationspunkte in der Übersicht und der Seitenleiste sitzen bei Chats mit Inline-Bearbeitungen oder Zurücksetzungen wieder richtig (#561)
+- **quota** Die Schätzung für 100 % des Wochenkontingents fällt bei vielen Messpunkten nicht mehr viel zu niedrig aus (#548)
+- **subagents** Externe Subagenten wiederholen Kontextverdichtung und fehlerhafte Werkzeugaufrufe nur noch begrenzt, und der übergeordnete Chat wird auch nach einem unerwarteten Ende des MCP-Hosts geweckt (PR #543, PR #556)
+
 ### v2.20.1
 
 **Fehlerbehebungen**

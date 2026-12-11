@@ -318,6 +318,18 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.20.2
+
+**Corrections**
+- **macos** Les appels d'outils MCP ne sont plus tous bloqués après l'installation sur macOS (#554, PR #562)
+- **ui** Le bouton du mode vocal ne reste plus visible quand l'option pour le masquer est activée (#559, PR #560)
+- **subagents** Suppression du cadre bleu carré autour du champ de saisie de la barre latérale des sous-agents (#553)
+- **launcher** Le message au démarrage donne maintenant la vraie raison, Powertools ne s'est pas chargé avec Antigravity cette fois, au lieu d'annoncer une mise à jour (#547)
+- **ssh** En SSH, un Node distant compatible avec les statistiques est privilégié ; s'il est trop ancien, les statistiques de session demandent Node.js 22.13 ou plus récent (#539)
+- **outline** Les points de navigation de l'aperçu et de la barre latérale ne sont plus décalés dans les conversations avec modifications en ligne ou retours en arrière (#561)
+- **quota** L'estimation à 100 % du quota hebdomadaire n'est plus beaucoup trop basse quand les échantillons sont nombreux (#548)
+- **subagents** Les sous-agents externes limitent les nouvelles tentatives lors de la compaction du contexte ou d'appels d'outils mal formés, et la conversation principale est toujours réveillée si l'hôte MCP s'arrête de façon inattendue (PR #543, PR #556)
+
 ### v2.20.1
 
 **Corrections**
