@@ -318,6 +318,12 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.20.3
+
+**Düzeltmeler**
+- **codex** Microsoft Store Codex algılaması zaman aşımına uğradığında kurulu değil olarak gösterilmesi düzeltildi (#568)
+- **update** Uygulama içi güncellemenin her seferinde "güncelleme sürüyor" hatasıyla başarısız olması düzeltildi (#475)
+
 ### v2.20.2
 
 **Düzeltmeler**

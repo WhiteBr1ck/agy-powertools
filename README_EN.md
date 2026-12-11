@@ -318,6 +318,12 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.20.3
+
+**Bug Fixes**
+- **codex** Fix Microsoft Store Codex being reported as not installed when its detection timed out (#568)
+- **update** Fix in-app updates failing every time with "update in progress" (#475)
+
 ### v2.20.2
 
 **Bug Fixes**

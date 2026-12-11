@@ -318,6 +318,12 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.20.3
+
+**Correcciones**
+- **codex** Codex de Microsoft Store ya no aparece como no instalado cuando su detección tarda demasiado (#568)
+- **update** Las actualizaciones desde la app ya no fallan siempre con el aviso de que hay una actualización en curso (#475)
+
 ### v2.20.2
 
 **Correcciones**
