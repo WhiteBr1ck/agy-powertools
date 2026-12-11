@@ -11182,6 +11182,7 @@ test('ComposerWorkingBeam avoids document.body mutations in accent palette and f
   p.context.requestAnimationFrame = cb => { const id = nextRaf++; rafQueue.set(id, cb); return id; };
   p.context.cancelAnimationFrame = id => { rafQueue.delete(id); };
 
+  const uniformCalls = [];
   const mockGl = {
     VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
     ARRAY_BUFFER: 5, STATIC_DRAW: 6, FLOAT: 7, COLOR_BUFFER_BIT: 8, TRIANGLE_STRIP: 9,
@@ -11190,7 +11191,7 @@ test('ComposerWorkingBeam avoids document.body mutations in accent palette and f
     createBuffer: () => ({}), bindBuffer() {}, bufferData() {}, deleteBuffer() {},
     getAttribLocation: () => 0, enableVertexAttribArray() {}, vertexAttribPointer() {}, useProgram() {},
     getUniformLocation: (_prog, name) => name, viewport() {}, uniform2f() {}, uniform1f() {},
-    uniform4fv() {}, uniform1i() {}, clearColor() {}, clear() {}, drawArrays() {},
+    uniform4fv: (loc, val) => uniformCalls.push([loc, Array.from(val)]), uniform1i() {}, clearColor() {}, clear() {}, drawArrays() {},
     isContextLost: () => false
   };
   const mockCanvas = {
@@ -11203,7 +11204,13 @@ test('ComposerWorkingBeam avoids document.body mutations in accent palette and f
   p.document.createElement = tag => {
     const el = origCreateEl.call(p.document, tag);
     if (tag === 'canvas') {
-      el.getContext = () => ({ clearRect() {}, fillRect() {}, getImageData: () => ({ data: [66, 133, 244, 255] }) });
+      let lastFill = '';
+      el.getContext = () => ({
+        clearRect() {},
+        set fillStyle(v) { if (v !== 'rgba(0,0,0,0)') lastFill = v; },
+        fillRect() {},
+        getImageData: () => ({ data: lastFill === '#d2738a' ? [210, 115, 138, 255] : [66, 133, 244, 255] })
+      });
     }
     return el;
   };
@@ -11225,7 +11232,12 @@ test('ComposerWorkingBeam avoids document.body mutations in accent palette and f
     borderRadius: '20px',
     display: 'flex',
     color: 'rgb(66, 133, 244)',
-    getPropertyValue: prop => (el === p.document.documentElement && prop === '--primary' ? '#4285F4' : '')
+    getPropertyValue: prop => {
+      if (prop !== '--primary') return '';
+      if (el === p.document.body) return '#d2738a';
+      if (el === p.document.documentElement) return '#4285F4';
+      return '';
+    }
   });
   p.context.React.createElement = (type, props, ...children) => ({ type, props: props || {}, children });
   p.context.React.Fragment = 'fragment';
@@ -11290,6 +11302,11 @@ test('ComposerWorkingBeam avoids document.body mutations in accent palette and f
     cb(ts);
   }
   assert.equal(bodyAppends, 0, 'resolveAccentRgb must not append temporary probe elements to document.body');
+  const colorsArr = uniformCalls.find(([loc]) => loc === 'u_colors[0]')?.[1];
+  assert.ok(
+    colorsArr && Math.abs(colorsArr[0] - 210 / 255) < 0.01 && Math.abs(colorsArr[1] - 115 / 255) < 0.01 && Math.abs(colorsArr[2] - 138 / 255) < 0.01,
+    `expected #d2738a RGB from document.body in u_colors[0], got ${JSON.stringify(colorsArr)}`
+  );
 
   // webglcontextlost must stop RAF and switch to SVG fallback cleanly
   let prevented = false;
