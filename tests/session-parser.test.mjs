@@ -83,6 +83,130 @@ test('incremental transcript reads recover split UTF-8, short reads and truncati
   assert.deepEqual(parse().turns.map(t => t.promptTitle), ['改写后的会话']);
 });
 
+function rollbackFixture(t) {
+  const appDataDir = mkdtempSync(join(tmpdir(), 'agy-session-rollback-'));
+  t.after(() => rmSync(appDataDir, { recursive: true, force: true }));
+  const id = 'rollback';
+  const logs = join(appDataDir, 'brain', id, '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const transcript = join(logs, 'transcript.jsonl');
+  const fullTranscript = join(logs, 'transcript_full.jsonl');
+  const options = { appDataDir, includeSessions: false };
+  const jsonl = steps => steps.map(step => JSON.stringify(step)).join('\n') + '\n';
+  return { id, transcript, fullTranscript, options, jsonl };
+}
+
+test('Issue #561: in-place edit replaces obsolete turns in cached and supplied transcripts', t => {
+  const { id, transcript, options, jsonl } = rollbackFixture(t);
+  const mockSteps = [
+    { type: 'USER_INPUT', step_index: 0, content: 'Turn 1' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'ok' },
+    { type: 'USER_INPUT', step_index: 5, content: 'Turn 2' },
+    { type: 'PLANNER_RESPONSE', step_index: 6, content: 'ok' },
+    { type: 'USER_INPUT', step_index: 10, content: 'Turn 3 (obsolete)' },
+    { type: 'PLANNER_RESPONSE', step_index: 11, content: 'old' },
+    { type: 'USER_INPUT', step_index: 15, content: 'Turn 4 (obsolete)' },
+    { type: 'PLANNER_RESPONSE', step_index: 16, content: 'old' },
+    { type: 'USER_INPUT', step_index: 10, content: 'Turn 3 (edited)' },
+    { type: 'PLANNER_RESPONSE', step_index: 11, content: 'new' },
+    { type: 'USER_INPUT', step_index: 15, content: 'Turn 4 (current)' },
+    { type: 'PLANNER_RESPONSE', step_index: 16, content: 'ok' },
+    { type: 'USER_INPUT', step_index: 20, content: 'Turn 5 (current)' },
+    { type: 'PLANNER_RESPONSE', step_index: 21, content: 'ok' }
+  ];
+  writeFileSync(transcript, jsonl(mockSteps.slice(0, 8)));
+  assert.equal(parseSessionData(id, options).turns.length, 4);
+  appendFileSync(transcript, jsonl(mockSteps.slice(8)));
+
+  const expected = [
+    [1, 0, 1, 'Turn 1'],
+    [2, 5, 6, 'Turn 2'],
+    [3, 10, 11, 'Turn 3 (edited)'],
+    [4, 15, 16, 'Turn 4 (current)'],
+    [5, 20, 21, 'Turn 5 (current)']
+  ];
+  for (const data of [parseSessionData(id, options), parseSessionData(id, { ...options, transcriptSteps: mockSteps })]) {
+    assert.deepEqual(data.turns.map(turn => [turn.turnNumber, turn.stepIndexStart, turn.stepIndexEnd, turn.prompt]), expected);
+    assert.equal(data.telemetry.stepCount, 10);
+  }
+});
+
+test('Issue #561: rollback to the first turn drops later indices from snapshots, exports and intent tails', async t => {
+  const { id, transcript, fullTranscript, options, jsonl } = rollbackFixture(t);
+  const current = [
+    { type: 'USER_INPUT', step_index: 0, content: 'Restart here' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'Current reply' }
+  ];
+  const steps = [
+    { type: 'USER_INPUT', step_index: 0, content: 'Abandoned start' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'x'.repeat(256 * 1024) },
+    { type: 'USER_INPUT', step_index: 5, content: 'Abandoned follow-up' },
+    { type: 'ERROR_MESSAGE', step_index: 6, content: 'Abandoned error' },
+    ...current
+  ];
+  writeFileSync(transcript, jsonl(steps));
+  writeFileSync(fullTranscript, jsonl(steps));
+
+  const data = parseSessionData(id, options);
+  assert.deepEqual(data.turns.map(turn => turn.prompt), ['Restart here']);
+  assert.deepEqual(data.errors, []);
+  assert.equal(fs.readFileSync(exportTranscript(id, 1, options).rawSnapshotPath, 'utf8'), jsonl(current));
+  const markdown = exportConversationMarkdown(id, options);
+  assert.equal(markdown.turnCount, 1);
+  assert.doesNotMatch(markdown.markdown, /Abandoned/);
+
+  const turns = [{ user: 'Restart here', assistant: 'Current reply', stepIndex: 0 }];
+  assert.deepEqual(await resolveIntentTurns(id, [], options.appDataDir), turns);
+});
+
+test('Issue #561: hydration and tool details respect rollback within a turn', t => {
+  const { id, transcript, fullTranscript, options, jsonl } = rollbackFixture(t);
+  const prompt = { type: 'USER_INPUT', step_index: 0, content: 'Check the files' };
+  const planner = (step_index, content, path) => ({
+    type: 'PLANNER_RESPONSE', step_index, content, tool_calls: [{ name: 'read_file', args: { Path: path } }]
+  });
+  const old = [
+    prompt,
+    planner(2, 'Obsolete reply', 'obsolete.txt'),
+    { type: 'USER_INPUT', step_index: 5, content: 'Abandoned follow-up' },
+    planner(6, 'Obsolete follow-up reply', 'abandoned.txt')
+  ];
+  const rollback = { type: 'GENERIC', step_index: 1, content: 'Restarted' };
+  const current = planner(2, 'Untruncated current reply', 'current.txt');
+  const steps = [...old, rollback, { ...current, content: 'Current...', truncated_fields: ['content'] }];
+  writeFileSync(transcript, jsonl(steps));
+  writeFileSync(fullTranscript, jsonl([...old, rollback, current]));
+
+  const data = parseSessionData(id, { ...options, includeTranscriptContent: true });
+  assert.deepEqual(data.turns.map(turn => turn.assistantMessages), [['Untruncated current reply']]);
+  const markdown = exportConversationMarkdown(id, options);
+  assert.match(markdown.markdown, /Untruncated current reply/);
+  assert.doesNotMatch(markdown.markdown, /Obsolete/);
+  for (const detailOptions of [options, { ...options, transcriptSteps: steps }]) {
+    const details = parseTurnToolDetails(id, 0, detailOptions);
+    assert.equal(details.toolCount, 1);
+    assert.deepEqual(details.toolGroups.flatMap(group => group.items.map(item => item.itemLabel)), ['current.txt']);
+    assert.equal(parseTurnToolDetails(id, 5, detailOptions).toolCount, 0);
+  }
+});
+
+test('Issue #561: a transcript with increasing, sparse indices keeps every turn and step', t => {
+  const { id, transcript, options, jsonl } = rollbackFixture(t);
+  const steps = [
+    { type: 'USER_INPUT', step_index: 0, content: 'First prompt' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'First reply' },
+    { type: 'USER_INPUT', step_index: 5, content: 'Second prompt' },
+    { type: 'PLANNER_RESPONSE', step_index: 9, content: 'Second reply' }
+  ];
+  writeFileSync(transcript, jsonl(steps));
+  const data = parseSessionData(id, options);
+  assert.deepEqual(data.turns.map(turn => [turn.prompt, turn.assistantPreview]), [
+    ['First prompt', 'First reply'], ['Second prompt', 'Second reply']
+  ]);
+  assert.equal(data.telemetry.stepCount, steps.length);
+  assert.equal(fs.readFileSync(exportTranscript(id, undefined, options).rawSnapshotPath, 'utf8'), jsonl(steps));
+});
+
 test('conversation titles scan the 64 KiB head and fall back when the first user line crosses it', t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-jsonl-title-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
