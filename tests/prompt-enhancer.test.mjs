@@ -47,6 +47,20 @@ test('redactSensitiveText scrubs secrets while keeping normal engineering text',
   assert.match(redacted, /Keep src\/auth\/login\.ts and pnpm test intact\./);
 });
 
+test('redactSensitiveText scrubs secret access keys and private_key values', () => {
+  const redacted = redactSensitiveText([
+    'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+    'aws_secret_access_key = je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY',
+    '"private_key": "service-account-key-material"',
+    'AWS_ACCESS_KEY_ID is configured in src/aws.ts.'
+  ].join('\n'));
+  assert.doesNotMatch(redacted, /wJalrXUtnFEMI|je7MtGbClwBF|service-account-key-material/);
+  assert.match(redacted, /^AWS_SECRET_ACCESS_KEY=\[REDACTED\]$/m);
+  assert.match(redacted, /^aws_secret_access_key = \[REDACTED\]$/m);
+  assert.match(redacted, /^"private_key": \[REDACTED\]$/m);
+  assert.match(redacted, /^AWS_ACCESS_KEY_ID is configured in src\/aws\.ts\.$/m);
+});
+
 test('resolveWorkspacePath accepts file URIs and directories and rejects files or invalid paths', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-enh-path-'));
   try {
