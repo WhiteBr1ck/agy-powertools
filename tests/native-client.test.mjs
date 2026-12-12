@@ -2440,3 +2440,33 @@ test('executionState surfaces active parallel tool and waiting tool even when a 
   assert.equal(waitingExec.live.toolName, 'run_command');
   assert.equal(waitingExec.live.activeToolName, undefined);
 });
+
+test('executionState ignores only generation errors known to precede the active turn', () => {
+  const slice = {
+    stepsSlice: { startIndex: 0 },
+    stepsInSlice: [
+      { step: { case: 'userInput' }, status: 3 },
+      { step: { case: 'errorMessage' }, status: 3 },
+      { step: { case: 'userInput' }, status: 3 },
+      { step: { case: 'plannerResponse', value: { thinking: 'Working' } }, status: 2 }
+    ]
+  };
+  const state = {
+    conversationId: 'current', status: 2,
+    turns: [{ startStepIndex: 0 }, { startStepIndex: 2 }], trajectorySlice: slice
+  };
+  const value = { cascadeContext: { state: { agentStateProvider: { getState: () => state } } } };
+  const element = { '__reactFiber$fixture': { tag: 10, type: {}, memoizedProps: { value }, return: null } };
+  const context = vm.createContext({ document: { querySelector: () => element, querySelectorAll: () => [element] } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const errorFor = stepIndices => {
+    slice.generatorMetadatasInSlice = [{ stepIndices, error: 'HTTP 429' }];
+    const { live } = context.__agyNativeAdapter.executionState('current');
+    assert.equal(live.hasThinking, true);
+    return live.genError;
+  };
+  assert.equal(errorFor([0, 1]), '');
+  assert.equal(errorFor([1, 2]), 'HTTP 429');
+  assert.equal(errorFor([]), 'HTTP 429');
+  assert.equal(errorFor(undefined), 'HTTP 429');
+});
