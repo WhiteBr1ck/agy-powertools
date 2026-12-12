@@ -167,11 +167,12 @@ test('reinstalling over a legacy unprefixed Electron wakeup hook re-patches hook
   assert.equal(receipt.files.find(file => file.path === 'hooks.json').sha256, sha256(repairedBytes));
 
   // Explicit non-managed wrapper commands should not be overwritten on reinstall.
-  staleConfig['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = '/usr/local/bin/custom-wrapper';
+  const wrapper = "'/usr/local/bin/custom-wrapper' '/tmp/stale/scripts/external-worker-hook.mjs'";
+  staleConfig['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = wrapper;
   writeFileSync(staleHooksPath, JSON.stringify(staleConfig, null, 2) + '\n');
   await installPlugin({ source, home: s.home, stop, platform: 'linux', execPath: '/usr/bin/node' });
   const customConfig = JSON.parse(readFileSync(join(s.paths.installed, 'hooks.json'), 'utf8'));
-  assert.equal(customConfig['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command, '/usr/local/bin/custom-wrapper');
+  assert.equal(customConfig['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command, wrapper);
 });
 
 test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy updaters and stays idempotent', async t => {
@@ -192,7 +193,15 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
       cfg['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = `${quotedExe} ${quotedScript}`;
       writeFileSync(hooksPath, JSON.stringify(cfg, null, 2) + '\n');
 
-      const first = repairInstalledWakeupHook({ installDir: s.paths.installed, platform });
+      const repair = () => repairInstalledWakeupHook({ home: s.home, installDir: s.paths.installed, platform });
+      const receiptPath = join(s.paths.installed, '.agy-install.json');
+      const legacyReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+      const originalBytes = readFileSync(hooksPath);
+      assert.equal(repair().reason, 'modified');
+      assert.deepEqual(readFileSync(hooksPath), originalBytes);
+      legacyReceipt.files.find(file => file.path === 'hooks.json').sha256 = sha256(originalBytes);
+      atomicJson(receiptPath, legacyReceipt);
+      const first = repair();
       assert.equal(first.repaired, true);
       assert.equal(first.command, `ELECTRON_RUN_AS_NODE=1 ${quotedExe} ${quotedScript}`);
 
@@ -202,7 +211,7 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
       const receipt = JSON.parse(readFileSync(join(s.paths.installed, '.agy-install.json'), 'utf8'));
       assert.equal(receipt.files.find(file => file.path === 'hooks.json').sha256, sha256(repairedBytes));
 
-      const second = repairInstalledWakeupHook({ installDir: s.paths.installed, platform });
+      const second = repair();
       assert.equal(second.repaired, false);
       assert.equal(second.reason, 'already-valid');
     });
@@ -212,7 +221,7 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
   const s = sandbox();
   t.after(s.clean);
   await installPlugin({ bundle: original, home: s.home, stop, platform: 'linux', execPath: '/usr/bin/node' });
-  const healthy = repairInstalledWakeupHook({ installDir: s.paths.installed, platform: 'linux' });
+  const healthy = repairInstalledWakeupHook({ home: s.home, installDir: s.paths.installed, platform: 'linux' });
   assert.equal(healthy.repaired, false);
   assert.equal(healthy.reason, 'already-valid');
   assert.equal(repairInstalledWakeupHook({ installDir: resolve('.'), platform: 'linux' }).reason, 'source-destination');

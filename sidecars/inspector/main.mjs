@@ -30,9 +30,13 @@ const isDirectRun = (() => {
 
 if (isDirectRun) {
   const paths = installationPaths();
-  try {
-    repairInstalledWakeupHook({ installDir: paths.installed });
-  } catch {}
+  const repairWakeup = attempts => {
+    try {
+      const result = repairInstalledWakeupHook({ installDir: fileURLToPath(new URL('../../', import.meta.url)) });
+      if (result.reason === 'busy' && attempts > 0) setTimeout(() => repairWakeup(attempts - 1), 5000).unref();
+    } catch (error) { console.warn('[wakeup]', error.message); }
+  };
+  repairWakeup(12);
   await updateStatus(paths.home);
   const settings = createSettingsStore(paths.data);
   const fxStore = createExchangeRateStore(paths.data, { home: paths.home, env: process.env });
