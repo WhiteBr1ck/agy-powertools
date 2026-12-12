@@ -318,6 +318,11 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.20.4
+
+**Corrections**
+- **native** Prise en charge d'Antigravity 2.40.0. Après la mise à jour, l'interface du plugin s'affiche de nouveau au lieu de rester bloquée en attente de la fenêtre Antigravity (#573, PR #591)
+
 ### v2.20.3
 
 **Corrections**

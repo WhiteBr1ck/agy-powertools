@@ -318,6 +318,11 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.20.4
+
+**Correções**
+- **native** Compatibilidade com o Antigravity 2.40.0. Depois de atualizar, a interface do plugin volta a aparecer em vez de ficar esperando a janela do Antigravity (#573, PR #591)
+
 ### v2.20.3
 
 **Correções**

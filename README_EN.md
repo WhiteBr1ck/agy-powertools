@@ -318,6 +318,11 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.20.4
+
+**Bug Fixes**
+- **native** Support Antigravity 2.40.0. Fix the plugin UI not appearing and getting stuck waiting for the Antigravity window after the upgrade (#573, PR #591)
+
 ### v2.20.3
 
 **Bug Fixes**
