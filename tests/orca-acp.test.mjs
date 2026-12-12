@@ -773,7 +773,7 @@ test('Orca account switches preserve recorded usage through reparse, archive rec
   assert.ok(existsSync(liveDb));
 });
 
-test('Orca preset discovery scans agy-sessions subdirectories beyond 32 entries and attributes host CLI email to every session', async t => {
+test('Orca scans more than 32 sessions without assigning the current CLI account to historical sessions', async t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-orca-sessions-'));
   t.after(async () => {
     clearAcpDiscoveryCaches();
@@ -810,6 +810,8 @@ test('Orca preset discovery scans agy-sessions subdirectories beyond 32 entries 
     sessionDirs.push(dir);
   }
   mkdirSync(join(sessionsRoot, 'empty-without-conversations'), { recursive: true });
+  mkdirSync(join(sessionsRoot, 'unrelated', 'conversations'), { recursive: true });
+  writeFileSync(join(sessionDirs[1], 'acp_token.json'), JSON.stringify({ id_token_email: 'previous@example.com' }));
   writeFileSync(join(sessionsRoot, 'stray-file.txt'), 'ignore');
   try {
     symlinkSync(symlinkTarget, join(sessionsRoot, 'symlink-session'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -839,8 +841,8 @@ test('Orca preset discovery scans agy-sessions subdirectories beyond 32 entries 
 
   const presetSources = orcaSources.filter(s => s.origin === 'preset');
   assert.equal(presetSources.length, 36);
-  assert.equal(presetSources.every(s => s.detectedEmail === 'orcauser@example.com' && s.accountEmail === 'orcauser@example.com'), true);
-  assert.equal(cliCalls.length, 36);
+  assert.equal(presetSources.filter(s => s.accountEmail === 'orcauser@example.com').length, 1);
+  assert.deepEqual(cliCalls, [legacyDir]);
 
   // Non-host manual Orca dir must NOT receive host CLI email automatically.
   const otherSrc = orcaSources.find(s => s.dataDir === extraOtherDir);
@@ -866,9 +868,9 @@ test('Orca preset discovery scans agy-sessions subdirectories beyond 32 entries 
   const reqById = new Map(dash.requests.map(r => [r.id, r]));
   assert.equal(reqById.get('req-legacy')?.accountEmail, 'orcauser@example.com');
   assert.equal(reqById.get('req-legacy')?.unattributedExternal, undefined);
-  assert.equal(reqById.get('req-sess-0')?.accountEmail, 'orcauser@example.com');
-  assert.equal(reqById.get('req-sess-0')?.unattributedExternal, undefined);
-  assert.equal(reqById.get('req-sess-1')?.accountEmail, 'orcauser@example.com');
+  assert.equal(reqById.get('req-sess-0')?.accountEmail, undefined);
+  assert.equal(reqById.get('req-sess-0')?.unattributedExternal, true);
+  assert.equal(reqById.get('req-sess-1')?.accountEmail, 'previous@example.com');
   assert.equal(reqById.get('req-sess-1')?.unattributedExternal, undefined);
   assert.equal(reqById.get('req-other')?.accountEmail, undefined);
   assert.equal(reqById.get('req-other')?.unattributedExternal, true);
