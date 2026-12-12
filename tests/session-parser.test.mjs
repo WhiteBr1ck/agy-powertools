@@ -402,6 +402,31 @@ function fixture(t, steps, seed, { withPayload = false } = {}) {
   return Object.assign(parse, { write });
 }
 
+test('model selections keep dotted versions and stop before trailing prompt text', t => {
+  const parsed = fixture(t, [
+    [0, 'USER_INPUT', 'User changed setting `Model Selection` from Gemini 3.5 Flash to Gemini 3.1 Pro (High). Check this.\nMore text.'],
+    [1, 'PLANNER_RESPONSE', 'reply'],
+    [2, 'USER_INPUT', 'follow-up']
+  ], () => {})();
+  const model = 'Gemini 3.1 Pro (High)';
+  assert.equal(parsed.modelName, model);
+  assert.deepEqual(parsed.turns.map(turn => turn.models), [[model], [model]]);
+  assert.equal(parsed.turns[0].shortModel, '3.1 Pro');
+});
+
+test('later model changes do not relabel earlier turns or override step and database evidence', t => {
+  const parsed = fixture(t, [
+    [0, 'USER_INPUT', 'before any selection'], [1, 'PLANNER_RESPONSE', 'reply'],
+    [2, 'USER_INPUT', 'User changed setting `Model Selection` from Automatic to Gemini 4 Neon (High).'],
+    [3, 'PLANNER_RESPONSE', 'reply'],
+    [4, 'USER_INPUT', '<SYSTEM>User changed setting `Model Selection` from Gemini 4 Neon (High) to Claude Opus 5.5 (Thinking).</SYSTEM>'],
+    [5, 'PLANNER_RESPONSE', 'reply'],
+    [6, 'USER_INPUT', 'step evidence'], [7, 'PLANNER_RESPONSE', 'reply', hydrogen],
+    [8, 'USER_INPUT', 'database evidence'], [9, 'PLANNER_RESPONSE', 'reply', hydrogen]
+  ], ({ chat }) => chat(9, neon))();
+  assert.deepEqual(parsed.turns.map(turn => turn.modelName), ['', neon, 'Claude Opus 5.5 (Thinking)', hydrogen, neon]);
+});
+
 test('session token totals use SQLite requests, including unnamed input-only and cache-only generations', t => {
   const steps = [
     [0, 'USER_INPUT', 'prompt'],
