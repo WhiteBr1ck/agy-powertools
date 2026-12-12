@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -17,11 +17,13 @@ import {
   exportSettingsPayload,
   EXTERNAL_PERMISSIONS,
   EXTERNAL_WORKER_EFFORTS,
+  FILE_REVEAL_CLICK_MODIFIERS,
   formatPromptEnhanceHotkey,
   isValidPromptEnhanceHotkey,
   matchPromptEnhanceHotkey,
   NON_PORTABLE_SETTING_KEYS,
   normalizePromptEnhanceHotkey,
+  normalizeSettings,
   resolveHostUiLanguage,
   resolveTranslateTargetLang,
   sanitizeImportedSettings,
@@ -55,6 +57,22 @@ test('local HTML preview is opt-in and portable', t => {
   assert.equal(settings.reset().localHtmlPreview, false);
 });
 
+test('Prompt Library defaults to enabled and persists as a portable boolean', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-prompt-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const settings = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.promptManager, true);
+  assert.equal(settings.get().promptManager, true);
+  assert.equal(normalizeSettings({ promptManager: 'false' }).promptManager, true);
+  assert.throws(() => settings.set({ promptManager: 'false' }), /设置/);
+  settings.set({ promptManager: false });
+  assert.equal(createSettingsStore(directory).get().promptManager, false);
+  const exported = exportSettingsPayload(settings.get());
+  assert.equal(exported.settings.promptManager, false);
+  assert.equal(sanitizeImportedSettings(exported).patch.promptManager, false);
+  assert.equal(settings.reset().promptManager, true);
+});
+
 test('settings persist, merge safely, and reject unknown options without changing saved data', () => {
   const directory = mkdtempSync(join(tmpdir(), 'agy-settings-'));
   try {
@@ -76,6 +94,14 @@ test('settings persist, merge safely, and reject unknown options without changin
     }
     store.set({ customFont: '' });
     assert.equal(store.get().customFont, '');
+    assert.equal(store.get().customCodeFont, '');
+    store.set({ customCodeFont: '  Ricty Diminished Discord  ' });
+    assert.equal(createSettingsStore(directory).get().customCodeFont, 'Ricty Diminished Discord');
+    for (const customCodeFont of [null, true, 123, 'x'.repeat(129), 'Ricty\nMono', 'Ricty\u0000Mono', ...[';', '{', '}', '\\', '<', '>', '\u0085'].map(c => 'Font' + c)]) {
+      assert.throws(() => store.set({ customCodeFont }), /设置/);
+    }
+    store.set({ customCodeFont: '' });
+    assert.equal(store.get().customCodeFont, '');
     store.set({ compact: false, timing: false });
     assert.equal(createSettingsStore(directory).get().compact, false);
     assert.equal(store.get().userBubbleTint, false);
@@ -186,12 +212,16 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().proxyUrl, '');
     assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1');
     assert.equal(store.get().proxyForceHttp1, false);
-    store.set({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897/', proxyBypass: '192.168.0.0/16', proxyForceHttp1: true });
+    assert.equal(store.get().proxyExternalSubagents, true);
+    assert.equal(normalizeSettings({ proxyExternalSubagents: 'false' }).proxyExternalSubagents, true);
+    store.set({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897/', proxyBypass: '192.168.0.0/16', proxyForceHttp1: true, proxyExternalSubagents: false });
     assert.equal(store.get().proxyEnabled, true);
     assert.equal(store.get().proxyUrl, 'http://127.0.0.1:7897');
     assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1,192.168.0.0/16');
     assert.equal(store.get().proxyForceHttp1, true);
+    assert.equal(store.get().proxyExternalSubagents, false);
     store.set({ proxyEnabled: false, proxyUrl: '', proxyBypass: 'localhost,127.0.0.1,::1', proxyForceHttp1: false });
+    assert.equal(store.get().proxyExternalSubagents, false);
     assert.equal(store.get().sidebarProjectLimit, 0);
     store.set({ sidebarProjectLimit: 3 }); assert.equal(store.get().sidebarProjectLimit, 3);
     store.set({ sidebarProjectLimit: -1 }); assert.equal(store.get().sidebarProjectLimit, -1);
@@ -2105,6 +2135,22 @@ test('sidebarRunningGroupKeepRead defaults off for existing settings and exports
   }
 });
 
+test('sidebarRunningGroupCompact defaults off, persists, and supports settings export and import', t => {
+  const key = 'sidebarRunningGroupCompact';
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-compact-monitor-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  createSettingsStore(dir).set({ sidebarRunningGroup: true });
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS[key], false);
+  assert.equal(store.get()[key], false);
+  for (const value of ['true', 1, null]) assert.throws(() => store.set({ [key]: value }), /设置/);
+  store.set({ [key]: true });
+  assert.equal(createSettingsStore(dir).get()[key], true);
+  const exported = exportSettingsPayload(store.get());
+  assert.equal(exported.settings[key], true);
+  assert.equal(sanitizeImportedSettings(exported).patch[key], true);
+});
+
 
 test('sidebar title prompt is optional, bounded, trimmed, and non-portable', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-sidebar-title-prompt-'));
@@ -2267,4 +2313,128 @@ test('Issue #470: localizeHostUi defaults true, validates booleans, stays portab
   });
   assert.deepEqual(imported.patch, { localizeHostUi: false });
   assert.equal(store.reset().localizeHostUi, true);
+});
+
+test('externalAcpQuotaEmails defaults frozen empty, rejects prototype keys and invalid values, and stays non-portable', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-ext-quota-emails-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(Object.isFrozen(DEFAULT_SETTINGS.externalAcpQuotaEmails), true);
+  const store = createSettingsStore(dir);
+  assert.deepEqual(store.get().externalAcpQuotaEmails, {});
+
+  const saved = store.set({
+    externalAcpQuotaEmails: {
+      'acp-222222222222': '  Alice@Example.com  ',
+      'acp-111111111111': '__NONE__',
+      'acp-333333333333': ''
+    }
+  });
+  assert.deepEqual(saved.externalAcpQuotaEmails, {
+    'acp-111111111111': '__none__',
+    'acp-222222222222': 'alice@example.com'
+  });
+
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  const protoPayload = JSON.parse('{"__proto__":"alice@example.com","constructor":"alice@example.com"}');
+  for (const bad of [null, [], new Map(), { 'bad id!': 'alice@example.com' }, { 'acp-1': 'no-at-sign' }, { 'acp-1': 'a b@example.com' }, protoPayload]) {
+    assert.throws(() => store.set({ externalAcpQuotaEmails: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(Object.hasOwn(exported.settings, 'externalAcpQuotaEmails'), false);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: false, externalAcpQuotaEmails: { 'acp-111111111111': '__none__' } }
+  });
+  assert.deepEqual(imported.patch, { compact: false });
+  assert.equal(imported.skippedKeys.includes('externalAcpQuotaEmails'), true);
+
+  assert.deepEqual(store.reset().externalAcpQuotaEmails, {});
+});
+
+test('fileRevealClickModifier defaults off, validates modifiers, and stays portable across export/import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-reveal-click-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.deepEqual([...FILE_REVEAL_CLICK_MODIFIERS], ['off', 'alt', 'shift', 'alt+shift', 'mod+shift']);
+  assert.equal(DEFAULT_SETTINGS.fileRevealClickModifier, 'off');
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('fileRevealClickModifier'), false);
+  assert.equal(store.get().fileRevealClickModifier, 'off');
+
+  for (const mod of FILE_REVEAL_CLICK_MODIFIERS) {
+    assert.equal(store.set({ fileRevealClickModifier: mod }).fileRevealClickModifier, mod);
+    assert.equal(createSettingsStore(dir).get().fileRevealClickModifier, mod);
+  }
+  store.set({ fileRevealClickModifier: 'alt' });
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const bad of ['', 'ctrl', 'meta', 'cmd', 'option', true, false, 1, null, {}]) {
+    assert.throws(() => store.set({ fileRevealClickModifier: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(exported.settings.fileRevealClickModifier, 'alt');
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { fileRevealClickModifier: 'alt+shift' }
+  });
+  assert.deepEqual(imported.patch, { fileRevealClickModifier: 'alt+shift' });
+  const badImport = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: true, fileRevealClickModifier: 'ctrl' }
+  });
+  assert.deepEqual(badImport.patch, { compact: true });
+  assert.deepEqual(badImport.skippedKeys, ['fileRevealClickModifier']);
+  assert.equal(store.reset().fileRevealClickModifier, 'off');
+});
+
+test('Issue #534: a BOM-prefixed settings file is read instead of being reset to defaults', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-bom-'));
+  try {
+    writeFileSync(join(directory, 'settings.json'), '﻿' + JSON.stringify({ promptManager: false, localHtmlPreview: true }), 'utf8');
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().promptManager, false);
+    settings.set({ localHtmlPreview: false });
+    const saved = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
+    assert.equal(saved.promptManager, false, 'unrelated saved values must survive the next save');
+    assert.equal(saved.localHtmlPreview, false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Issue #534: a corrupt settings file falls back to the last backup and is preserved before overwrite', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-corrupt-'));
+  try {
+    const first = createSettingsStore(directory);
+    first.set({ promptManager: false });
+    writeFileSync(join(directory, 'settings.json'), '{"promptManager": fal', 'utf8');
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().promptManager, false, 'backup copy is used while the main file is corrupt');
+    settings.set({ localHtmlPreview: true });
+    const saved = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
+    assert.equal(saved.promptManager, false);
+    assert.equal(saved.localHtmlPreview, true);
+    const preserved = readdirSync(directory).filter(name => name.startsWith('settings.json.corrupt-'));
+    assert.equal(preserved.length, 1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Issue #534: an unreadable settings file never gets overwritten with defaults', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-unreadable-'));
+  try {
+    // A directory at the settings path makes every read fail with a non-ENOENT error.
+    mkdirSync(join(directory, 'settings.json'));
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().enabled, DEFAULT_SETTINGS.enabled);
+    assert.throws(() => settings.set({ promptManager: false }));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

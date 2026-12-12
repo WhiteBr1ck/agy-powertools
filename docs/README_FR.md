@@ -139,6 +139,12 @@ Powertools maintient deux canaux de publication, **Stable** et **Bêta**, qui pa
 2. Réglez **Canal de mise à jour** sur **Bêta** ou **Stable**, puis cliquez sur **Vérifier les mises à jour** pour installer.
 3. Revenir de Bêta à Stable **n'impose aucune rétrogradation**. Le plugin reste sur votre version actuelle jusqu'à la publication d'une version Stable plus récente. Le changement de canal conserve vos paramètres, comptes enregistrés et historique d'utilisation local.
 
+### Nouveautés de v2.21 Bêta
+
+- La **bibliothèque de prompts** est activée par défaut. Insérez un prompt depuis le menu `+` de la zone de saisie ou enregistrez le texte sélectionné par un clic droit.
+- **Tri des projets et aperçu du faisceau** : tri naturel des projets de la barre latérale avec inversion croissant/décroissant en un clic et classement automatique, plus un aperçu en direct du faisceau de bordure dans les réglages.
+- **Extensions des sous-agents externes** : isolation optionnelle dans un Git worktree dédié avec diff, fusion et nettoyage, prise en charge des images locales et des dossiers de compétences en lecture seule pour les travailleurs API directs, et arrêt à la demande.
+
 ### Nouveautés de v2.20.0 Stable
 
 Les fonctionnalités suivantes issues de `v2.20.0-beta.x` sont désormais intégrées à `v2.20.0` Stable (les prochaines nouveautés expérimentales arriveront d’abord sur `v2.21.0-beta.x`) :
@@ -245,7 +251,8 @@ Toutes les options s'appliquent en direct dans les 6 onglets thématiques de **P
 | Paramètre | Défaut | Description |
 | --- | --- | --- |
 | Fusionner les sources d'utilisation externes | CLI activé / autres désactivés | Fusionne l'utilisation `agy` CLI ; la Bêta ajoute un interrupteur CLI indépendant, T3 Code ACP local et les modèles de pré-contrôle de sécurité |
-| Base tarifaire / Unité de tokens / Devise | Standard / `K/M/B` / `USD` | Choisir tarifs standard/promo, unités compactes/chinoises et 16 devises aux taux de change en direct |
+| Unité de tokens / Devise | `K/M/B` / `USD` | Estimations selon les tarifs publics standard de l’API, unités abrégées ou chinoises et 16 devises avec des taux de change actualisés |
+| Bibliothèque de prompts | Activée | Choisissez « Insérer un prompt » dans le menu `+` de la zone de saisie. Faites un clic droit sur le texte sélectionné et choisissez « Enregistrer comme prompt » |
 | Anneau de contexte / Vitesse et statistiques | Activé | Répartition du contexte et compteur de vitesse avec styles sémantique, discret ou icône seule |
 | Indicateur de quota dans la zone de saisie | Désactivé | Affiche le quota `Auto`, `5h`, `Hebdo` ou concentrique `5h + Hebdo` à côté de l'anneau de contexte |
 | Progression des tâches / Quota dans Aperçu | Activé / Désactivé | Sphère 3D (désactivable séparément), barre de progression à 20 points, liste des étapes et quotas de compte/Codex |
@@ -312,11 +319,101 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)** (par [`@Arcueid77`](https://github.com/Arcueid77), [Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)) : utilitaire optionnel de zone de notification Windows x64 qui masque les fenêtres Antigravity réduites et les restaure à la demande.
 - **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)** (par [`@buguoshixc`](https://github.com/buguoshixc), [Releases](https://github.com/buguoshixc/agent-commander/releases)) : relie les agents de code ACP/CLI locaux (DSH, Qoder Desktop/CLI, OpenCode, Gemini CLI) aux sous-agents Powertools et au MCP officiel.
 
-**Créer une extension compagne** : consultez le [Guide de création d'extensions compagnes](COMPANION_PLUGINS.md). Les nouvelles extensions doivent suivre la convention de nommage de dossier et d'identifiant `agy-powertools-mods-<slug>`, s'installer côte à côte dans `~/.gemini/config/plugins/` sans modifier les fichiers de Powertools, marquer leurs racines DOM injectées avec `data-agy-ext-root` et lire en lecture seule les variables CSS de thème partagées ainsi que les métadonnées des fournisseurs. Ouvrez une pull request ajoutant votre entrée dans `plugins/registry.json` pour apparaître dans le répertoire des Paramètres.
+**Créer une extension compagne** : consultez le [Guide de création d'extensions compagnes](COMPANION_PLUGINS.md).
 
 ---
 
 ## Historique des versions
+
+### v2.21.0-beta.6
+
+**Corrections**
+- **native** Prise en charge d'Antigravity 2.40.0. Après la mise à jour, l'interface du plugin s'affiche de nouveau au lieu de rester bloquée en attente de la fenêtre Antigravity (#573, PR #591)
+
+### v2.21.0-beta.5
+
+**Nouveautés**
+- **accounts** Lors de l'ajout d'un compte, si le navigateur ne termine pas la connexion seul, vous pouvez coller le lien de retour localhost de la barre d'adresse pour continuer
+- **accounts** Exportez les comptes de cet ordinateur dans un fichier et importez-les sur un autre, en choisissant les comptes dans les deux sens. Les comptes importés sont vérifiés au premier changement et, s'ils sont invalides, le compte précédent est rétabli (Windows)
+- **accounts** Refonte de la fenêtre d'ajout de compte, qui affiche maintenant les comptes contenus dans le fichier choisi
+- **subagents** Envoyez des instructions supplémentaires à un sous-agent externe en cours d'exécution sans l'arrêter, et les sous-agents peuvent poser une question à la conversation principale quand ils ont besoin d'une décision (PR #555)
+- **ui** Nouveau bouton pour redémarrer Antigravity dans le panneau rapide et la page complète (PR #558)
+- **plugins** Ajout d'Agent Team et de Follow-up Suggestion Cards à la liste des plugins de la communauté (PR #557, PR #563)
+
+**Correctifs**
+- **composer** Les messages déjà envoyés ne réapparaissent plus dans le champ de saisie quand vous revenez à une conversation (#516, #564, #565, PR #550)
+- **codex** Codex du Microsoft Store n'est plus signalé comme non installé quand sa détection prend trop de temps (#568)
+- **update** Les mises à jour dans l'application n'échouent plus à chaque fois avec le message indiquant qu'une mise à jour est en cours (#475)
+- **accounts** La confirmation à l'activation du changement de compte indique maintenant qu'alterner entre comptes pour contourner les limites d'utilisation peut enfreindre les Conditions d'utilisation de Google (#567)
+- **macos** Les appels d'outils MCP ne sont plus tous bloqués après l'installation sur macOS (#554, PR #562)
+- **ui** Le bouton du mode vocal ne reste plus visible quand l'option pour le masquer est activée (#559, PR #560)
+- **subagents** Suppression du cadre bleu carré autour du champ de saisie de la barre latérale des sous-agents (#553)
+- **launcher** Le message au démarrage donne maintenant la vraie raison, Powertools ne s'est pas chargé avec Antigravity cette fois, au lieu d'annoncer une mise à jour (#547)
+- **ssh** En SSH, un Node distant compatible avec les statistiques est privilégié ; s'il est trop ancien, les statistiques de session demandent Node.js 22.13 ou plus récent (#539)
+- **outline** Les points de navigation de l'aperçu et de la barre latérale ne sont plus décalés dans les conversations avec modifications en ligne ou retours en arrière (#561)
+- **quota** L'estimation à 100 % du quota hebdomadaire n'est plus beaucoup trop basse quand les échantillons sont nombreux (#548)
+- **subagents** Les sous-agents externes limitent les nouvelles tentatives lors de la compaction du contexte ou d'appels d'outils mal formés, et la conversation principale est toujours réveillée si l'hôte MCP s'arrête de façon inattendue (PR #543, PR #556)
+
+### v2.21.0-beta.4
+
+**Nouveautés**
+- **composer** Avec la prédiction d'intention activée, chaque conversation au premier plan ou en arrière-plan prépare et met en cache une suggestion à la fin d'une réponse, affichée dès votre retour sans clic (#536)
+
+**Correctifs**
+- **subagents** Correction de l'absence de réveil de la conversation principale quand le premier envoi échoue après la fin d'un sous-agent externe ; l'erreur réelle est conservée (#540)
+- **sidebar** Le nom du projet n'est plus répété dans les titres avec date de création quand Antigravity 2.39 regroupe par projet (#537)
+- **edit** Entrée et Échap fonctionnent de nouveau lors de la modification d'un message sur place, et la zone de saisie ne reste plus dans un ancien message (PR #538)
+
+### v2.21.0-beta.3
+
+**Nouveautés**
+- **usage** Les requêtes des sessions Antigravity Cloud que vous ouvrez sont comptées dans les statistiques d'utilisation avec la source Cloud, filtrables et incluses dans l'estimation du quota du compte actuel (#517)
+- **pricing** Modifiez le prix ou le multiplicateur de chaque modèle sur la page Tarifs ; les modifications sont conservées après une nouvelle récupération des prix et un redémarrage, et peuvent être réinitialisées ligne par ligne. Carbon utilise par défaut 3 fois le prix officiel de l'API pour estimer le quota (#520, PR #529)
+- **ui** Nouveau réglage de police pour le code ; vide, il suit la police de l'interface (PR #519)
+- **files** Raccourci facultatif touche de modification + clic pour afficher un fichier dans son dossier depuis les liens du chat et l'arborescence, désactivé par défaut (PR #526)
+- **composer** Cliquez sur l'indication `[Tab]` des prédictions de la zone de saisie pour insérer la suggestion (PR #535)
+- **composer** Les brouillons de la zone de saisie sont enregistrés en continu ; le texte non envoyé survit aux redémarrages, mises à jour et plantages (#516)
+- **providers** Les requêtes vers OpenCode Go en fournisseur personnalisé restent automatiquement dans la même session, sans réglage supplémentaire (#527)
+- **plugins** Ajout du plugin compagnon NOOA Context au répertoire sélectionné (PR #532)
+
+**Correctifs**
+- **settings** Les réglages enregistrés ne sont plus remis par défaut lorsque le fichier de réglages n'a pas pu être lu au démarrage (#534)
+- **stats** La vitesse moyenne ne peut plus s'afficher au-dessus de la vitesse maximale (#534)
+- **translate** La traduction IA personnalisée ne répond plus aux résumés d'étapes et de commandes comme à des instructions, n'enregistre plus les traductions vides du raisonnement comme réussies et traduit aussi les blocs de raisonnement chargés tardivement (#523, #524, #525)
+- **ui** Correction des infobulles décalées des points du sommaire lorsque le sommaire de la conversation est toujours affiché (#530, PR #533)
+- **wsl** Correction de la demande de redémarrage répétée sous WSL2 lorsque appendWindowsPath vaut false (#518)
+
+### v2.21.0-beta.2
+
+**Nouveautés**
+- **sidebar** Tri naturel des projets de la barre latérale par nom (préfixes numériques triés par valeur, projets de plugins toujours à la fin), avec bascule croissant/décroissant en un clic dans le menu de la barre latérale et les réglages, ainsi que reclassement automatique à la création ou au renommage (#490)
+- **subagents** Ajout d'un mode Git worktree isolé en option avec outils de diff, de fusion et de nettoyage pour modifier le code en parallèle sans écraser la copie principale (#465, PR #498)
+- **subagents** Prise en charge des pièces jointes image locales et des dossiers de compétences locaux en lecture seule pour les travailleurs API directs, avec un outil permettant d'arrêter un travailleur en cours à la demande (PR #501, PR #509, PR #510)
+- **ui** Ajout d'un aperçu en direct du faisceau de bordure actif dans les réglages avec mise à jour immédiate de la palette, de la vitesse et de l'épaisseur (PR #489)
+- **quota** Détection automatique de l'adresse e-mail Orca, interrupteur d'attribution de quota par source externe et correction des cycles réinitialisés à 100 % (PR #503)
+
+**Correctifs**
+- **perf** Suppression de la boucle CPU en arrière-plan lorsque la traduction automatique des titres de nouvelles conversations est activée (#491, PR #506) et accélération du démarrage sur Antigravity 2.39 (PR #505)
+- **subagents** Réconciliation des travailleurs restés « en cours » après un arrêt brutal de l'hôte afin de pouvoir les arrêter ou les effacer (#496, #515, PR #504), suppression de la limite d'étapes par défaut en API directe avec coupe-circuit en cas d'échecs répétés (#499), conservation des limites de contexte et de sortie des modèles récupérés et relèvement de la limite de sortie Anthropic par défaut à 16 384 (#512, #514)
+- **progress** Correction du chronomètre des outils parallèles, du suivi d'activité et des badges en double dans l'aperçu (PR #513)
+- **proxy** Allongement du délai de négociation TLS du proxy et nouvelle tentative en cas de coupure passagère (PR #500)
+- **i18n** Traduction de la réflexion et des résumés d'étapes dans les questions annexes (`/btw`) (#508, PR #511) et finition des derniers libellés en chinois traditionnel sur l'écran d'accueil (#497)
+- **ui** Suppression des éléments résiduels (anneau, épinglage de l'aperçu et modification du titre) lorsque les options d'interface sont désactivées (PR #502) et correction de la copie de fichiers sur macOS pour les chemins contenant des espaces ou des caractères non ASCII (#507)
+
+### v2.21.0-beta.1
+
+**Nouveautés**
+- **prompts** Le menu natif `+` de la zone de saisie propose « Insérer un prompt ». Le panneau compact à deux colonnes permet de rechercher, de regrouper, de prévisualiser, d’ajouter, de modifier et de supprimer des prompts sur place, ainsi que de les importer et de les exporter en JSON. Un clic droit permet d’enregistrer le texte sélectionné comme prompt (d’après la PR #460)
+- **sidebar** Le groupe de suivi de la barre latérale peut afficher chaque entrée sur une ligne. La couleur du titre, les espacements et le comportement à l’ouverture et à la fermeture suivent ceux de la barre latérale native d’Antigravity 2.39 (#480)
+- **proxy** Un réglage du proxy autonome permet aux sous-agents externes de se passer du proxy du plugin (#481)
+
+**Correctifs**
+- **quota** L’estimation du coût du quota hebdomadaire reste visible lorsque quelques requêtes n’ont pas de tarif et reprend après un retard d’enregistrement de l’utilisation. Les tarifs publics standard de Gemini 3.5 / 3.7 Flash ont été ajoutés et le réglage du tarif de lancement expiré a été retiré
+- **i18n** Les menus contextuels natifs du système dans Antigravity 2.39 sont traduits dans les 13 langues (PR #486). Les clics sans effet et les libellés mêlant plusieurs langues dans le sous-menu de suivi de la barre latérale ont été corrigés (PR #484)
+- **subagents** Les changements d’autorisation lors des relances s’appliquent à la session active du sous-agent externe. La réactivation automatique native est rétablie (#479). La fenêtre de contexte d’un million de tokens de DeepSeek V4 est reconnue et un échec de la compression anticipée du contexte ne bloque plus la session (PR #483)
+- **ui** L’indicateur de chargement de la prédiction d’intention apparaît dans la zone de saisie sans ajouter de ligne (#480)
+- **update** Amélioration de la récupération après une mise à jour interrompue et de la vérification de l’état du client (#477), ainsi que de la récupération au démarrage d’Antigravity 2.39 et de la protection des données de quota en cache (#478). Le bandeau signale la raison d’un échec de changement de compte (PR #482)
+- **sidecar** Les vérifications en arrière-plan sont suspendues si la fenêtre est masquée, avec des délais plus longs entre les tentatives si le port est inaccessible (PR #485)
 
 ### v2.20.0
 

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { JSDOM } from 'jsdom';
 import { nativeSource } from '../lib/native-host.mjs';
 
 const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
@@ -378,6 +379,68 @@ test('sidebar title context deduplicates native project context in grouped and s
 
   monitor.dispose();
   assert.equal(ungroupedTitle.hasAttribute(attr), false);
+});
+
+test('sidebar title context follows the committed Antigravity 2.39.0 row grouping', t => {
+  const { window } = new JSDOM(`
+    <div data-sidebar-row-id="example" class="pl-5">
+      <div data-testid="conversation-row-sidebar" data-cascade-id="example" class="agy-sidebar-row pl-2.5">
+        <span class="truncate">Fix build</span>
+      </div>
+    </div>
+  `);
+  const { document } = window;
+  const row = document.querySelector('[data-testid="conversation-row-sidebar"]');
+  const title = row.querySelector('span');
+  const rowComponent = (isIndented, groupBy) => ({
+    memoizedProps: { cascadeId: 'example', isIndented, subtitleContext: { setting: 'off', groupBy } }
+  });
+  const wrap = component => Array.from({ length: 8 }).reduce(parent => ({ return: parent }), component);
+  const updatedComponent = rowComponent(false, 'none');
+  const grouped = {
+    memoizedProps: { className: row.className },
+    return: wrap(rowComponent(true, 'project'))
+  };
+  const updated = {
+    memoizedProps: { className: 'agy-sidebar-row px-2' },
+    return: wrap(updatedComponent)
+  };
+  grouped.alternate = updated;
+  updated.alternate = grouped;
+  row.__reactProps$test = grouped.memoizedProps;
+
+  const context = vm.createContext({ document, setTimeout, clearTimeout });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    options: () => ({ enabled: true, sidebarTitleContext: true }),
+    adapter: {
+      fiber: () => grouped,
+      sidebarTitlePrefixes: () => new Map([['example', { date: '12-10', project: 'CoreApp' }]])
+    }
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+
+  const attribute = 'data-agy-sidebar-title-prefix';
+  monitor.sync();
+  assert.equal(title.getAttribute(attribute), '12-10');
+
+  row.__reactProps$test = updated.memoizedProps;
+  row.className = updated.memoizedProps.className;
+  monitor.sync();
+  assert.equal(title.getAttribute(attribute), '12-10 CoreApp');
+
+  updatedComponent.memoizedProps = rowComponent(false, 'project').memoizedProps;
+  monitor.sync();
+  assert.equal(title.getAttribute(attribute), '12-10 CoreApp', 'flat rows in a grouped sidebar keep the project');
+
+  updatedComponent.memoizedProps = rowComponent(true, 'status').memoizedProps;
+  row.className = 'agy-sidebar-row pl-[30px]';
+  monitor.sync();
+  assert.equal(title.getAttribute(attribute), '12-10 CoreApp', 'status grouping does not provide project context');
 });
 
 test('sidebar title context subscribes to Redux store even when beam and running group are OFF', () => {
@@ -1103,7 +1166,7 @@ test('sidebar monitor decorates running rows with flowing beam, hides only 4-dot
   assert.doesNotMatch(css, /\.pt-run-group\{[^}]*border-(?:top|bottom):/);
   assert.match(css, /\.pt-run-title\{[^}]*font-size:var\(--pt-run-title-size,13px\);/);
   assert.match(css, /\.pt-run-title\{[^}]*color:var\(--pt-run-title-color,var\(--secondary-foreground,var\(--foreground\)\)\);/);
-  assert.match(css, /\.pt-run-toggle\{[^}]*font-size:var\(--pt-run-head-size,12px\);/);
+  assert.match(css, /\.pt-run-toggle\{[^}]*color:var\(--pt-run-head-color,var\(--muted-foreground\)\);[^}]*font-size:var\(--pt-run-head-size,12px\);[^}]*font-weight:var\(--pt-run-head-weight,var\(--agy-fw-semibold,600\)\);/);
   for (const [part, size] of Object.entries({ meta: 12, count: 11, badge: 11 })) {
     assert.match(css, new RegExp(`\\.pt-run-${part}\\{[^}]*font-size:${size}px;`));
   }
@@ -1329,10 +1392,12 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   const hookStates = new Map();
   let currentComp = 'Settings';
   let hookIdx = 0;
+  const matchMedia = query => ({ matches: /prefers-reduced-motion:\s*reduce/.test(query) });
   const ctx = vm.createContext({
     document,
     URL,
-    window: { addEventListener() {}, removeEventListener() {} },
+    matchMedia,
+    window: { matchMedia, addEventListener() {}, removeEventListener() {} },
     location: { pathname: '/powertools' },
     React: {
       Fragment: Symbol('Fragment'),
@@ -1363,19 +1428,19 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
     XP: props => ({ type: 'switch', props, children: [] }),
     UP: props => ({ type: 'row', props, children: [props.rightElement, props.extraContent] }),
     TP: ({ children }) => ({ type: 'card', props: {}, children }),
-    VP: ({ children }) => ({ type: 'section', props: {}, children }),
+    VP: ({ children, headerRight }) => ({ type: 'section', props: {}, children: [headerRight, ...children] }),
     dq: props => ({ type: 'icon', props, children: [] }),
     Sy: ({ children }) => children,
     Wz: ({ children }) => children
   });
   vm.runInContext(panelsSrc, ctx);
   let panelQuotaTone = 'critical';
-  const renderWith = opts => {
+  const renderWith = (opts, extraEnv = {}) => {
     const panels = ctx.__agyPanels({
       adapter: { router: () => ({ navigate() {} }) },
       t: s => s,
       version: '2.16.3',
-      defaults: opts,
+      defaults: { ...opts, sidebarRunningGroupCompact: false },
       project: { name: 'Agy Powertools', githubUrl: 'https://github.com/whitzard0421/agy-powertools', subscriptionUrl: '' },
       options: () => opts,
       settingsError: () => '',
@@ -1399,7 +1464,8 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
       setSidebarBeamPreview: v => { previewOn = Boolean(v); },
       subscribe: () => () => {},
       revision: () => 0,
-      platform: 'win32'
+      platform: 'win32',
+      ...extraEnv
     });
     const expand = node => {
       if (!node || typeof node !== 'object') return node;
@@ -1492,21 +1558,61 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-outside')), '外光晕脉冲');
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-inner').props.onClick();
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-sweep').props.onClick();
-  // Composer working beam is a 360-degree WebGL perimeter orbit, so it MUST NOT render the inline bottom-sweep stage; keep Try preview button.
+  // Composer working beam renders a dedicated 360-degree live composer preview stage (not the bottom-sweep sidebar stage) alongside the Try preview button.
   assert.equal(onNodes.find(n => n.props?.['data-testid'] === 'agy-composer-beam-stage'), undefined);
+  const composerPreviewStage = onNodes.find(n => n.props?.['data-testid'] === 'agy-composer-beam-preview-stage');
+  assert.ok(composerPreviewStage);
+  assert.equal(composerPreviewStage.props['data-palette'], 'quota');
+  assert.equal(composerPreviewStage.props['data-quota-tone'], 'critical');
+  assert.equal(composerPreviewStage.props['data-speed'], '125');
+  assert.equal(composerPreviewStage.props['data-thickness'], '60');
+  const composerFallbackBeam = onNodes.find(n => n.props?.['data-testid'] === 'agy-composer-beam-preview-beam');
+  assert.ok(composerFallbackBeam);
+  assert.equal(composerFallbackBeam.type, 'svg');
+  assert.equal(composerFallbackBeam.props['data-active'], 'true');
+  assert.equal(composerFallbackBeam.props['data-thickness'], '60');
+  assert.equal(composerFallbackBeam.props.style['--agy-beam-speed'], '1.25');
+  const composerFallbackArc = collectNodes(composerFallbackBeam).find(n => n.type === 'path');
+  assert.equal(composerFallbackArc?.props?.strokeWidth, 1.2);
+  assert.match(composerFallbackArc.props.className, /\bpt-composer-beam-fallback-arc\b/);
+  let capturedWebglProps = null;
+  const webglTree = renderWith(
+    { enabled: true, language: 'zh-CN', composerWorkingBeam: true, composerWorkingBeamPalette: 'aurora', composerWorkingBeamSpeed: 150, composerWorkingBeamThickness: 45, sidebarRunningBeam: false, sidebarRunningGroup: false, sidebarProjectLimit: 0 },
+    {
+      ComposerWorkingBeam: props => {
+        capturedWebglProps = props;
+        return { type: 'canvas', props: { 'data-testid': props.testId, 'data-active': String(props.active) }, children: [] };
+      }
+    }
+  );
+  const webglNodes = collectNodes(webglTree);
+  assert.equal(webglNodes.find(n => n.props?.['data-testid'] === 'agy-composer-beam-preview-beam')?.type, 'canvas');
+  assert.equal(capturedWebglProps?.active, true);
+  assert.equal(capturedWebglProps?.paletteKey, 'aurora');
+  assert.equal(capturedWebglProps?.quotaTone, 'critical');
+  assert.equal(capturedWebglProps?.speedScale, 1.5);
+  assert.equal(capturedWebglProps?.thicknessScale, 0.45);
+  assert.equal(capturedWebglProps?.respectReducedMotion, undefined);
+  assert.equal(capturedWebglProps?.testId, 'agy-composer-beam-preview-beam');
   assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-preview-toggle'));
   assert.equal(onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-sync')?.props?.['aria-pressed'], true);
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-neon').props.onClick();
   composerSpeedSlider.props.onChange({ target: { value: '175' } });
   composerThicknessSlider.props.onChange({ target: { value: '50' } });
   sbSpeedSlider.props.onChange({ target: { value: '75' } });
+  const compactToggle = onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarRunningGroupCompact');
+  assert.equal(compactToggle?.props?.checked, false);
+  assert.equal(compactToggle.props['aria-label'], '监控列表单行显示');
+  assert.ok(onNodes.some(n => n.props?.id === compactToggle.props['aria-describedby']));
+  compactToggle.props.onCheckedChange(true);
   assert.deepEqual(JSON.parse(JSON.stringify(changes)), [
     { sidebarRunningBeamStyle: 'pulse-inner' },
     { sidebarRunningBeamStyle: 'sweep' },
     { sidebarRunningBeamPalette: 'neon' },
     { composerWorkingBeamSpeed: 175 },
     { composerWorkingBeamThickness: 50 },
-    { sidebarRunningBeamSpeed: 75 }
+    { sidebarRunningBeamSpeed: 75 },
+    { sidebarRunningGroupCompact: true }
   ]);
   const prevBtn = onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-preview-toggle');
   assert.ok(prevBtn);
@@ -1516,18 +1622,23 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
 
   const innerTree = renderWith({ enabled: true, language: 'en', sidebarRunningBeam: true, sidebarRunningBeamPalette: 'gemini', sidebarRunningBeamStyle: 'pulse-inner', sidebarHideNativeSpinner: true, sidebarRunningGroup: false, sidebarProjectLimit: 0 });
   const innerNodes = collectNodes(innerTree);
+  assert.equal(innerNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarRunningGroupCompact'), undefined);
   assert.equal(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-stage')?.props?.['data-style'], 'pulse-inner');
   assert.equal(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-inner')?.props?.selected, true);
   assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-inner')), 'Inner pulse');
   assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-outside')), 'Outer pulse');
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(collectText(innerTree)), false);
 
-  const offTree = renderWith({ enabled: true, language: 'zh-CN', sidebarRunningBeam: false, sidebarRunningBeamPalette: 'gemini', sidebarRunningBeamStyle: 'pulse-inner', sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarProjectLimit: 0 });
+  const offTree = renderWith({ enabled: true, language: 'zh-CN', composerWorkingBeam: false, sidebarRunningBeam: false, sidebarRunningBeamPalette: 'gemini', sidebarRunningBeamStyle: 'pulse-inner', sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarRunningGroupCompact: true, sidebarProjectLimit: 0 });
   const offNodes = collectNodes(offTree);
+  assert.equal(offNodes.find(n => n.props?.['data-testid'] === 'agy-composer-beam-preview-stage'), undefined);
   assert.equal(offNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-sidebarRunningBeamStyle'), undefined);
   assert.equal(offNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-sidebarRunningBeamPalette'), undefined);
   assert.equal(offNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarHideNativeSpinner'), undefined);
   assert.ok(offNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarRunningGroup'));
+  assert.equal(offNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarRunningGroupCompact')?.props?.checked, true);
+  offNodes.find(n => n.props?.['data-testid'] === 'agy-section-reset-beams-sidebar').props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(changes.at(-1))), { sidebarRunningGroupCompact: false });
 });
 
 test('sidebar monitor keeps unread chats in RunningGroup when sidebarRunningGroupKeepUnread is enabled, without beam decoration, and removes them once read', () => {
@@ -2962,7 +3073,7 @@ test('PR #302 (hardened): monitor group right-click wires full real lHc contract
   assert.equal(typeof capturedLhcArgs.opts.onMarkAsReadClick, 'function');
   assert.equal(typeof capturedLhcArgs.opts.onStopClick, 'function');
   assert.equal(typeof capturedLhcArgs.opts.onDeleteClick, 'function');
-  assert.equal(capturedLhcArgs.opts.onArchiveClick, undefined);
+  assert.equal(typeof capturedLhcArgs.opts.onArchiveClick, 'function', 'Running conversations keep Archive alongside Stop to match native sidebar rows');
 
   const allNodes = collectNodes(tree);
   assert.ok(allNodes.some(n => n.props?.['data-testid'] === 'agy-export-markdown-menu-item'));
@@ -3011,6 +3122,39 @@ function createRetentionTestMonitor(overrides = {}) {
 }
 
 const monitorClick = { button: 0, preventDefault() {} };
+
+test('compact monitor rows hide metadata for running, unread, and read conversations and restore it when switched off', t => {
+  const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true });
+  t.after(() => monitor.dispose());
+  state.running = [{ id: 'running', title: 'Running task', projectName: 'Alpha', stepCount: 4, status: 'running' }];
+  state.unread = [
+    { id: 'unread', title: 'Unread task', projectName: 'Beta', stepCount: 3, status: 'unread' },
+    { id: 'read', title: 'Read task', projectName: 'Gamma', stepCount: 2, status: 'unread' }
+  ];
+  const rows = () => nodes('agy-sidebar-running-item');
+  const metadata = row => collectNodes(row).find(node => node.props?.className === 'pt-run-meta');
+  monitor.sync();
+  rows().find(row => row.props['data-conversation-id'] === 'read').props.onClick(monitorClick);
+  monitor.sync();
+  const regularRows = rows();
+  assert.deepEqual(regularRows.map(row => row.props['data-status']).sort(), ['read', 'running', 'unread']);
+  assert.equal(nodes('agy-sidebar-running-group')[0].props['data-compact'], undefined);
+  assert.ok(regularRows.every(row => metadata(row)));
+
+  state.options.sidebarRunningGroupCompact = true;
+  monitor.sync();
+  assert.equal(nodes('agy-sidebar-running-group')[0].props['data-compact'], 'true');
+  assert.deepEqual(rows().map(row => row.props.href), regularRows.map(row => row.props.href));
+  assert.ok(rows().every(row => !metadata(row) && collectNodes(row).some(node => node.props?.className === 'pt-run-title')));
+  for (const id of ['agy-run-badge-unread', 'agy-run-indicator-running', 'agy-sidebar-running-dismiss-read']) {
+    assert.equal(nodes(id).length, 1);
+  }
+
+  state.options.sidebarRunningGroupCompact = false;
+  monitor.sync();
+  assert.equal(nodes('agy-sidebar-running-group')[0].props['data-compact'], undefined);
+  assert.deepEqual(rows().map(row => collectText(metadata(row))), regularRows.map(row => collectText(metadata(row))));
+});
 
 test('keep-read retains viewed chats past navigation and pointer leave, caps them at 20, and dismisses only read chats', () => {
   const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true });
@@ -3120,93 +3264,228 @@ test('side question completion fades normally with both retention settings off',
   monitor.dispose();
 });
 
-test('Issue #416: RunningGroup places chevron after title and syncs native sidebar typography/padding via computed styles', () => {
-  const cssVars = new Map();
-  const titleSpan = {
-    tagName: 'SPAN',
-    className: 'truncate',
-    closest: () => null
-  };
-  const nativeRow = {
-    getAttribute: () => null,
-    querySelector: () => null,
-    querySelectorAll: sel => (sel === 'span.truncate' ? [titleSpan] : []),
-    contains: el => el === titleSpan
-  };
-  const navAnchor = { tagName: 'A' };
-  const sectionBtn = {
-    tagName: 'BUTTON',
-    textContent: '会话',
-    closest: () => null
-  };
-  const navRoot = {
-    querySelectorAll: sel => (sel === 'button[aria-expanded]' ? [sectionBtn] : [])
-  };
-  const styles = new Map([
-    [titleSpan, { fontSize: '13.5px', fontWeight: '400', lineHeight: '18px', color: 'rgb(161, 161, 170)' }],
-    [navAnchor, { paddingLeft: '10px' }],
-    [sectionBtn, { fontSize: '12px', fontWeight: '500', color: 'rgb(113, 113, 122)' }]
-  ]);
-  const doc = {
-    documentElement: {
-      setAttribute() {},
-      removeAttribute() {},
-      style: {
-        setProperty(k, v) { cssVars.set(k, v); },
-        removeProperty(k) { cssVars.delete(k); }
-      }
-    },
-    head: { append() {} },
-    body: { append() {} },
-    createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
-    querySelector: sel => {
-      if (sel.includes('sidebar-navigation-items')) return navAnchor;
-      if (sel.includes('aria-label="Sidebar"')) return navRoot;
-      return null;
-    },
-    querySelectorAll: sel => (sel === '[data-testid="conversation-row-sidebar"]' ? [nativeRow] : [])
-  };
+function createNativeGroupMetricsFixture(t) {
+  const { window } = new JSDOM(`
+    <nav aria-label="Sidebar" role="navigation">
+      <div data-testid="sidebar-navigation-items">
+        <a href="/customizations" style="padding-inline-start:10px">Plugins</a>
+      </div>
+      <button id="folder" aria-expanded="true" style="color:black;font-size:14px;font-weight:700;padding-inline-start:18px">
+        <svg class="lucide-folder" aria-hidden="true"></svg><span data-project-label>02显示器数据库</span>
+      </button>
+      <button id="heading" aria-expanded="true" style="padding-inline-start:12px">
+        <span class="text-muted-foreground">项目</span>
+      </button>
+      <div id="first" class="agy-sidebar-row" data-testid="conversation-row-sidebar">
+        <a href="/c/main"></a>
+        <span class="truncate" style="color:black;font-size:14px;font-weight:600;line-height:20px">Main</span>
+      </div>
+      <div id="inactive" class="agy-sidebar-row" data-testid="conversation-row-sidebar"
+           style="border-radius:6px;padding-top:5px;padding-bottom:5px;padding-inline-start:14px;padding-inline-end:8px">
+        <a href="/c/inactive"></a>
+        <span class="truncate" style="color:rgb(88, 88, 92);font-size:13.5px;font-weight:400;line-height:18px">HKC 天启27H180E</span>
+      </div>
+    </nav>
+  `);
+  const { document } = window;
+  const first = document.getElementById('first');
+  const inactive = document.getElementById('inactive');
+  first.getBoundingClientRect = () => ({ height: 34 });
+  const state = { activeId: 'other', height: 30, compact: true, group: true };
+  inactive.getBoundingClientRect = () => ({ height: state.height });
   const context = vm.createContext({
     React: {
       createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
       useState: init => [typeof init === 'function' ? init() : init, () => {}],
       useSyncExternalStore: (_, get) => get()
     },
-    console, setTimeout, clearTimeout,
-    window: { getComputedStyle: el => styles.get(el) || {} }
+    console, setTimeout, clearTimeout, window
   });
   vm.runInContext(monitorSrc, context);
   const monitor = context.__agySidebarMonitor({
-    document: doc,
-    window: context.window,
-    options: () => ({ enabled: true, sidebarRunningGroup: true, language: 'zh-CN' }),
+    document,
+    window,
+    options: () => ({ enabled: true, sidebarRunningGroup: state.group, sidebarRunningGroupCompact: state.compact, language: 'zh-CN' }),
     adapter: {
       runningConversations: () => [{ id: 'c-1', title: 'Alpha', status: 'running' }],
       unreadConversations: () => []
     },
-    currentId: () => 'other',
+    currentId: () => state.activeId,
     icon: (name, size, extra) => ({ type: 'icon', props: { name, size, ...(extra || {}) }, children: [] })
   });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+  const metric = name => document.documentElement.style.getPropertyValue(`--pt-run-${name}`);
+  return { document, first, inactive, state, monitor, metric };
+}
+
+test('native group metrics match native section heading typography and geometric left/right rails', t => {
+  const { document, state, monitor, metric } = createNativeGroupMetricsFixture(t);
+  const headingSpan = document.querySelector('#heading span');
+  headingSpan.style.fontSize = '12px';
+  headingSpan.style.fontWeight = '600';
+  headingSpan.style.color = 'rgb(110, 110, 116)';
+  headingSpan.style.lineHeight = '16px';
   monitor.sync(true);
-  assert.equal(cssVars.get('--pt-run-title-size'), '13.5px');
-  assert.equal(cssVars.get('--pt-run-title-weight'), '400');
-  assert.equal(cssVars.get('--pt-run-title-lh'), '18px');
-  assert.equal(cssVars.get('--pt-run-title-color'), 'rgb(161, 161, 170)');
-  assert.equal(cssVars.get('--pt-run-pad-x'), '10px');
-  assert.equal(cssVars.get('--pt-run-head-size'), '12px');
-  assert.equal(cssVars.get('--pt-run-head-weight'), '500');
-  assert.equal(cssVars.get('--pt-run-head-color'), 'rgb(113, 113, 122)');
+  assert.equal(metric('pad-x'), '10px');
+  assert.equal(metric('head-pad-start'), '12px');
+  assert.equal(metric('head-size'), '12px');
+  assert.equal(metric('head-weight'), '600');
+  assert.equal(metric('head-color'), 'rgb(110, 110, 116)');
 
-  const tree = monitor.RunningGroup();
-  const toggle = collectNodes(tree).find(n => n.props?.['data-testid'] === 'agy-sidebar-running-toggle');
+  // Geometric rail alignment when host container has different horizontal padding from native 项目 heading
+  const host = document.createElement('span');
+  host.dataset.agyPowertoolsRoot = 'sidebar-running-group';
+  host.getBoundingClientRect = () => ({ left: 16, right: 248, width: 232, height: 32 });
+  document.querySelector('[data-testid="sidebar-navigation-items"]').appendChild(host);
+  headingSpan.getBoundingClientRect = () => ({ left: 12, right: 36, width: 24, height: 16 });
+  const headingRow = document.createElement('div');
+  const filterBtn = document.createElement('button');
+  filterBtn.getBoundingClientRect = () => ({ left: 224, right: 244, width: 20, height: 20 });
+  const headingEl = document.getElementById('heading');
+  headingEl.parentElement.insertBefore(headingRow, headingEl);
+  headingRow.appendChild(headingEl);
+  headingRow.appendChild(filterBtn);
+  monitor.sync(true);
+  // host.left=16, heading.left=12 => deltaStart=-4 => offsetStart=-12px, headPadStart=8px (16 - 12 + 8 = 12px exact!)
+  assert.equal(metric('group-offset-start'), '-12px');
+  assert.equal(metric('head-pad-start'), '8px');
+  // host.right=248, filter.right=244 => deltaEnd=4 => offsetEnd=-4px, headPadEnd=8px (248 - (-4) - 8 = 244px exact!)
+  assert.equal(metric('group-offset-end'), '-4px');
+  assert.equal(metric('head-pad-end'), '8px');
+  host.remove();
+  headingRow.remove();
+
+  document.querySelector('[data-project-label]').className = 'text-muted-foreground';
+  monitor.sync(true);
+  assert.equal(metric('head-pad-start'), '', 'a project folder must not supply header padding');
+
+  const toggle = collectNodes(monitor.RunningGroup()).find(node => node.props?.['data-testid'] === 'agy-sidebar-running-toggle');
   assert.ok(toggle);
-  const children = toggle.children.filter(Boolean);
-  assert.equal(children[0].props.className, 'truncate', 'group title must precede chevron like native sidebar sections');
-  assert.equal(children[1].props.className, 'pt-run-chev', 'chevron must sit immediately to the right of the group title');
-  assert.equal(children[2].props.className, 'pt-run-count');
+  assert.deepEqual(toggle.children.filter(Boolean).map(node => node.props.className), ['truncate', 'pt-run-chev', 'pt-run-count']);
 
+  state.group = false;
+  monitor.sync(true);
+  assert.equal(document.documentElement.style.length, 0);
+});
+
+test('native group metrics blend ancestor heading opacity, lock section-slot rails without protrusion, and avoid resizable padding jump', t => {
+  const { document, monitor, metric } = createNativeGroupMetricsFixture(t);
+  const headingEl = document.getElementById('heading');
+  const headingSpan = document.querySelector('#heading span');
+  headingSpan.style.fontSize = '12px';
+  headingSpan.style.fontWeight = '700';
+  headingSpan.style.color = 'rgb(10, 10, 12)';
+  headingSpan.style.lineHeight = '16px';
+
+  // Mirror Antigravity 2.39: section-header > h2.opacity-50 > button > span, plus trailing customize button
+  const sectionHeader = document.createElement('div');
+  sectionHeader.setAttribute('data-testid', 'section-header');
+  const h2 = document.createElement('h2');
+  h2.style.opacity = '0.5';
+  const customizeBtn = document.createElement('button');
+  customizeBtn.getBoundingClientRect = () => ({ left: 224, right: 244, width: 20, height: 20 });
+  headingEl.parentElement.insertBefore(sectionHeader, headingEl);
+  h2.appendChild(headingEl);
+  sectionHeader.appendChild(h2);
+  sectionHeader.appendChild(customizeBtn);
+  headingSpan.getBoundingClientRect = () => ({ left: 16, right: 40, width: 24, height: 16 });
+
+  const convList = document.createElement('div');
+  convList.setAttribute('data-testid', 'conversation-list-sidebar');
+  convList.style.paddingLeft = '8px';
+  convList.style.paddingRight = '8px';
+  document.querySelector('[role="navigation"]').appendChild(convList);
+
+  const host = document.createElement('span');
+  host.dataset.agyPowertoolsRoot = 'sidebar-running-group';
+  host.dataset.agySidebarSectionSlot = 'true';
+  host.getBoundingClientRect = () => ({ left: 0, right: 256, width: 256, height: 24 });
+  document.querySelector('[role="navigation"]').appendChild(host);
+
+  monitor.sync(true);
+  assert.equal(metric('slot-pad-x'), '8px');
+  assert.equal(metric('head-color'), 'rgba(10, 10, 12, 0.5)');
+  assert.equal(metric('group-offset-start'), '0px');
+  assert.equal(metric('group-offset-end'), '0px');
+  assert.equal(metric('head-pad-start'), '8px');
+  assert.equal(metric('head-pad-end'), '4px');
+  assert.equal(metric('compact-pad-start'), '8px');
+  assert.equal(metric('compact-pad-end'), '8px');
+
+  const css = document.querySelector('[data-agy-sidebar-monitor-style]').textContent;
+  assert.doesNotMatch(css, /\.pt-run-group\[data-resizable="true"\]\{padding:2px 0 0\}/);
+  assert.match(css, /\[data-agy-sidebar-section-slot="true"\] \.pt-run-group\{[^}]*margin-top:0/);
+  assert.match(css, /\[data-agy-sidebar-section-slot="true"\] \.pt-run-resize\{[^}]*margin-bottom:-8px/);
+  assert.match(css, /\[data-agy-sidebar-section-slot="true"\] \.pt-run-count\{[^}]*min-width:20px/);
+});
+
+test('native group metrics skip each native indicator of an active conversation', async t => {
+  const indicators = {
+    'current route': ({ state }) => { state.activeId = 'main'; },
+    'aria-current on the link': ({ first }) => first.firstElementChild.setAttribute('aria-current', 'page'),
+    'aria-selected on the row': ({ first }) => first.setAttribute('aria-selected', 'true'),
+    'data-active on the row': ({ first }) => first.setAttribute('data-active', 'true'),
+    'data-selected on the row': ({ first }) => first.setAttribute('data-selected', 'true'),
+    'selected pill on the row': ({ first }) => { first.style.backgroundColor = 'rgb(238, 238, 238)'; },
+    'selected pill on the link': ({ first }) => { first.firstElementChild.style.backgroundColor = 'rgb(238, 238, 238)'; }
+  };
+  for (const [name, select] of Object.entries(indicators)) {
+    await t.test(name, subtest => {
+      const fixture = createNativeGroupMetricsFixture(subtest);
+      select(fixture);
+      const { monitor, metric } = fixture;
+      monitor.sync(true);
+      assert.equal(metric('title-size'), '13.5px');
+      assert.equal(metric('title-weight'), '400');
+      assert.equal(metric('title-lh'), '18px');
+      assert.equal(metric('title-color'), 'rgb(88, 88, 92)');
+      assert.equal(metric('row-height'), '30px');
+    });
+  }
+});
+
+test('compact group rows use the inactive native row geometry and clear it when unavailable', t => {
+  const { document, inactive, state, monitor, metric } = createNativeGroupMetricsFixture(t);
+  state.activeId = 'main';
+  monitor.sync(true);
+  assert.equal(metric('row-height'), '30px');
+  assert.equal(metric('row-radius'), '6px');
+  assert.equal(metric('compact-pad-top'), '5px');
+  assert.equal(metric('compact-pad-bottom'), '5px');
+  assert.equal(metric('compact-pad-start'), '14px');
+  assert.equal(metric('compact-pad-end'), '8px');
+  const css = document.querySelector('[data-agy-sidebar-monitor-style]').textContent;
+  assert.match(css, /\.pt-run-group\[data-compact="true"\] \.pt-run-item\{[^}]*min-block-size:var\(--pt-run-row-height,28px\);[^}]*border-radius:var\(--pt-run-row-radius,8px\);/);
+  assert.match(css, /\.pt-run-group\[data-compact="true"\] \.pt-run-row > \.pt-run-dismiss\{[^}]*inset-inline-end:var\(--pt-run-compact-trailing\);/);
+  assert.match(css, /\[data-agy-powertools-root="sidebar-running-group"\]:empty\{display:none\}/);
+  inactive.removeAttribute('data-testid');
+  inactive.style.paddingInlineStart = '30px';
+  monitor.sync(true);
+  assert.equal(metric('compact-pad-start'), '30px');
+  for (const [height, expected] of [[23, '28px'], [40, '34px']]) {
+    state.height = height;
+    monitor.sync(true);
+    assert.equal(metric('row-height'), expected);
+  }
+
+  state.compact = false;
+  monitor.sync(true);
+  assert.equal(metric('row-height'), '');
+  assert.equal(metric('row-radius'), '');
+  assert.equal(metric('compact-pad-end'), '');
+  assert.equal(metric('title-weight'), '400');
+
+  state.compact = true;
+  inactive.remove();
+  monitor.sync(true);
+  for (const name of ['row-height', 'row-radius', 'title-color', 'title-weight']) {
+    assert.equal(metric(name), '', 'an active-only sidebar must use fallback styling');
+  }
   monitor.dispose();
-  assert.equal(cssVars.size, 0, 'dispose must clean up all synced --pt-run-* CSS variables');
+  assert.equal(document.documentElement.style.length, 0);
 });
 
 test('PR #440 sibling: NativeConversationMenuItems resolves flat __agyNativeBindings.convActions and closure-scoped convActions', async () => {
@@ -3751,4 +4030,299 @@ test('dismiss, clear-read, and clearRetained block stale resurrection while allo
   monitor.sync(true);
   assert.equal(monitor.getGroupItems().find(i => i.id === 'c-hard')?.status, 'read');
   monitor.dispose();
+});
+
+async function mockConversationContextMenu(t, {
+  hostSettings = {}, menuBuilder, writeText = async () => {}, execCommand
+} = {}) {
+  const listeners = new Map();
+  const textareas = new Set();
+  const document = {
+    nodeType: 9,
+    head: { append() {}, appendChild() {} },
+    body: { append() {}, appendChild(node) { if (node.tagName === 'TEXTAREA') textareas.add(node); } },
+    documentElement: { setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+    createElement: tag => ({
+      tagName: tag.toUpperCase(), dataset: {}, style: {}, setAttribute() {}, removeAttribute() {}, select() {},
+      remove() { textareas.delete(this); }
+    }),
+    execCommand: execCommand && (command => execCommand(command, textareas)),
+    createTreeWalker: () => ({ nextNode: () => null }),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+    hasFocus: () => true
+  };
+
+  let unmountedCount = 0;
+  let forcedSyncCount = 0;
+  let states = [];
+  let stateCursor = 0;
+  let latestRootTree = null;
+  let reRender = null;
+  let convMenuMounting = false;
+  let layoutEffects = [];
+  let layoutDone = false;
+
+  const uiSrc = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+  const i18nSrc = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const settings = { enabled: true, sidebarRunningGroup: true, language: 'zh-CN', localizeHostUi: true, ...hostSettings };
+  const uiCtx = vm.createContext({
+    console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
+    AbortController, URL, URLSearchParams, queueMicrotask,
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    navigator: { clipboard: { writeText } },
+    window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {}, getComputedStyle: () => ({}) },
+    location: { origin: 'https://127.0.0.1:5000', pathname: '/' },
+    document,
+    __agyInitialSettings: { ...settings },
+    __agyNativeBindings: {
+      names: { menu: 'lHc' },
+      convActions: () => ({ handleStop: () => {}, handleArchive: () => {} })
+    },
+    lHc: menuBuilder,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      Fragment: 'fragment',
+      useState: init => {
+        if (!convMenuMounting) return [typeof init === 'function' ? init() : init, () => {}];
+        const idx = stateCursor++;
+        if (states.length <= idx) states.push(typeof init === 'function' ? init() : init);
+        return [states[idx], val => { states[idx] = typeof val === 'function' ? val(states[idx]) : val; reRender?.(); }];
+      },
+      useEffect: () => {},
+      useLayoutEffect: fn => { if (convMenuMounting && !layoutDone) layoutEffects.push(fn); },
+      useRef: init => {
+        if (!convMenuMounting) return { current: init };
+        const idx = stateCursor++;
+        if (states.length <= idx) states.push({ current: init });
+        return states[idx];
+      },
+      useSyncExternalStore: (_, getSnap) => getSnap()
+    },
+    ReactDOM: {
+      createRoot: host => {
+        if (host?.dataset?.agyPowertoolsRoot !== 'conv-menu') {
+          return { render() {}, unmount() {} };
+        }
+        return {
+          render(tree) {
+            states = [];
+            layoutDone = false;
+            reRender = () => {
+              stateCursor = 0;
+              convMenuMounting = true;
+              try {
+                latestRootTree = expand(tree);
+              } finally {
+                convMenuMounting = false;
+              }
+              if (!layoutDone && layoutEffects.length) {
+                layoutDone = true;
+                const fns = layoutEffects;
+                layoutEffects = [];
+                for (const fn of fns) { try { fn(); } catch {} }
+              }
+            };
+            reRender();
+          },
+          unmount() { unmountedCount += 1; }
+        };
+      }
+    },
+    HC: props => ({ type: 'HC', props, children: props.children }),
+    IC: props => ({ type: 'IC', props, children: props.children }),
+    JC: props => ({ type: 'JC', props, children: props.children }),
+    KC: props => ({ type: 'KC', props, children: props.children }),
+    GC: props => ({ type: 'GC', props, children: props.children }),
+    dq: props => ({ type: 'dq', props, children: [] }),
+    __agySidebarMonitor: () => ({
+      sync(force) { if (force) forcedSyncCount += 1; }, RunningGroup: () => null, dispose() {}, getRunningItems: () => [],
+      getGroupItems: () => [], clearRetained: () => true, hideHoverCard() {}
+    }),
+    __agyNativeAdapter: {
+      version: '2.20.0-beta.23', active: true, wrap: el => el, installPage: () => true,
+      capabilities: () => ({}),
+      conversationSummary: id => ({ id, title: 'Demo Chat', status: 'unread', archived: false, pinned: false, markedAsUnread: true }),
+      unreadConversations: () => [{ id: 'conv-uuid-42', status: 'unread', markedAsUnread: true }],
+      runningConversations: () => [],
+      dispose() {}
+    },
+    __agyPowertoolsHost: raw => {
+      const req = JSON.parse(raw);
+      queueMicrotask(() => uiCtx.__agyPowertoolsReceive?.(req.id, req.method === 'settings.get'
+        ? { ...settings }
+        : { ok: true, settings: { ...settings } }));
+    }
+  });
+  function expand(node) {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map(expand) };
+  }
+  vm.runInContext(i18nSrc, uiCtx);
+  vm.runInContext(uiSrc, uiCtx);
+  t.after(() => uiCtx.__agyPowertools.dispose());
+  await new Promise(r => setTimeout(r, 15));
+
+  const openMenu = () => {
+    for (const fn of listeners.get('contextmenu') || []) {
+      fn({
+        clientX: 120, clientY: 160,
+        preventDefault() {}, stopPropagation() {},
+        target: { closest: sel => sel.includes('.pt-run-item') ? { getAttribute: () => 'conv-uuid-42' } : null }
+      });
+    }
+  };
+  const menuNodes = () => collectNodes(latestRootTree);
+  const findNode = testId => menuNodes().find(n => n.props?.['data-testid'] === testId);
+  const hoverSubmenu = id => {
+    const trigger = findNode(`agy-conv-sub-${id}`);
+    assert.ok(trigger, `Expected submenu trigger for ${id}`);
+    const wrapper = menuNodes().find(n => typeof n.props?.onMouseEnter === 'function' && collectNodes(n).includes(trigger));
+    wrapper.props.onMouseEnter({ currentTarget: { getBoundingClientRect: () => ({ left: 100, right: 280, top: 160 }) } });
+  };
+  return {
+    openMenu, hoverSubmenu, menuNodes, findNode, settings, textareas,
+    syncSettings: patch => uiCtx.__agyPowertools.syncSettings(patch),
+    get unmountedCount() { return unmountedCount; },
+    get forcedSyncCount() { return forcedSyncCount; }
+  };
+}
+
+function menuNodeText(node) {
+  if (typeof node === 'string') return node;
+  if (Array.isArray(node)) return node.map(menuNodeText).join('');
+  return node?.children ? menuNodeText(node.children) : '';
+}
+
+test('ConversationContextMenu localizes Copy submenu items (respecting localizeHostUi), prevents premature mousedown focus-out close, and fires Copy Conversation ID', async t => {
+  const copiedValues = [];
+  const menu = await mockConversationContextMenu(t, {
+    menuBuilder: id => [
+      { id: 'rename', label: 'Rename', onClick() {} },
+      {
+        id: 'copy', type: 'submenu', label: 'Copy',
+        items: [
+          { id: 'copy-0', label: 'Conversation Name', onClick: () => copiedValues.push(`name:${id}`) },
+          { id: 'copy-1', label: 'Conversation ID', onClick: () => copiedValues.push(id) },
+          { id: 'copy-2', label: 'Project Name', onClick: () => copiedValues.push(`proj:${id}`) }
+        ]
+      }
+    ]
+  });
+  menu.openMenu();
+  menu.hoverSubmenu('copy');
+  const subBox = menu.findNode('agy-conv-context-submenu');
+  assert.ok(subBox, 'Submenu container must render after hovering Copy');
+
+  const subText = menuNodeText(subBox);
+  assert.ok(subText.includes('会话名称'), `Expected 会话名称 in submenu: ${subText}`);
+  assert.ok(subText.includes('会话 ID'), `Expected 会话 ID in submenu: ${subText}`);
+  assert.ok(subText.includes('项目名称'), `Expected 项目名称 in submenu: ${subText}`);
+
+  const copyIdBtn = menu.findNode('agy-conv-subitem-copy-1');
+  assert.ok(copyIdBtn, 'Conversation ID submenu button must exist');
+  let mouseDownPrevented = false;
+  copyIdBtn.props.onMouseDown({ preventDefault() { mouseDownPrevented = true; }, stopPropagation() {} });
+  assert.equal(mouseDownPrevented, true, 'onMouseDown must preventDefault to stop FloatingFocusManager focus-out');
+
+  const hcNode = menu.menuNodes().find(n => n.type === 'HC');
+  let closeCancelled = false;
+  hcNode.props.onOpenChange(false, { cancel() { closeCancelled = true; } });
+  assert.equal(closeCancelled, true, 'HC.onOpenChange(false) must be cancelled while submenu is active');
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(menu.unmountedCount, 0, 'Menu root must NOT unmount before mouseup/click completes');
+
+  copyIdBtn.props.onClick({});
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(copiedValues, ['conv-uuid-42']);
+  assert.equal(menu.unmountedCount, 1, 'Menu root unmounts cleanly after submenu action runs');
+
+  // When localizeHostUi is false, native lHc menu labels stay in English
+  menu.settings.localizeHostUi = false;
+  await menu.syncSettings({ localizeHostUi: false });
+  menu.openMenu();
+  const enCopyTrigger = menu.findNode('agy-conv-sub-copy');
+  assert.ok(menuNodeText(enCopyTrigger).includes('Copy'), 'Host menu item stays English when localizeHostUi=false');
+});
+
+test('ConversationContextMenu preserves Chinese project and group names in English mode', async t => {
+  const menu = await mockConversationContextMenu(t, {
+    hostSettings: { language: 'en' },
+    menuBuilder: () => [
+      {
+        id: 'move-project', type: 'submenu', label: 'Move to Project',
+        items: [{ id: 'project', label: '设置', onClick() {} }]
+      },
+      {
+        id: 'move-group', type: 'submenu', label: 'Move to Group',
+        items: [{ id: 'group', label: '文件', onClick() {} }]
+      }
+    ]
+  });
+  menu.openMenu();
+  menu.hoverSubmenu('move-project');
+  const projectName = menuNodeText(menu.findNode('agy-conv-subitem-project'));
+  menu.hoverSubmenu('move-group');
+  const groupName = menuNodeText(menu.findNode('agy-conv-subitem-group'));
+  assert.deepEqual([projectName, groupName], ['设置', '文件']);
+});
+
+for (const outcome of ['fulfills', 'rejects']) {
+  test(`ConversationContextMenu closes on click and refreshes once when a slow action ${outcome}`, async t => {
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const events = [];
+    const menu = await mockConversationContextMenu(t, {
+      menuBuilder: () => [{
+        id: 'fork', type: 'submenu', label: 'Fork Conversation',
+        items: [{
+          id: 'fork-worktree', label: 'Fork in New Git Worktree',
+          onClick(event) { events.push(event); return promise; }
+        }]
+      }]
+    });
+    menu.openMenu();
+    menu.hoverSubmenu('fork');
+    const button = menu.findNode('agy-conv-subitem-fork-worktree');
+    const initialSyncCount = menu.forcedSyncCount;
+    const event = {};
+
+    button.props.onClick(event);
+    assert.deepEqual(events, [event], 'The handler runs synchronously with the original click event');
+    button.props.onClick({});
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(menu.unmountedCount, 1, 'The menu unmounts while the action is pending');
+    assert.equal(events.length, 1, 'A second click before unmount is ignored');
+    assert.equal(menu.forcedSyncCount, initialSyncCount, 'Refresh waits for the action to settle');
+
+    if (outcome === 'rejects') reject(new Error('Fork failed'));
+    else resolve();
+    await new Promise(r => setImmediate(r));
+    assert.equal(menu.forcedSyncCount, initialSyncCount + 1);
+  });
+}
+
+test('ConversationContextMenu removes the clipboard fallback textarea when execCommand throws', async t => {
+  const copyAttempts = [];
+  const menu = await mockConversationContextMenu(t, {
+    writeText: async () => { throw new Error('Clipboard unavailable'); },
+    execCommand(command, textareas) {
+      copyAttempts.push({ command, values: Array.from(textareas, node => node.value) });
+      throw new Error('Copy command failed');
+    }
+  });
+  menu.openMenu();
+  menu.findNode('agy-conv-item-copy-id').props.onClick({});
+  await new Promise(r => setImmediate(r));
+
+  assert.deepEqual(copyAttempts, [{ command: 'copy', values: ['conv-uuid-42'] }]);
+  assert.equal(menu.textareas.size, 0);
 });

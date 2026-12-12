@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { CDP_REPLY_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
+import { CDP_REPLY_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, nativeSource, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
 import { DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
 
@@ -48,7 +48,7 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
     parseSessionData: () => ({}),
     ...options,
     onStatus() {},
-    discover: async () => [],
+    discover: options.discover ?? (async () => []),
     connect: async () => ({
       socket: { addEventListener() {}, close() { closed = true; } },
       onEvent(fn) { receive = fn; },
@@ -103,6 +103,61 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
   };
 }
 
+test('General and Motion settings written through RPC survive a native host restart', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-settings-restart-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dataDir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  const pluginDir = join(home, '.gemini', 'config', 'plugins', 'agy-powertools');
+  const settingsFile = join(dataDir, 'settings.json');
+  const saved = { compact: false, userBubbleTint: true, animationFps: 24, composerWorkingBeam: true };
+  mkdirSync(pluginDir, { recursive: true });
+  writeFileSync(join(pluginDir, '.agy-install.json'), JSON.stringify({ files: [], optionalFiles: [] }));
+  const opts = {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: { home, dataDir, pluginDir, settings: undefined }
+  };
+  await t.test('save settings', async t => {
+    const { rpc } = await startHost(t, opts);
+    const reply = await rpc('settings.set', undefined, { settings: saved });
+    const disk = JSON.parse(readFileSync(settingsFile, 'utf8'));
+    for (const [key, value] of Object.entries(saved)) {
+      assert.equal(reply[key], value, `${key} returned by settings.set`);
+      assert.equal(disk[key], value, `${key} written before shutdown`);
+    }
+  });
+  await t.test('read from a new host', async t => {
+    const { rpc } = await startHost(t, opts);
+    const reply = await rpc('settings.get');
+    for (const [key, value] of Object.entries(saved)) {
+      assert.equal(reply[key], value, `${key} read after restart`);
+    }
+  });
+});
+
+test('Cloud usage RPC updates the dashboard and ignores a replayed request', async t => {
+  const appDataDir = mkdtempSync(join(tmpdir(), 'agy-host-cloud-'));
+  t.after(() => rmSync(appDataDir, { recursive: true, force: true }));
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    env: { ANTIGRAVITY_APP_DATA_DIR: appDataDir }
+  });
+  const empty = await rpc('dashboard');
+  assert.deepEqual(empty.requests, []);
+  const batch = {
+    conversationId: 'cloud-conversation', accountEmail: 'alice@example.com', projectName: 'Test project',
+    rows: [{ timestampMs: Date.now() - 2000, modelEnum: 1535, stepIndex: 1, providerRequestId: 'request-1', inputTokens: 18, outputTokens: 5 }]
+  };
+  assert.equal((await rpc('usage.recordCloud', undefined, { batch })).added, 1);
+  const captured = await rpc('dashboard', undefined, { knownDataVersion: empty.dataVersion });
+  assert.equal(captured.requests.length, 1);
+  assert.equal(captured.requests[0].source, 'cloud');
+  assert.equal(captured.requests[0].accountEmail, batch.accountEmail);
+  assert.equal(captured.days[0].tokens, 23);
+  assert.equal((await rpc('usage.recordCloud', undefined, { batch })).added, 0);
+  const unchanged = await rpc('dashboard');
+  assert.equal(unchanged.dataVersion, captured.dataVersion);
+});
+
 test('Thinking RPC forwards the cache opt-out and native shutdown flushes the translator', async t => {
   const options = [];
   let flushes = 0;
@@ -155,22 +210,25 @@ test('local state revises cached pricing at UTC midnight and sends settings chan
     }
   });
   const state = knownRev => rpc('state', undefined, { conversationId, knownRev });
+  writeFileSync(join(dataDir, 'pricing.json'), JSON.stringify({
+    rates: [{ model: 'gemini-4-argon', input: 2, cache: 0.1, output: 10, until: '2026-12-01', next: { input: 4, cache: 0.2, output: 20 } }]
+  }));
   const first = await state();
-  assert.equal(first.costUsd, 4);
+  assert.equal(first.costUsd, 8);
   assert.equal(parses, 1);
   assert.equal((await state(first.stateRev)).unchanged, true);
 
   settings = { ...settings, language: 'zh-CN' };
   const updated = await state(first.stateRev);
   assert.equal(updated.settings.language, 'zh-CN');
-  assert.equal(updated.costUsd, 4);
+  assert.equal(updated.costUsd, 8);
   assert.notEqual(updated.stateRev, first.stateRev);
   assert.equal(parses, 1);
   assert.equal((await state(updated.stateRev)).unchanged, true);
 
   t.mock.timers.tick(1000);
   const nextDay = await state(updated.stateRev);
-  assert.equal(nextDay.costUsd, 6);
+  assert.equal(nextDay.costUsd, 8);
   assert.notEqual(nextDay.stateRev, updated.stateRev);
   assert.equal(parses, 2);
 
@@ -224,6 +282,34 @@ test('CDP retries the hub probe before installing its binding and preserves loca
   initialized = true;
   assert.equal((await state.rpc('file.path')).path, state.localFile);
   assert.equal((await state.rpc('file.attach')).mode, 'media');
+});
+
+test('page fallback pins /main.js to the probed Hub and preserves cache validators', async t => {
+  let fallbackFetch, request;
+  await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: {
+      discover: async (_, opts) => {
+        fallbackFetch = opts.fallbackFetch;
+        return [];
+      }
+    },
+    evaluate({ expression }) {
+      if (!expression.startsWith('fetch(')) return false;
+      return runInNewContext(expression, {
+        fetch: async (url, init) => {
+          request = new Request(url, init);
+          return new Response(null, { status: 304 });
+        }
+      });
+    }
+  });
+  const result = await fallbackFetch(origin, { 'If-None-Match': '"v1"' });
+  assert.equal(result.status, 304);
+  assert.equal(request.url, origin + '/main.js');
+  assert.equal(request.mode, 'same-origin');
+  assert.equal(request.redirect, 'error');
+  assert.equal(request.headers.get('If-None-Match'), '"v1"');
 });
 
 test('CDP closes rejected or unavailable hub probes without binding or injection', async t => {
@@ -816,6 +902,43 @@ test('previous account RPC permits only explicit recovery from a signed-out auth
   assert.deepEqual(restored, [account.id]);
 });
 
+test('Account transfer RPCs are local to native Windows and sanitize errors', async t => {
+  const input = '1//FAKE-host-rpc-test-only-1234';
+  const imports = [];
+  const exports = [];
+  const accountsStore = {
+    importAccounts(input, selectedEmails) {
+      imports.push([input, selectedEmails]);
+      throw new Error(input);
+    },
+    exportAccounts(accountIds) {
+      exports.push(accountIds);
+      if (accountIds) throw new Error(input);
+      return { filename: 'fixture.json', content: '{"version":1}' };
+    }
+  };
+  for (const { platform, wsl, remote, multiAccount = true } of [
+    { platform: 'win32' }, { platform: 'win32', remote: true }, { platform: 'win32', wsl: true },
+    { platform: 'darwin' }, { platform: 'win32', multiAccount: false }
+  ]) {
+    const { rpc } = await startHost(t, {
+      platform,
+      evaluateProbe: () => ({ result: { value: { isHub: true, ...(remote ? { sshKind: 'ssh', sshHost: 'fixture-host' } : {}) } } }),
+      settings: { multiAccount },
+      options: { accountsStore, wsl: wsl === true }
+    });
+    const local = !wsl && !remote && platform === 'win32' && multiAccount;
+    assert.deepEqual(await rpc('accounts.importAccounts', undefined, { input }), { importError: local ? 'save-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.importAccounts', undefined, { input, selectedEmails: ['beta@example.test'] }),
+      { importError: local ? 'save-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.exportAccounts', undefined, { accountIds: ['acct-a'] }), { exportError: local ? 'export-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.exportAccounts'), local
+      ? { filename: 'fixture.json', content: '{"version":1}' } : { exportError: 'unavailable' });
+  }
+  assert.deepEqual(imports, [[input, undefined], [input, ['beta@example.test']]]);
+  assert.deepEqual(exports, [['acct-a'], undefined]);
+});
+
 test('sendHostReply keeps small replies inline, splits large replies on surrogate boundaries, and handles abort/errors', async () => {
   assert.equal(CDP_REPLY_CHUNK_CHARS, 4 * 1024 * 1024);
 
@@ -1310,4 +1433,208 @@ test('Issue #470: settings.set/reset/import broadcasts syncSettings to all Hub w
   assert.match(swarmAddedScripts[3].source, /"localizeHostUi":false/);
   assert.match(swarmAddedScripts[3].source, /globalThis\.__agyLocalization\?\.apply\("en",false\)/);
   assert.ok(swarmRemovedScripts.includes(beforeImportSwarmId));
+});
+
+test('nativeSource closed-scope boot uses cached fast bridge when valid and falls back cleanly on stale hints', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-native-boot-hints-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const stubBundle = {
+    dashboard: 'const modelIdentity=0,timestampToMs=0,resolveWeeklyQuotaWindow=0,dateRange=0,summarizeRequests=0,overviewSummaryRangeKey=0,subscriptionIdentity=0,cacheObservation=0,distributionModels=0,summarizeDevices=0,distributionDevices=0,projectIdentity=0,summarizeProjects=0,distributionProjects=0,annotateCacheAnomalies=0,isBufferedTailFlush=0,resolveRequestSpeed=0,robustPeakTps=0,classifyModelRouting=0,extractAccountSwitchTimestamps=0,annotateModelRoutingSwitches=0,summarizeResponseModels=0,summarizeModelVariants=0,encodeCompactRows=0,decodeCompactRows=0;',
+    cache: '',
+    accountHelpers: 'const resolveCurrentAccount=0,quotaGroupMeta=0,resolveModelQuotaGroup=0,accountBucketStatus=0,summarizeAccountQuota=0,formatRelativeTime=0,formatResetCountdown=0,formatCompactCountdown=0,accountInitials=0,selectAutoSwitchCandidate=0,weeklyPaceSummary=0,buildBurnCurveSparkline=0,formatBurnSpan=0;',
+    zhTw: 'const toZhTw=0;',
+    promptEnhanceHotkey: 'const DEFAULT_PROMPT_ENHANCE_HOTKEY=0,validatePromptEnhanceHotkey=0,normalizePromptEnhanceHotkey=0,isValidPromptEnhanceHotkey=0,parsePromptEnhanceHotkey=0,formatPromptEnhanceHotkey=0,capturePromptEnhanceHotkeyEvent=0,matchPromptEnhanceHotkey=0;',
+    bindings: 'globalThis.__agyResolveNativeBindings = (...args) => globalThis.__testResolve(...args);',
+    scripts: 'globalThis.__agyMounted = { names: globalThis.__agyNativeBindingNames, failure: globalThis.__agyScopeHookFailure };',
+    bundleHash: 'stub-hash-1'
+  };
+
+  const runBoot = async ({ bindingHints, resolveImpl, hostImpl, lexicalSetup = '' }) => {
+    const src = nativeSource(origin, ['d1', 'd2'], {
+      dataDir,
+      settingsObj: { ...DEFAULT_SETTINGS, customCssEnabled: false },
+      fxRate: 7.2,
+      fxRates: { CNY: 7.2, EUR: 0.9, JPY: 150, GBP: 0.8, KRW: 1350, TWD: 32, HKD: 7.8 },
+      pricingRates: [],
+      customCss: '',
+      bundle: stubBundle,
+      readBindingHints: true
+    });
+    const hostCalls = [];
+    const resolveCalls = [];
+    const ctx = {
+      location: { origin },
+      document: { head: {}, body: {} },
+      ReactDOM: { createRoot: () => {} },
+      createFileRoute: () => {},
+      console: { error() {}, warn() {}, log() {} },
+      setTimeout,
+      clearTimeout,
+      __testResolve(declared, opts) {
+        resolveCalls.push({ declared, opts });
+        return resolveImpl(declared, opts, ctx);
+      },
+      __agyPowertoolsHost(raw) {
+        const req = JSON.parse(raw);
+        hostCalls.push(req);
+        queueMicrotask(() => {
+          const res = req.method === 'native.getBindingHints' ? { hints: bindingHints } : hostImpl(req);
+          ctx.__agyPowertoolsReceive?.(req.id, res);
+        });
+      }
+    };
+    ctx.window = ctx;
+    ctx.top = ctx;
+    ctx.globalThis = ctx;
+    runInNewContext(`${lexicalSetup}\n${src}`, ctx);
+    for (let i = 0; i < 40 && !ctx.__agyMounted && !ctx.__agyCompatibilityError; i += 1) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    return { ctx, hostCalls, resolveCalls };
+  };
+
+  // 1. Warm hit: uses single-pause bridgeAndHookFast, skips bridgeScope & installScopeHooks
+  const optionalNames = { sidebarItems: 'fnSidebar', nativeContextMenu: 'fnContextMenu' };
+  const knownHooks = ['fnResolve', 'fnSeg', 'fnMenu', ...Object.values(optionalNames)];
+  const knownSymbols = ['symA', ...knownHooks];
+  const warm = await runBoot({
+    bindingHints: { closedScope: true, resolvedNames: knownSymbols, hookNames: knownHooks },
+    resolveImpl: () => ({
+      bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+      names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...optionalNames }
+    }),
+    hostImpl: req => {
+      if (req.method === 'native.bridgeAndHookFast') {
+        return { ok: true, exported: knownSymbols.length, hooked: knownHooks, reused: [], failed: [] };
+      }
+      return { ok: true };
+    }
+  });
+  assert.ok(warm.ctx.__agyMounted, 'Warm fast-path must mount');
+  assert.equal(warm.ctx.__agyMounted.failure, undefined);
+  assert.equal(warm.ctx.__agyNativeBootPending, undefined);
+  assert.deepEqual(warm.hostCalls.map(c => c.method), ['native.getBindingHints', 'native.bridgeAndHookFast']);
+  assert.deepEqual(JSON.parse(JSON.stringify(warm.resolveCalls[0].opts)), { candidateNames: knownSymbols, skipGlobalEval: true });
+
+  // 2. Stale hints: clears hints, falls back to full bridgeScope + installScopeHooks, and saves fresh hints
+  const stale = await runBoot({
+    bindingHints: { closedScope: true, resolvedNames: ['oldA'], hookNames: ['oldResolve'] },
+    lexicalSetup: 'const d2 = "newA"; globalThis.readLexical = name => (0, eval)(name);',
+    resolveImpl: (declared, opts, ctx) => {
+      const component = !opts?.candidateNames && !opts?.skipGlobalEval && declared.includes('d2') && ctx.readLexical('d2');
+      if (!component) throw new Error('Antigravity compatibility: missing HC');
+      return {
+        bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+        names: { HC: component, resolve: 'newResolve', segment: 'newSeg', menu: 'newMenu' }
+      };
+    },
+    hostImpl: req => {
+      if (req.method === 'native.bridgeAndHookFast') return { ok: true, exported: 1, hooked: [], reused: [], failed: [] };
+      if (req.method === 'native.bridgeScope') return { ok: true, exported: 19500 };
+      if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names, reused: [], failed: [] };
+      return { ok: true };
+    }
+  });
+  assert.ok(stale.ctx.__agyMounted, 'Stale hint fallback must still mount cleanly');
+  assert.equal(stale.ctx.__agyMounted.names.HC, 'newA');
+  assert.equal(stale.ctx.__agyMounted.failure, undefined);
+  assert.equal(stale.ctx.__agyNativeBootPending, undefined);
+  const methods = stale.hostCalls.map(c => c.method);
+  assert.ok(methods.includes('native.bridgeAndHookFast'));
+  assert.ok(methods.includes('native.clearBindingHints'));
+  assert.ok(methods.includes('native.bridgeScope'));
+  assert.ok(methods.includes('native.installScopeHooks'));
+  const saveCall = stale.hostCalls.find(c => c.method === 'native.saveBindingHints');
+  assert.ok(saveCall, 'Fallback recovery must persist refreshed binding hints');
+  assert.equal(saveCall.closedScope, true);
+  assert.deepEqual(saveCall.hookNames, ['newResolve', 'newSeg', 'newMenu']);
+
+  for (const closedScope of [true, false]) {
+    const incomplete = await runBoot({
+      bindingHints: { closedScope, resolvedNames: ['symA', 'fnResolve', 'fnSeg', 'fnMenu'], hookNames: ['fnResolve', 'fnSeg', 'fnMenu'] },
+      resolveImpl: (_declared, opts) => ({
+        bindings: {},
+        names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...(!opts?.candidateNames && optionalNames) }
+      }),
+      hostImpl: req => {
+        if (req.method === 'native.bridgeAndHookFast') return { ok: true, hooked: req.hookNames };
+        if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names };
+        return { ok: true };
+      }
+    });
+    assert.deepEqual(incomplete.ctx.__agyMounted?.names.sidebarItems, 'fnSidebar');
+    assert.deepEqual(incomplete.ctx.__agyMounted?.names.nativeContextMenu, 'fnContextMenu');
+    assert.deepEqual(incomplete.hostCalls.find(c => c.method === 'native.saveBindingHints')?.hookNames, knownHooks);
+    assert.equal(incomplete.hostCalls.some(c => c.method === 'native.bridgeScope'), closedScope);
+    if (closedScope) assert.deepEqual(incomplete.hostCalls.find(c => c.method === 'native.installScopeHooks')?.names, knownHooks);
+  }
+
+  // 3. Transient pause_timeout must NOT wipe cached hints while falling back to full bridgeScope
+  const transient = await runBoot({
+    bindingHints: { closedScope: true, resolvedNames: ['symA'], hookNames: ['fnResolve'] },
+    resolveImpl: () => ({
+      bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+      names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu' }
+    }),
+    hostImpl: req => {
+      if (req.method === 'native.bridgeAndHookFast') return { ok: false, reason: 'pause_timeout' };
+      if (req.method === 'native.bridgeScope') return { ok: true, exported: 19500 };
+      if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names, reused: [], failed: [] };
+      return { ok: true };
+    }
+  });
+  assert.ok(transient.ctx.__agyMounted);
+  assert.equal(transient.hostCalls.some(c => c.method === 'native.clearBindingHints'), false);
+});
+
+test('startNativeIntegration uses adaptive cold-start polling (<2s attach) while throttling onMissingDebugPort to 4s', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-adaptive-poll-'));
+  const portFile = join(dataDir, 'DevToolsActivePort');
+  writeFileSync(portFile, '54998');
+  const target = { id: 'hub', type: 'page', url: origin, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54998/devtools/page/hub' };
+  let fetchCalls = 0;
+  let missingPortCalls = 0;
+  let attachedAt = 0;
+  const startedAt = Date.now();
+  t.mock.method(globalThis, 'fetch', async () => {
+    fetchCalls += 1;
+    if (fetchCalls < 3) throw new Error('ECONNREFUSED');
+    return { ok: true, json: async () => [target] };
+  });
+  const host = startNativeIntegration({
+    dataDir,
+    portFile,
+    wsl: false,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus() {},
+    onMissingDebugPort() { missingPortCalls += 1; },
+    discover: async () => [],
+    connect: async () => ({
+      socket: { addEventListener() {}, close() {} },
+      onEvent() {},
+      async send(method, params = {}) {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+        if (method === 'Runtime.evaluate' && params.expression?.includes('const isHub=')) {
+          return { result: { value: { ua: 'Antigravity/2.39.0', isHub: true, title: 'Antigravity', sshHost: '', sshKind: '' } } };
+        }
+        if (method === 'Runtime.evaluate' && !attachedAt) attachedAt = Date.now();
+        return { result: { value: true } };
+      }
+    })
+  });
+  t.after(async () => {
+    await host();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  await host.ready;
+  for (let i = 0; i < 60 && !attachedAt; i += 1) {
+    await new Promise(r => setTimeout(r, 40));
+  }
+  const elapsedMs = attachedAt - startedAt;
+  assert.ok(attachedAt > 0, 'Host must attach after debug port comes up');
+  assert.ok(elapsedMs < 2000, `Adaptive cold-start polling should attach in <2s instead of 4s+ (took ${elapsedMs}ms)`);
+  assert.equal(fetchCalls, 3);
+  assert.equal(missingPortCalls, 1, 'onMissingDebugPort must remain throttled to >=4s cadence');
 });

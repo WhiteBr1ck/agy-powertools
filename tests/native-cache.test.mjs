@@ -1,9 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {createServer} from 'node:http';
 import {mkdtempSync,readdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createNativeDeclarationCache,declaredNativeNames} from '../lib/native-cache.mjs';
+import {createNativeBindingHintCache,createNativeDeclarationCache,declaredNativeNames,readLocalBundle} from '../lib/native-cache.mjs';
+
+test('2.40 reads and revalidates /main.js over HTTP without following redirects',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'agy-http-cache-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const requests=[];
+  const server=createServer((req,res)=>{
+    requests.push([req.url,req.headers['if-none-match']]);
+    if(requests.length===1)return res.writeHead(200,{etag:'"v1"'}).end('const HubView=1;');
+    if(requests.length===2)return res.writeHead(304).end();
+    if(req.url==='/main.js')return res.writeHead(302,{location:'/other.js'}).end();
+    res.end('const Other=1;');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const origin=`http://127.0.0.1:${server.address().port}`;
+  const discover=createNativeDeclarationCache({directory});
+  const first=await discover(origin,{version:'2.40.0'});
+  assert.deepEqual(first,['HubView']);
+  const cached=await discover(origin,{version:'2.40.0'});
+  assert.deepEqual(cached,first);
+  assert.equal(cached.sourceHash,first.sourceHash);
+  await assert.rejects(readLocalBundle(origin),/无法读取原生界面组件/);
+  assert.deepEqual(requests,[['/main.js',undefined],['/main.js','"v1"'],['/main.js',undefined]]);
+});
 
 test('component cache reuses validated names across reconnects and processes, but refreshes changed builds',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'agy-component-cache-'));let parses=0;
@@ -56,5 +83,42 @@ test('component discovery falls back to page-context fetch when direct Node requ
     });
     assert.equal(fallbackCalls,1);
     assert.deepEqual(names,['PageBound']);
+  }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('binding hint cache validates version/sourceHash/bindingsHash, persists across restarts, and clears cleanly',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'agy-binding-hints-'));
+  const source='var Alpha=1; function Beta(){}';
+  const discover=createNativeDeclarationCache({directory,request:async()=>({status:200,source,headers:{etag:'"v1"'}})});
+  try{
+    const names=await discover('https://127.0.0.1:1',{version:'2.39.0'});
+    assert.deepEqual(names,['Alpha','Beta']);
+    assert.match(names.sourceHash,/^[a-f0-9]{64}$/);
+
+    const hints=createNativeBindingHintCache({directory});
+    assert.equal(hints.read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
+    assert.equal(hints.write({
+      version:'2.39.0',
+      sourceHash:names.sourceHash,
+      bindingsHash:'1234567890abcdef',
+      closedScope:true,
+      resolvedNames:['Alpha','Beta','__agyInvalid','bad-name'],
+      hookNames:['Beta','return']
+    }),true);
+
+    const reloaded=createNativeBindingHintCache({directory}).read({
+      version:'2.39.0',
+      sourceHash:names.sourceHash,
+      bindingsHash:'1234567890abcdef'
+    });
+    assert.deepEqual(reloaded,{closedScope:true,resolvedNames:['Alpha','Beta'],hookNames:['Beta','return']});
+
+    // Changed sourceHash or bindingsHash must auto-invalidate stale hints
+    assert.equal(hints.read({version:'2.39.0',sourceHash:'0'.repeat(64),bindingsHash:'1234567890abcdef'}),null);
+    assert.equal(hints.read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'fedcba0987654321'}),null);
+
+    createNativeBindingHintCache({directory}).clear({version:'2.39.0'});
+    assert.equal(hints.read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
+    assert.equal(createNativeBindingHintCache({directory}).read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
   }finally{rmSync(directory,{recursive:true,force:true});}
 });

@@ -1,0 +1,772 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  COMPOSER_DRAFT_MAX_CHARS,
+  COMPOSER_DRAFT_TTL_MS,
+  createComposerDraftsStore,
+  normalizeDraftScopeKey,
+  normalizeDraftText,
+  pruneComposerDrafts
+} from '../lib/composer-drafts-store.mjs';
+import { nativeSource } from '../lib/native-host.mjs';
+
+test('Issue #516: composer-drafts-store persists multiline drafts atomically, enforces TTL/size/count caps, and deletes cleanly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-drafts-store-'));
+  let nowMs = 1_700_000_000_000;
+  try {
+    assert.equal(normalizeDraftScopeKey('conv:abc-123_XYZ'), 'conv:abc-123_XYZ');
+    assert.equal(normalizeDraftScopeKey('path:/'), 'path:/');
+    assert.equal(normalizeDraftScopeKey('root'), 'root');
+    assert.equal(normalizeDraftScopeKey('../escape'), '');
+    assert.equal(normalizeDraftText('line 1\r\nline 2\rline 3'), 'line 1\nline 2\nline 3');
+    assert.equal(normalizeDraftText('   \n\t  '), '');
+
+    const store = createComposerDraftsStore(dir, { now: () => nowMs, maxEntries: 3 });
+    const s1 = store.set('conv:c1', '第一行\r\n第二行\n  缩进第三行', nowMs);
+    assert.equal(s1.ok, true);
+    assert.equal(store.list()['conv:c1'].text, '第一行\n第二行\n  缩进第三行');
+
+    // Oversized draft is rejected without corrupting valid drafts
+    const tooBig = store.set('conv:big', 'a'.repeat(COMPOSER_DRAFT_MAX_CHARS + 1), nowMs);
+    assert.equal(tooBig.ok, false);
+    assert.equal(tooBig.code, 'too-large');
+    assert.equal(store.list()['conv:c1'].text, '第一行\n第二行\n  缩进第三行');
+
+    // Cap evicts oldest entries by atMs
+    store.set('conv:c2', 'draft 2', nowMs + 10);
+    store.set('conv:c3', 'draft 3', nowMs + 20);
+    store.set('conv:c4', 'draft 4', nowMs + 30);
+    const listed = store.list();
+    assert.deepEqual(Object.keys(listed).sort(), ['conv:c2', 'conv:c3', 'conv:c4']);
+
+    // Clearing by empty string removes entry
+    const cleared = store.set('conv:c3', '   \n  ', nowMs + 40);
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.removed, true);
+    assert.equal('conv:c3' in store.list(), false);
+
+    // Expired entries (> 7 days) are pruned on load
+    nowMs += COMPOSER_DRAFT_TTL_MS + 1000;
+    assert.deepEqual(store.list(), {});
+
+    // Corrupted JSON recovers cleanly
+    writeFileSync(store.filePath, '{corrupted json', 'utf8');
+    assert.deepEqual(store.list(), {});
+    assert.equal(store.set('conv:fresh', 'recovered', nowMs).ok, true);
+    const onDisk = JSON.parse(readFileSync(store.filePath, 'utf8'));
+    assert.equal(onDisk.drafts['conv:fresh'].text, 'recovered');
+    assert.deepEqual(pruneComposerDrafts({ bad: { text: 'x', atMs: nowMs } }, { nowMs }), {});
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #516: native-ui debounces typing to localStorage and Sidecar, restores multiline drafts across restart/crash, ignores side-question/edit mode, and clears on send or manual clear', async () => {
+  const uiCode = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+  const storage = new Map();
+  const rpcCalls = [];
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const timeouts = [];
+  let nextTimerId = 1;
+  let routePath = '/c/conv-a';
+  let mainText = '';
+  let sideText = '';
+  let pendingEdit = null;
+  let onUserSendCb = null;
+
+  const makeEditor = (getText, setText, isSide = false) => {
+    const editor = {
+      nodeType: 1,
+      isConnected: true,
+      get textContent() { return getText(); },
+      set textContent(v) { setText(String(v)); },
+      get innerText() { return getText(); },
+      contains(node) { return node === editor; },
+      closest(sel) {
+        if (isSide && /side-question/.test(sel)) return { nodeType: 1 };
+        if (/surface-composer-card/.test(sel)) return card;
+        return null;
+      },
+      __lexicalEditor: {
+        update(fn) { fn(); },
+        getEditorState() {
+          return {
+            _nodeMap: new Map([['root', {
+              selectEnd() {
+                let buf = getText();
+                return {
+                  insertText(t) { buf += t; setText(buf); },
+                  insertParagraph() { buf += '\n'; setText(buf); }
+                };
+              }
+            }]])
+          };
+        }
+      }
+    };
+    const card = {
+      nodeType: 1,
+      closest(sel) { return isSide && /side-question/.test(sel) ? { nodeType: 1 } : null; },
+      querySelector(sel) { return /lexical-editor|contenteditable/.test(sel) ? editor : null; }
+    };
+    return { card, editor };
+  };
+
+  const mainComposer = makeEditor(() => mainText, v => { mainText = v; }, false);
+  const sideComposer = makeEditor(() => sideText, v => { sideText = v; }, true);
+
+  function bootRenderer({ initialDiskDrafts = {} } = {}) {
+    docListeners.clear();
+    winListeners.clear();
+    timeouts.length = 0;
+    const ctx = vm.createContext({
+      console,
+      URL,
+      Set,
+      Map,
+      Promise,
+      Date,
+      Math,
+      JSON,
+      AbortController,
+      MutationObserver: class { observe() {} disconnect() {} },
+      React: { createElement: () => null, Fragment: 'f', useState: v => [v, () => {}], useEffect() {}, useRef: v => ({ current: v }), useMemo: f => f(), useCallback: f => f },
+      ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+      HC: () => null,
+      location: { origin: 'https://127.0.0.1:59001', get pathname() { return routePath; } },
+      localStorage: {
+        getItem: k => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+        removeItem: k => storage.delete(k)
+      },
+      document: {
+        readyState: 'complete',
+        title: 'Antigravity',
+        head: { append() {}, appendChild() {}, querySelectorAll: () => [] },
+        body: { append() {}, appendChild() {}, querySelectorAll: () => [] },
+        documentElement: { setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, getAttribute: () => null, classList: { add() {}, remove() {}, toggle() {} }, style: { setProperty() {}, removeProperty() {} } },
+        activeElement: null,
+        createElement: () => ({ style: {}, dataset: {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {}, classList: { add() {}, remove() {} } }),
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: sel => (sel === '.surface-composer-card' ? [sideComposer.card, mainComposer.card] : []),
+        addEventListener(type, fn, opts) {
+          const arr = docListeners.get(type) || [];
+          const entry = { fn };
+          arr.push(entry);
+          docListeners.set(type, arr);
+          opts?.signal?.addEventListener?.('abort', () => {
+            const idx = arr.indexOf(entry);
+            if (idx >= 0) arr.splice(idx, 1);
+          });
+        }
+      },
+      window: {
+        top: null,
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener(type, fn, opts) {
+          const arr = winListeners.get(type) || [];
+          const entry = { fn };
+          arr.push(entry);
+          winListeners.set(type, arr);
+          opts?.signal?.addEventListener?.('abort', () => {
+            const idx = arr.indexOf(entry);
+            if (idx >= 0) arr.splice(idx, 1);
+          });
+        },
+        removeEventListener() {}
+      },
+      setTimeout(fn, ms) {
+        const id = nextTimerId++;
+        const rec = { id, fn, ms, cleared: false };
+        timeouts.push(rec);
+        return id;
+      },
+      clearTimeout(id) {
+        const rec = timeouts.find(t => t.id === id);
+        if (rec) rec.cleared = true;
+      },
+      setInterval: () => 1,
+      clearInterval() {},
+      __agyBundleHash: 'test-draft-hash',
+      __agyInitialSettings: { enabled: true },
+      __agyInitialComposerDrafts: initialDiskDrafts,
+      __agyPowertoolsHost(raw) {
+        const req = JSON.parse(raw);
+        rpcCalls.push(req);
+        if (req.method === 'settings.get') {
+          ctx.__agyPowertoolsReceive(req.id, { enabled: true });
+        } else {
+          ctx.__agyPowertoolsReceive(req.id, { ok: true });
+        }
+      },
+      __agyNativeAdapter: {
+        active: true,
+        get pendingEdit() { return pendingEdit; },
+        onUserSend(fn) { onUserSendCb = fn; return () => { if (onUserSendCb === fn) onUserSendCb = null; }; },
+        readComposerDraft: el => ({ text: el === sideComposer.editor ? sideText : mainText }),
+        replaceComposerText: (text, el) => {
+          if (el === mainComposer.editor) { mainText = text; return true; }
+          return false;
+        },
+        composerCascadeId: card => (card === mainComposer.card ? routePath.match(/^\/c\/([^/]+)/)?.[1] || '' : ''),
+        capabilities: () => ({}),
+        dispose() {}
+      }
+    });
+    ctx.globalThis = ctx;
+    ctx.window.top = ctx.window;
+    vm.runInContext(uiCode, ctx);
+    return ctx;
+  }
+
+  // 1. Continuous debounced typing saves to localStorage (400ms) and Sidecar disk (1500ms), ignoring side-question
+  let ctx = bootRenderer();
+  sideText = 'side question noise';
+  for (const h of docListeners.get('input') || []) h.fn({ target: sideComposer.editor });
+  assert.equal(storage.has('agy-powertools-pending-drafts'), false);
+
+  mainText = '第一行内容\n第二行内容';
+  for (const h of docListeners.get('input') || []) h.fn({ target: mainComposer.editor });
+  const localT = timeouts.findLast(t => t.ms === 400 && !t.cleared);
+  const diskT = timeouts.findLast(t => t.ms === 1500 && !t.cleared);
+  assert.ok(localT && diskT);
+  localT.fn();
+  assert.equal(JSON.parse(storage.get('agy-powertools-pending-drafts'))['conv:conv-a'].text, '第一行内容\n第二行内容');
+  diskT.fn();
+  const diskSet = rpcCalls.findLast(c => c.method === 'drafts.set');
+  assert.equal(diskSet.scopeKey, 'conv:conv-a');
+  assert.equal(diskSet.text, '第一行内容\n第二行内容');
+
+  // Edit mode must NOT overwrite saved draft
+  pendingEdit = { cascadeId: 'conv-a' };
+  mainText = 'historical edited turn';
+  for (const h of docListeners.get('input') || []) h.fn({ target: mainComposer.editor });
+  assert.equal(JSON.parse(storage.get('agy-powertools-pending-drafts'))['conv:conv-a'].text, '第一行内容\n第二行内容');
+  pendingEdit = null;
+
+  // beforeunload flushes current draft synchronously
+  mainText = '重启前最后一句\n换行保留';
+  for (const h of winListeners.get('beforeunload') || []) h.fn();
+  assert.equal(JSON.parse(storage.get('agy-powertools-pending-drafts'))['conv:conv-a'].text, '重启前最后一句\n换行保留');
+  ctx.__agyPowertools.dispose();
+
+  // 2. Simulate Electron crash where localStorage lost writes, Sidecar disk copy (__agyInitialComposerDrafts) restores multiline draft!
+  storage.clear();
+  mainText = '';
+  ctx = bootRenderer({
+    initialDiskDrafts: { 'conv:conv-a': { text: '崩溃恢复第一行\n崩溃恢复第二行', atMs: Date.now() } }
+  });
+  const bootRestore = timeouts.find(t => t.ms === 600 && !t.cleared);
+  bootRestore.fn();
+  assert.equal(mainText, '崩溃恢复第一行\n崩溃恢复第二行');
+  // Stays persisted until explicitly cleared or sent
+  assert.equal(JSON.parse(storage.get('agy-powertools-pending-drafts'))['conv:conv-a'].text, '崩溃恢复第一行\n崩溃恢复第二行');
+
+  // 3. Conflict guard: if composer already has new text on restart, never overwrite!
+  ctx.__agyPowertools.dispose();
+  mainText = '用户手动新打的字';
+  ctx = bootRenderer();
+  timeouts.find(t => t.ms === 600 && !t.cleared).fn();
+  assert.equal(mainText, '用户手动新打的字');
+
+  // 4. Sending message clears both localStorage and Sidecar disk immediately
+  rpcCalls.length = 0;
+  for (const h of docListeners.get('keydown') || []) h.fn({ key: 'Enter', target: mainComposer.editor });
+  const sendId = {};
+  onUserSendCb({ phase: 'start', id: sendId, cascadeId: 'conv-a', sourcePath: routePath, items: messageItems(mainText) });
+  mainText = '';
+  timeouts.findLast(t => t.ms === 0 && !t.cleared).fn();
+  onUserSendCb({ phase: 'success', id: sendId, cascadeId: 'conv-a' });
+  assert.equal(storage.has('agy-powertools-pending-drafts'), false);
+  assert.ok(rpcCalls.some(c => c.method === 'drafts.delete' && c.scopeKey === 'conv:conv-a'));
+
+  // 5. After sending (tombstone recorded), stale older disk copy must NOT resurrect on next boot
+  const staleAt = Date.now() - 5000;
+  ctx.__agyPowertools.dispose();
+  mainText = '';
+  ctx = bootRenderer({
+    initialDiskDrafts: { 'conv:conv-a': { text: 'old already sent', atMs: staleAt } }
+  });
+  timeouts.find(t => t.ms === 600 && !t.cleared).fn();
+  assert.equal(mainText, '');
+
+  // 6. Manual clearing to empty deletes draft immediately
+  mainText = 'temp draft';
+  for (const h of docListeners.get('input') || []) h.fn({ target: mainComposer.editor });
+  timeouts.findLast(t => t.ms === 400 && !t.cleared).fn();
+  assert.equal(JSON.parse(storage.get('agy-powertools-pending-drafts'))['conv:conv-a'].text, 'temp draft');
+  mainText = '   ';
+  rpcCalls.length = 0;
+  for (const h of docListeners.get('input') || []) h.fn({ target: mainComposer.editor });
+  assert.equal(storage.has('agy-powertools-pending-drafts'), false);
+  assert.ok(rpcCalls.some(c => c.method === 'drafts.delete' && c.scopeKey === 'conv:conv-a'));
+
+  ctx.__agyPowertools.dispose();
+});
+
+test('Issue #516: nativeSource injects __agyInitialComposerDrafts from disk store', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-drafts-boot-'));
+  try {
+    const store = createComposerDraftsStore(dir);
+    store.set('conv:boot-1', 'boot line 1\nboot line 2');
+    const src = nativeSource('https://127.0.0.1:59001', [], { dataDir: dir });
+    assert.match(src, /__agyInitialComposerDrafts=.*boot-1.*boot line 1\\nboot line 2/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const DRAFT_STORAGE_KEY = 'agy-powertools-pending-drafts';
+const messageItems = text => [{ chunk: { case: 'text', value: text } }];
+
+function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, modEnter = false, ssh = false } = {}) {
+  const uiCode = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+  const clientCode = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-draft-renderer-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const storage = new Map();
+  const rpcCalls = [];
+  const disk = createComposerDraftsStore(dir);
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const timeouts = new Map();
+  const messages = new Map();
+  let nextTimerId = 1;
+  let routePath = startRoute;
+  let interval;
+  let ctx;
+  let provider;
+  let nextSend;
+
+  function makeComposer(text = '') {
+    const listeners = new Set();
+    const editor = {
+      nodeType: 1,
+      isConnected: true,
+      textContent: text,
+      get innerText() { return this.textContent; },
+      contains(node) { return node === this; },
+      closest(sel) { return sel.includes('.surface-composer-card') ? card : null; }
+    };
+    if (hasLexical) {
+      editor.__lexicalEditor = {
+        isComposing: () => false,
+        registerUpdateListener(fn) {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        }
+      };
+    }
+    const card = {
+      nodeType: 1,
+      closest: () => null,
+      querySelector() { return editor; }
+    };
+    const button = {
+      nodeType: 1,
+      closest(sel) {
+        if (sel.includes('send-button')) return button;
+        if (sel.includes('.surface-composer-card')) return card;
+        return null;
+      }
+    };
+    return { editor, card, button, listeners };
+  }
+  let composer = makeComposer();
+
+  function makeProvider() {
+    return {
+      forkConversation() {},
+      sendUserCascadeMessage() {
+        assert.ok(nextSend, 'test must provide a result for the next native send');
+        const result = nextSend;
+        nextSend = null;
+        return result;
+      }
+    };
+  }
+
+  function addListener(map, type, fn, opts) {
+    const entries = map.get(type) || [];
+    const entry = { fn, capture: Boolean(typeof opts === 'boolean' ? opts : opts?.capture) };
+    entries.push(entry);
+    map.set(type, entries);
+    opts?.signal?.addEventListener('abort', () => entries.splice(entries.indexOf(entry), 1));
+  }
+
+  function boot({ withService = true } = {}) {
+    ctx?.__agyPowertools?.dispose();
+    docListeners.clear();
+    winListeners.clear();
+    timeouts.clear();
+    provider = withService ? makeProvider() : { forkConversation() {} };
+    const source = { '__reactFiber$drafts': { tag: 10, memoizedProps: { value: provider } } };
+    composer.editor['__reactFiber$drafts'] = { memoizedProps: { sendWithModEnter: modEnter }, return: source['__reactFiber$drafts'] };
+    const renderer = vm.createContext({
+      console, URL, Set, Map, Promise, Date, Math, JSON, AbortController,
+      MutationObserver: class { observe() {} disconnect() {} },
+      React: { createElement: () => null, Fragment: 'f', useState: v => [v, () => {}], useEffect() {}, useRef: v => ({ current: v }), useMemo: f => f(), useCallback: f => f },
+      ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+      HC: () => null,
+      location: { origin: 'https://127.0.0.1:59001', get pathname() { return routePath; } },
+      ...(ssh ? { sshRemote: { getState: async () => ({ currentHost: 'draft-test' }) } } : {}),
+      localStorage: {
+        getItem: key => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, String(value)),
+        removeItem: key => storage.delete(key)
+      },
+      document: {
+        readyState: 'complete',
+        title: ssh ? 'Antigravity [SSH: draft-test]' : 'Antigravity',
+        head: { append() {}, appendChild() {}, querySelectorAll: () => [] },
+        body: { append() {}, appendChild() {}, querySelectorAll: () => [] },
+        documentElement: { setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, getAttribute: () => null, classList: { add() {}, remove() {}, toggle() {} }, style: { setProperty() {}, removeProperty() {} } },
+        get activeElement() { return composer.editor; },
+        createElement: () => ({ style: {}, dataset: {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {}, classList: { add() {}, remove() {} } }),
+        getElementById: () => null,
+        querySelector: sel => sel.startsWith('[aria-label="Message input"]') ? source : null,
+        querySelectorAll(sel) {
+          if (sel === '.surface-composer-card') return [composer.card];
+          if (sel === '[data-testid="user-input-step"]') return [...messages.keys()];
+          return [];
+        },
+        addEventListener: (...args) => addListener(docListeners, ...args)
+      },
+      window: {
+        top: null, innerWidth: 1280, innerHeight: 800,
+        addEventListener: (...args) => addListener(winListeners, ...args),
+        removeEventListener() {}
+      },
+      setTimeout(fn, ms) {
+        const id = nextTimerId++;
+        timeouts.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout: id => timeouts.delete(id),
+      setInterval(fn, ms) { if (ms === 2000) interval = fn; return 1; },
+      clearInterval() {},
+      __agyBundleHash: 'test-draft-hash',
+      __agyInitialSettings: { enabled: true },
+      __agyInitialComposerDrafts: disk.list(),
+      __agyPowertoolsHost(raw) {
+        const req = JSON.parse(raw);
+        rpcCalls.push(req);
+        let result;
+        if (req.method === 'settings.get') result = { enabled: true };
+        else if (req.method === 'drafts.set') result = disk.set(req.scopeKey, req.text, req.atMs);
+        else if (req.method === 'drafts.delete') result = disk.remove(req.scopeKey);
+        else if (req.method === 'drafts.list') result = { ok: true, drafts: disk.list() };
+        else result = { ok: true };
+        renderer.__agyPowertoolsReceive?.(req.id, result);
+      }
+    });
+    ctx = renderer;
+    ctx.globalThis = ctx;
+    ctx.window.top = ctx.window;
+    vm.runInContext(clientCode, ctx);
+    Object.assign(ctx.__agyNativeAdapter, {
+      composerCascadeId: () => routePath.match(/^\/c\/([^/]+)/)?.[1] || '',
+      readComposerDraft: target => ({ text: target.textContent }),
+      replaceComposerText: (text, target) => { target.textContent = text; return true; },
+      userMessage: node => messages.get(node),
+      capabilities: () => ({}),
+      installPage: () => false
+    });
+    vm.runInContext(uiCode, ctx);
+  }
+
+  function fire(type, event = {}) {
+    for (const { fn } of docListeners.get(type) || []) fn({ type, target: composer.editor, ...event });
+  }
+
+  function update(text, { dom = !hasLexical, selectionOnly = false } = {}) {
+    composer.editor.textContent = text;
+    const changes = selectionOnly ? { dirtyElements: new Map(), dirtyLeaves: new Set() } : { dirtyLeaves: new Set(['root']) };
+    for (const fn of [...composer.listeners]) fn(changes);
+    if (dom) fire('input');
+  }
+
+  function runTimer(ms) {
+    const entry = [...timeouts].find(([, timer]) => timer.ms === ms);
+    if (!entry) return false;
+    timeouts.delete(entry[0]);
+    entry[1].fn();
+    return true;
+  }
+
+  function send(cascadeId, text, { clientMessageId = 'draft-send' } = {}) {
+    const method = provider.sendUserCascadeMessage;
+    let resolve;
+    let reject;
+    nextSend = new Promise((success, failure) => { resolve = success; reject = failure; });
+    const promise = method({ cascadeId, clientMessageId, items: messageItems(text) });
+    return { resolve, reject, promise };
+  }
+
+  function renderMessage(cascadeId, text, { optimistic = false, createdAt = Date.now(), id = 'cached-send' } = {}) {
+    const node = {};
+    const message = {
+      cascadeId,
+      isOptimistic: optimistic,
+      metadata: { createdAt: { seconds: Math.floor(createdAt / 1000), nanos: createdAt % 1000 * 1000000 } },
+      step: { clientMessageId: id, items: messageItems(text) }
+    };
+    messages.set(node, message);
+    return message;
+  }
+
+  return {
+    boot, update, fire, send, runTimer, renderMessage, storage, disk, docListeners, rpcCalls,
+    get adapter() { return ctx.__agyNativeAdapter; },
+    get composer() { return composer; },
+    get provider() { return provider; },
+    setRoute(path) { routePath = path; composer.editor.textContent = ''; },
+    remount() {
+      const fiber = composer.editor['__reactFiber$drafts'];
+      composer.editor.isConnected = false;
+      composer = makeComposer();
+      composer.editor['__reactFiber$drafts'] = fiber;
+    },
+    async refresh() { interval(); await new Promise(resolve => setImmediate(resolve)); },
+    flushUnload() { for (const { fn } of winListeners.get('beforeunload') || []) fn(); },
+    localText(scopeKey) { return JSON.parse(storage.get(DRAFT_STORAGE_KEY) || '{}')[scopeKey]?.text; },
+    diskText(scopeKey) { return disk.list()[scopeKey]?.text; },
+    dispose() { ctx.__agyPowertools?.dispose(); }
+  };
+}
+
+test('drafts observe Lexical changes, skip selection updates, and detach on a remount or dispose', async t => {
+  const ui = createDraftHarness(t);
+  ui.boot();
+  const original = ui.composer;
+  assert.equal(original.listeners.size, 1);
+  assert.ok(ui.docListeners.get('input').every(listener => !listener.capture));
+  ui.update('restored draft');
+  ui.update('ignored selection-only read', { selectionOnly: true });
+  assert.ok(ui.runTimer(400));
+  assert.ok(ui.runTimer(1500));
+  assert.equal(ui.localText('conv:conv-a'), 'restored draft');
+  assert.equal(ui.diskText('conv:conv-a'), 'restored draft');
+
+  ui.remount();
+  assert.ok(ui.runTimer(600));
+  assert.equal(original.listeners.size, 0);
+  assert.equal(ui.composer.listeners.size, 1);
+  assert.equal(ui.composer.editor.textContent, 'restored draft');
+  ui.update('');
+  assert.equal(ui.localText('conv:conv-a'), undefined);
+  assert.equal(ui.diskText('conv:conv-a'), undefined);
+  ui.dispose();
+  assert.equal(ui.composer.listeners.size, 0);
+  assert.equal(ui.docListeners.get('input').length, 0);
+});
+
+test('a late acknowledgement for A preserves B typed in the same composer before either debounce', async t => {
+  const ui = createDraftHarness(t);
+  ui.boot();
+  ui.update('message A');
+  ui.fire('keydown', { key: 'Enter' });
+  ui.update('');
+  const a = ui.send('conv-a', 'message A');
+  ui.update('draft B');
+  a.resolve({});
+  await a.promise;
+  assert.equal(ui.localText('conv:conv-a'), 'draft B');
+  assert.equal(ui.diskText('conv:conv-a'), 'draft B');
+});
+
+test('the second identical draft survives an acknowledgement, a route switch, and disk-only rehydration', async t => {
+  const ui = createDraftHarness(t);
+  ui.boot();
+  ui.update('可以');
+  ui.fire('click', { target: ui.composer.button });
+  ui.update('');
+  const first = ui.send('conv-a', '可以');
+  const submittedAt = ui.disk.list()['conv:conv-a'].atMs;
+  ui.update('可以');
+  first.resolve({});
+  await first.promise;
+  assert.ok(ui.disk.list()['conv:conv-a'].atMs > submittedAt);
+
+  await ui.refresh();
+  ui.setRoute('/c/conv-b');
+  await ui.refresh();
+  ui.setRoute('/c/conv-a');
+  await ui.refresh();
+  ui.runTimer(350);
+  assert.equal(ui.composer.editor.textContent, '可以');
+
+  ui.setRoute('/c/conv-a');
+  ui.storage.clear();
+  ui.boot();
+  ui.runTimer(600);
+  assert.equal(ui.diskText('conv:conv-a'), '可以');
+  assert.equal(ui.composer.editor.textContent, '可以');
+});
+
+test('acknowledgement for an established conversation clears only its draft after typing at path:/', async t => {
+  const ui = createDraftHarness(t);
+  ui.boot();
+  ui.update('message A');
+  ui.fire('keydown', { key: 'Enter' });
+  const a = ui.send('conv-a', 'message A');
+  ui.setRoute('/');
+  ui.runTimer(0);
+  ui.update('new conversation draft B', { dom: true });
+  a.resolve({});
+  await a.promise;
+  ui.runTimer(400);
+  ui.runTimer(1500);
+  assert.equal(ui.localText('conv:conv-a'), undefined);
+  assert.equal(ui.diskText('conv:conv-a'), undefined);
+  assert.equal(ui.localText('path:/'), 'new conversation draft B');
+  assert.equal(ui.diskText('path:/'), 'new conversation draft B');
+});
+
+test('new conversation acknowledgement protects a replacement root draft and a failed send retains its snapshot', async t => {
+  const ui = createDraftHarness(t, { startRoute: '/' });
+  ui.boot();
+  ui.update('new conversation message');
+  ui.fire('click', { target: ui.composer.button });
+  ui.update('');
+  ui.setRoute('/c/new-conv');
+  const outbound = ui.send('new-conv', 'new conversation message');
+  await ui.refresh();
+  ui.setRoute('/');
+  await ui.refresh();
+  ui.update('unsent root draft');
+  outbound.resolve({});
+  await outbound.promise;
+  assert.equal(ui.localText('path:/'), 'unsent root draft');
+  assert.equal(ui.diskText('path:/'), 'unsent root draft');
+
+  ui.fire('keydown', { key: 'Enter' });
+  ui.update('');
+  const failed = ui.send('failed-new-conv', 'unsent root draft');
+  ui.flushUnload();
+  failed.reject(new Error('service unavailable'));
+  await assert.rejects(failed.promise, /service unavailable/);
+  assert.equal(ui.localText('path:/'), 'unsent root draft');
+  assert.equal(ui.diskText('path:/'), 'unsent root draft');
+  ui.storage.clear();
+  ui.boot();
+  ui.runTimer(600);
+  assert.equal(ui.composer.editor.textContent, 'unsent root draft');
+});
+
+test('the cached-send fallback requires a fresh committed user message even after an optimistic navigation', async t => {
+  const ui = createDraftHarness(t, { startRoute: '/', hasLexical: false, modEnter: true });
+  ui.boot();
+  ui.update('cached send');
+  ui.runTimer(400);
+  ui.fire('keydown', { key: 'Enter' });
+  ui.update('cached send\n');
+  ui.setRoute('/c/unrelated');
+  assert.equal(ui.runTimer(0), false, 'plain Enter configured for newlines must not arm a send');
+  await ui.refresh();
+  assert.equal(ui.diskText('path:/'), 'cached send\n');
+
+  ui.setRoute('/');
+  await ui.refresh();
+  ui.update('cached send');
+  ui.fire('keydown', { key: 'Enter', ctrlKey: true });
+  ui.setRoute('/c/optimistic');
+  ui.runTimer(0);
+  ui.renderMessage('optimistic', 'cached send', { createdAt: Date.now() - 10000, id: 'old' });
+  const optimistic = ui.renderMessage('optimistic', 'cached send', { optimistic: true });
+  await ui.refresh();
+  assert.equal(ui.localText('path:/'), 'cached send');
+  assert.equal(ui.diskText('path:/'), 'cached send');
+  optimistic.isOptimistic = false;
+  await ui.refresh();
+  assert.equal(ui.localText('path:/'), undefined);
+  assert.equal(ui.diskText('path:/'), undefined);
+});
+
+test('a cached new conversation send can finish before the optimistic message renders', async t => {
+  const ui = createDraftHarness(t, { startRoute: '/' });
+  ui.boot();
+  ui.update('quick send');
+  ui.fire('click', { target: ui.composer.button });
+  ui.update('');
+  ui.setRoute('/c/created');
+  ui.runTimer(0);
+  ui.renderMessage('different', 'quick send', { id: 'unrelated' });
+  await ui.refresh();
+  assert.equal(ui.diskText('path:/'), 'quick send');
+  ui.renderMessage('created', 'quick send');
+  await ui.refresh();
+  assert.equal(ui.diskText('path:/'), undefined);
+});
+
+test('composition, a stopped send shortcut, and the manual delete fallback keep distinct behavior', async t => {
+  const ui = createDraftHarness(t, { hasLexical: false });
+  ui.boot();
+  ui.update('IME draft');
+  ui.runTimer(400);
+  ui.runTimer(1500);
+  ui.fire('compositionstart');
+  ui.fire('keydown', { key: 'Enter', isComposing: true });
+  ui.update('');
+  ui.flushUnload();
+  assert.equal(ui.diskText('conv:conv-a'), 'IME draft');
+  ui.fire('compositionend');
+  ui.runTimer(0);
+  assert.equal(ui.diskText('conv:conv-a'), 'IME draft');
+  ui.update('IME draft');
+  ui.fire('keydown', { key: 'Enter', keyCode: 229 });
+  ui.fire('keydown', { key: 'Enter', defaultPrevented: true });
+  assert.equal(ui.runTimer(0), false);
+  ui.fire('beforeinput', { inputType: 'deleteContentBackward' });
+  ui.composer.editor.textContent = '';
+  assert.ok(ui.runTimer(0));
+  assert.equal(ui.localText('conv:conv-a'), undefined);
+  assert.equal(ui.diskText('conv:conv-a'), undefined);
+
+  ui.dispose();
+  ui.disk.set('conv:conv-a', 'stale sent draft', Date.now() - 10000);
+  ui.boot();
+  ui.runTimer(600);
+  assert.equal(ui.diskText('conv:conv-a'), 'stale sent draft');
+  assert.equal(ui.localText('conv:conv-a'), undefined);
+  assert.equal(ui.composer.editor.textContent, '');
+});
+
+test('SSH service without a send method can mount later and remount without mixing originals', async t => {
+  const ui = createDraftHarness(t, { ssh: true });
+  ui.boot({ withService: false });
+  const first = ui.provider;
+  const second = { forkConversation() {}, sendUserCascadeMessage: () => ({ ok: false }) };
+  const originalFirst = () => ({ ok: true });
+  const originalSecond = second.sendUserCascadeMessage;
+  first.sendUserCascadeMessage = originalFirst;
+  const source = provider => ({ '__reactFiber$test': { tag: 10, memoizedProps: { value: provider } } });
+  const events = [];
+  const legacyEvents = [];
+  ui.adapter.onUserSend(event => events.push(event), { lifecycle: true });
+  ui.adapter.onUserSend(event => legacyEvents.push(event.cascadeId));
+  ui.adapter.ensureRequestHook(source(first));
+  const capturedFirst = first.sendUserCascadeMessage;
+  ui.adapter.ensureRequestHook(source(first));
+  assert.equal(first.sendUserCascadeMessage, capturedFirst);
+  ui.adapter.ensureRequestHook(source(second));
+  assert.equal(first.sendUserCascadeMessage, originalFirst);
+  assert.notEqual(second.sendUserCascadeMessage, originalSecond);
+  assert.deepEqual(await capturedFirst({ cascadeId: 'first' }), { ok: true });
+  assert.deepEqual(await second.sendUserCascadeMessage({ cascadeId: 'second' }), { ok: false });
+  assert.deepEqual(events.map(({ phase, cascadeId }) => [phase, cascadeId]), [
+    ['start', 'first'], ['success', 'first'], ['start', 'second'], ['fail', 'second']
+  ]);
+  assert.deepEqual(legacyEvents, ['first']);
+  assert.equal(events[0].id, events[1].id);
+  assert.equal(events[2].id, events[3].id);
+  ui.dispose();
+  assert.equal(second.sendUserCascadeMessage, originalSecond);
+});
