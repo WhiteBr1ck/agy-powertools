@@ -325,6 +325,26 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.7
+
+**Nouveautés**
+- **translation** Choisissez Google, Microsoft ou un modèle IA personnalisé. Seul le mode gratuit automatique alterne entre Google et Microsoft (#444)
+- **subagents** Désactivez la recherche web intégrée pour chaque fournisseur personnalisé (#595)
+- **plugins** Ajout du module complémentaire Pi CLI à la liste communautaire (#493)
+
+**Corrections**
+- **accounts** Les comptes et notes sont préservés si la liste des comptes est illisible (#581, #600)
+- **native** Correction des reconnexions en boucle après une longue ouverture de la fenêtre (#572)
+- **macOS / Linux** Correction des échecs de réveil en arrière-plan et des fenêtres intempestives après une mise à niveau sur macOS et Linux (#584)
+- **update** La désactivation des vérifications annule les installations automatiques en attente. Les fenêtres partagent les réglages et signalent moins de faux échecs (#582)
+- **composer** Les modifications conservent les références de fichiers et les sauts de ligne sans écraser le brouillon en cas d’échec du renvoi (#579)
+- **progress** Les outils encore actifs restent visibles et les erreurs et tâches du tour précédent disparaissent (#576)
+- **usage** Prise en compte des nouvelles sessions Orca et correction des noms de modèles et du détail de la consommation (#583, #598, #599)
+- **translation** Les traductions en cours ne remplissent plus le cache après sa suppression (#578)
+- **ui** Les chiffres du bas restent stables, la barre latérale suit la couleur du thème et les statistiques reprennent la taille du texte des menus natifs (#569, #596, #601)
+- **drafts** Les anciens brouillons ne remplacent plus les nouveaux et ne réapparaissent plus après suppression. La dernière sauvegarde est conservée pour les textes trop longs et la récupération manuelle est possible si l’envoi reste incertain (#580)
+- **prompts** Protection des bibliothèques de prompts illisibles, correction des validations involontaires pendant la saisie et affichage du nombre réellement importé (#577)
+
 ### v2.21.0-beta.6
 
 **Corrections**
@@ -353,6 +373,9 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **outline** Les points de navigation de l'aperçu et de la barre latérale ne sont plus décalés dans les conversations avec modifications en ligne ou retours en arrière (#561)
 - **quota** L'estimation à 100 % du quota hebdomadaire n'est plus beaucoup trop basse quand les échantillons sont nombreux (#548)
 - **subagents** Les sous-agents externes limitent les nouvelles tentatives lors de la compaction du contexte ou d'appels d'outils mal formés, et la conversation principale est toujours réveillée si l'hôte MCP s'arrête de façon inattendue (PR #543, PR #556)
+
+<details>
+<summary>v2.21.0-beta.4 / v2.20.0</summary>
 
 ### v2.21.0-beta.4
 
@@ -431,6 +454,8 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **ui** Aligne le badge `[Tab]` et le bouton d’actualisation (PR #451), harmonise la taille de police du modèle réel et améliore la correspondance Markdown pour la prédiction (#458)
 - **sidecar** Ajoute des horodatages aux journaux d’état (#453), ignore la réparation des lanceurs lorsque désactivé et ajoute un avertissement FAQ au changement automatique de compte (#444)
 - **ssh** Porte le délai après échec d’authentification SSH à 5 minutes avec une aide plus claire pour la configuration des clés (#463)
+
+</details>
 
 <details>
 <summary>Historique Bêta de v2.20.0 (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>

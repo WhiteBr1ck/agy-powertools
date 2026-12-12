@@ -325,6 +325,26 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.21.0-beta.7
+
+**Nuevas funciones**
+- **translation** Elige Google, Microsoft o un modelo de IA personalizado. Solo la traducción gratuita automática alterna entre Google y Microsoft (#444)
+- **subagents** Desactiva la búsqueda web integrada por proveedor personalizado (#595)
+- **plugins** Se añade el complemento de Pi CLI a la lista de la comunidad (#493)
+
+**Correcciones**
+- **accounts** Se conservan las cuentas y notas si no se puede leer la lista de cuentas (#581, #600)
+- **native** Se corrigen las reconexiones continuas en ventanas abiertas durante mucho tiempo (#572)
+- **macOS / Linux** Se corrigen los fallos de activación en segundo plano y las ventanas inesperadas tras actualizar en macOS y Linux (#584)
+- **update** Desactivar las comprobaciones cancela las instalaciones automáticas pendientes. Las ventanas sincronizan los ajustes y se reducen los avisos de error incorrectos (#582)
+- **composer** Al editar mensajes anteriores se conservan las referencias y los saltos de línea sin sobrescribir borradores si falla el reenvío (#579)
+- **progress** Las herramientas en ejecución siguen visibles y se eliminan los errores y tareas del turno anterior (#576)
+- **usage** Se incluyen las sesiones de las nuevas versiones de Orca y se corrigen los nombres de modelos y detalles de uso anteriores (#583, #598, #599)
+- **translation** Las traducciones pendientes ya no vuelven a llenar la caché borrada (#578)
+- **ui** Se estabilizan las cifras del pie, se aplica el color del tema en la barra lateral y se iguala el tamaño de texto de las estadísticas al del menú nativo (#569, #596, #601)
+- **drafts** Los borradores antiguos no sobrescriben los nuevos ni reaparecen tras borrarlos. Se conserva el último guardado de textos largos y se permite la recuperación manual si el envío es incierto (#580)
+- **prompts** Se protegen las bibliotecas de instrucciones ilegibles, se evitan acciones accidentales al escribir y se muestra el total importado (#577)
+
 ### v2.21.0-beta.6
 
 **Correcciones**
@@ -353,6 +373,9 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **outline** Los puntos de navegación de Resumen y de la barra lateral ya no se descolocan en chats con ediciones en línea o retrocesos (#561)
 - **quota** La estimación del 100 % de la cuota semanal ya no sale muy baja cuando hay muchas muestras (#548)
 - **subagents** Los subagentes externos limitan los reintentos por compactación de contexto o llamadas a herramientas mal formadas, y el chat principal sigue recibiendo el aviso aunque el host MCP se cierre inesperadamente (PR #543, PR #556)
+
+<details>
+<summary>v2.21.0-beta.4 / v2.20.0</summary>
 
 ### v2.21.0-beta.4
 
@@ -431,6 +454,8 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **ui** Alinea `[Tab]` y el botón de recarga (PR #451), unifica el tamaño de fuente de Modelo real y mejora la coincidencia Markdown en predicción de intención (#458)
 - **sidecar** Añade marcas de tiempo a los registros de estado (#453), omite reparar lanzadores al estar desactivado y añade aviso FAQ en el cambio automático de cuenta (#444)
 - **ssh** Aumenta a 5 minutos la espera tras fallos de autenticación SSH con una guía más clara de claves sin contraseña (#463)
+
+</details>
 
 <details>
 <summary>Historial Beta de v2.20.0 (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>

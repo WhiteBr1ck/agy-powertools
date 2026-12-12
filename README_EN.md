@@ -325,6 +325,26 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.7
+
+**Features**
+- **translation** Choose Google, Microsoft or a custom AI model. Only automatic free translation switches between Google and Microsoft (#444)
+- **subagents** Turn off built-in web search separately for each custom provider (#595)
+- **plugins** Add the Pi CLI companion to the community plugin list (#493)
+
+**Bug Fixes**
+- **accounts** Protect saved accounts and notes when the account list cannot be read (#581, #600)
+- **native** Fix repeated disconnects and reconnects in long-running windows (#572)
+- **macOS / Linux** Fix failed background wakeups and unexpected windows after upgrades from older versions on macOS and Linux (#584)
+- **update** Cancel queued automatic installs when update checks are off, sync preferences across windows and avoid false failure notices (#582)
+- **composer** Keep edited file references and line breaks in earlier messages without overwriting drafts if resending fails (#579)
+- **progress** Keep running parallel tools visible and clear the previous turn’s errors and tasks (#576)
+- **usage** Include sessions from newer Orca versions and correct historical model names and usage details (#583, #598, #599)
+- **translation** Prevent pending translations from refilling a cleared cache (#578)
+- **ui** Keep footer numbers steady, follow the sidebar accent color and match statistics text to native menus (#569, #596, #601)
+- **drafts** Prevent stale drafts from replacing newer or deleted drafts, keep the last save for long inputs and allow manual recovery when delivery is uncertain (#580)
+- **prompts** Protect unreadable prompt libraries, avoid accidental actions during text composition and show the actual import count (#577)
+
 ### v2.21.0-beta.6
 
 **Bug Fixes**
@@ -353,6 +373,9 @@ The extensions below are maintained and published independently by community aut
 - **outline** Fix misplaced navigation dots in Overview and the sidebar for chats with inline edits or rollbacks (#561)
 - **quota** Fix the weekly 100% quota estimate coming out far too low after many samples (#548)
 - **subagents** Cap retries when external subagents hit context compaction or malformed tool calls, and keep waking the parent chat after the MCP host exits unexpectedly (PR #543, PR #556)
+
+<details>
+<summary>v2.21.0-beta.4 / v2.20.0</summary>
 
 ### v2.21.0-beta.4
 
@@ -431,6 +454,8 @@ The extensions below are maintained and published independently by community aut
 - **ui** Align the intent-prediction `[Tab]` badge and refresh icon (PR #451), match the Actual model row font size in Session Stats, and improve Markdown reply matching for intent context (#458)
 - **sidecar** Add timestamps to sidecar status logs (#453), skip automatic launcher repair while the plugin is disabled, and add an Antigravity FAQ risk notice to auto-switch (#444)
 - **ssh** Back off SSH authentication failures to 5 minutes with clearer non-interactive key setup guidance (#463)
+
+</details>
 
 <details>
 <summary>v2.20.0 Beta history (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>
