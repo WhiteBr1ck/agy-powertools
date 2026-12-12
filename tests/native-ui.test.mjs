@@ -6412,9 +6412,9 @@ test('Issues #115/#116: muted & icon-only composer indicators (main + subagent),
   assert.equal(flexRow.children.includes(rootMounts.get('ring')), true, 'main telemetry indicators stay inline inside .agy-composer-footer flex row');
   assert.equal(subFooter.children.includes(rootMounts.get('subagent-composer')), true, 'subagent telemetry indicators stay inline inside subagent footer');
   assert.match(collectText(findById(mainTree, 'agy-context-ring-trigger')), /88%/);
-  assert.match(collectText(findById(mainTree, 'agy-speed-stats-trigger')), /78 tok\/s/);
+  assert.match(collectText(findById(mainTree, 'agy-speed-stats-trigger')), /78\.0 tok\/s/);
   assert.match(collectText(findById(subTree, 'agy-subagent-context-ring-trigger')), /96%/);
-  assert.match(collectText(findById(subTree, 'agy-subagent-speed-stats-trigger')), /84 tok\/s/);
+  assert.match(collectText(findById(subTree, 'agy-subagent-speed-stats-trigger')), /84\.0 tok\/s/);
   assert.equal(findById(mainTree, 'agy-context-ring-trigger').props.style.color, 'var(--warning)');
   assert.equal(findById(mainTree, 'agy-speed-stats-trigger').props.style.color, 'var(--success)');
   const quotaTrigger = findById(mainTree, 'agy-composer-quota-trigger');
@@ -6424,6 +6424,18 @@ test('Issues #115/#116: muted & icon-only composer indicators (main + subagent),
   assert.equal(quotaTrigger.props.style.color, 'var(--warning)');
   assert.ok(collectText(quotaTrigger).includes('42%'));
   assert.equal(findAll(mainTree, n => String(n.props?.className || '').includes('agy-composer-label')).length, 3);
+  // Issue #596: whole-number speeds keep one decimal, and every footer label reserves the width of a common reading.
+  const labelOf = (tree, id) => findAll(findById(tree, id), n => String(n.props?.className || '').includes('agy-composer-label'))[0];
+  assert.equal(collectText(labelOf(mainTree, 'agy-speed-stats-trigger')).trim(), '78.0 tok/s');
+  assert.equal(collectText(labelOf(subTree, 'agy-subagent-speed-stats-trigger')).trim(), '84.0 tok/s');
+  assert.equal(labelOf(mainTree, 'agy-speed-stats-trigger').props['data-agy-reserve'], '999.9 tok/s');
+  assert.equal(labelOf(subTree, 'agy-subagent-speed-stats-trigger').props['data-agy-reserve'], '999.9 tok/s');
+  assert.equal(labelOf(mainTree, 'agy-context-ring-trigger').props['data-agy-reserve'], '99.9%');
+  assert.equal(labelOf(subTree, 'agy-subagent-context-ring-trigger').props['data-agy-reserve'], '99.9%');
+  assert.equal(labelOf(mainTree, 'agy-composer-quota-trigger').props['data-agy-reserve'], '100%');
+  assert.match(findById(subTree, 'agy-subagent-speed-stats-trigger').props['data-pt-tip'], /84\.0 tok\/s$/);
+  const subSpeedIconBox = findById(subTree, 'agy-subagent-speed-stats-trigger').children.find(c => c?.type === 'span' && !String(c.props?.className || '').includes('agy-composer-label'));
+  assert.equal(subSpeedIconBox.props.style.flexShrink, 0, 'subagent speed icon must not shrink when the footer is tight');
 
   // Popover renders 268px MD3 Expressive wavy bar layout (no 当前 pill, 13px group headers > sub-rows, wavy SVG bars, sleek ghost link footer)
   const quotaPop = findById(mainTree, 'agy-composer-quota-popover');
@@ -6570,6 +6582,9 @@ test('Issues #115/#116: muted & icon-only composer indicators (main + subagent),
   assert.equal(lbl5h.props.style.color, 'var(--success)');
   assert.equal(collectText(lblWeekly), '42%');
   assert.equal(lblWeekly.props.style.color, 'var(--warning)');
+  // Issue #596: each dual quota number reserves the width of 100% so 100% -> 42% -> 9% never shrinks the trigger.
+  assert.equal(lbl5h.props['data-agy-reserve'], '100%');
+  assert.equal(lblWeekly.props['data-agy-reserve'], '100%');
   assert.match(collectText(dualTrigger), /88%\s*\/\s*42%/);
 
   // Dual mode respects muted & compact settings (single concentric ring icon only!)
@@ -10750,6 +10765,7 @@ test('ComposerWorkingBeam avoids document.body mutations in accent palette and f
   p.context.requestAnimationFrame = cb => { const id = nextRaf++; rafQueue.set(id, cb); return id; };
   p.context.cancelAnimationFrame = id => { rafQueue.delete(id); };
 
+  const uniformCalls = [];
   const mockGl = {
     VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
     ARRAY_BUFFER: 5, STATIC_DRAW: 6, FLOAT: 7, COLOR_BUFFER_BIT: 8, TRIANGLE_STRIP: 9,
@@ -10758,7 +10774,7 @@ test('ComposerWorkingBeam avoids document.body mutations in accent palette and f
     createBuffer: () => ({}), bindBuffer() {}, bufferData() {}, deleteBuffer() {},
     getAttribLocation: () => 0, enableVertexAttribArray() {}, vertexAttribPointer() {}, useProgram() {},
     getUniformLocation: (_prog, name) => name, viewport() {}, uniform2f() {}, uniform1f() {},
-    uniform4fv() {}, uniform1i() {}, clearColor() {}, clear() {}, drawArrays() {},
+    uniform4fv: (loc, val) => uniformCalls.push([loc, Array.from(val)]), uniform1i() {}, clearColor() {}, clear() {}, drawArrays() {},
     isContextLost: () => false
   };
   const mockCanvas = {
@@ -10771,7 +10787,13 @@ test('ComposerWorkingBeam avoids document.body mutations in accent palette and f
   p.document.createElement = tag => {
     const el = origCreateEl.call(p.document, tag);
     if (tag === 'canvas') {
-      el.getContext = () => ({ clearRect() {}, fillRect() {}, getImageData: () => ({ data: [66, 133, 244, 255] }) });
+      let lastFill = '';
+      el.getContext = () => ({
+        clearRect() {},
+        set fillStyle(v) { if (v !== 'rgba(0,0,0,0)') lastFill = v; },
+        fillRect() {},
+        getImageData: () => ({ data: lastFill === '#d2738a' ? [210, 115, 138, 255] : [66, 133, 244, 255] })
+      });
     }
     return el;
   };
@@ -10793,7 +10815,12 @@ test('ComposerWorkingBeam avoids document.body mutations in accent palette and f
     borderRadius: '20px',
     display: 'flex',
     color: 'rgb(66, 133, 244)',
-    getPropertyValue: prop => (el === p.document.documentElement && prop === '--primary' ? '#4285F4' : '')
+    getPropertyValue: prop => {
+      if (prop !== '--primary') return '';
+      if (el === p.document.body) return '#d2738a';
+      if (el === p.document.documentElement) return '#4285F4';
+      return '';
+    }
   });
   p.context.React.createElement = (type, props, ...children) => ({ type, props: props || {}, children });
   p.context.React.Fragment = 'fragment';
@@ -10858,6 +10885,11 @@ test('ComposerWorkingBeam avoids document.body mutations in accent palette and f
     cb(ts);
   }
   assert.equal(bodyAppends, 0, 'resolveAccentRgb must not append temporary probe elements to document.body');
+  const colorsArr = uniformCalls.find(([loc]) => loc === 'u_colors[0]')?.[1];
+  assert.ok(
+    colorsArr && Math.abs(colorsArr[0] - 210 / 255) < 0.01 && Math.abs(colorsArr[1] - 115 / 255) < 0.01 && Math.abs(colorsArr[2] - 138 / 255) < 0.01,
+    `expected #d2738a RGB from document.body in u_colors[0], got ${JSON.stringify(colorsArr)}`
+  );
 
   // webglcontextlost must stop RAF and switch to SVG fallback cleanly
   let prevented = false;
@@ -14691,6 +14723,28 @@ test('ContextDetails handles post-compact cache suppression, unknown/overflow ca
   partial.p.context.__agyPowertools.dispose();
 });
 
+test('Issue #596: footer metric labels reserve common widths without overriding the narrow-footer icon-only rules', () => {
+  const reserveAt = source.indexOf(':where(.agy-composer-label[data-agy-reserve],.agy-composer-label [data-agy-reserve])');
+  const firstContainerAt = source.indexOf('@container input-footer');
+  assert.ok(reserveAt > 0, 'reserve rule must exist');
+  assert.ok(reserveAt < firstContainerAt, 'reserve rule must come before the narrow-footer rules');
+  // Zero specificity: no class or attribute outside :where(), so the narrow-footer display:none still wins.
+  assert.match(source, /\n\s*:where\(\.agy-composer-label\[data-agy-reserve\],\.agy-composer-label \[data-agy-reserve\]\)\{display:inline-block;white-space:nowrap;text-align:start\}/);
+  // The invisible copy uses the label's own font (zoom, theme and native typography follow it) and adds no height.
+  const ghost = source.match(/:where\(\.agy-composer-label\[data-agy-reserve\],\.agy-composer-label \[data-agy-reserve\]\)::after\{([^}]*)\}/)?.[1] || '';
+  for (const decl of ['content:attr(data-agy-reserve)', 'display:block', 'height:0', 'overflow:hidden', 'visibility:hidden', 'white-space:nowrap']) {
+    assert.ok(ghost.includes(decl), `ghost rule missing ${decl}`);
+  }
+  assert.doesNotMatch(ghost, /font|color|\bch\b|px/, 'ghost must not hard-code type, color or width');
+  // Narrow footers still collapse every metric to its 28px icon button.
+  assert.match(source, /@container input-footer \(max-width: 500px\)\{[^}]*width:28px;min-width:28px[^}]*\}\s*\[data-testid="agy-speed-stats-trigger"\] \.agy-composer-label,\[data-testid="agy-subagent-speed-stats-trigger"\] \.agy-composer-label,\[data-testid="agy-composer-quota-trigger"\] \.agy-composer-label\{display:none\}/);
+  assert.match(source, /@container input-footer \(max-width: 400px\)\{[^}]*width:28px;min-width:28px[^}]*\}\s*\[data-testid="agy-context-ring-trigger"\] \.agy-composer-label,\[data-testid="agy-subagent-context-ring-trigger"\] \.agy-composer-label\{display:none\}/);
+  assert.match(source, /FOOTER_LABEL_RESERVE = Object\.freeze\(\{ speed: '999\.9 tok\/s', context: '99\.9%', quota: '100%' \}\)/);
+  // No raw speed interpolation is left on footer triggers.
+  assert.doesNotMatch(source, /agy-composer-label[^\n]*`\$\{liveSpeed\} tok\/s`/);
+  assert.doesNotMatch(source, /'data-pt-tip':[^\n]*\$\{liveSpeed\} tok\/s/);
+});
+
 test('Composer telemetry polish: <0.1% label, logarithmic SpeedIcon dial, thinking token share/tip, subagent parity, and letterboxed SVG hover', async () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-polish-pr3';
@@ -14867,7 +14921,8 @@ test('Composer telemetry polish: <0.1% label, logarithmic SpeedIcon dial, thinki
   const subCtxTrigger = findAll(subTree, n => n.props?.['data-testid'] === 'agy-subagent-context-ring-trigger')[0];
   const subSpdTrigger = findAll(subTree, n => n.props?.['data-testid'] === 'agy-subagent-speed-stats-trigger')[0];
   assert.ok(collectText(subCtxTrigger).includes('≈6%'));
-  assert.ok(collectText(subSpdTrigger).includes('140 tok/s'));
+  assert.ok(collectText(subSpdTrigger).includes('140.0 tok/s'));
+  assert.ok(collectText(spdTrigger).includes('180.0 tok/s'));
 
   p.context.__agyPowertools.dispose();
 });

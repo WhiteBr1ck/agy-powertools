@@ -3359,7 +3359,7 @@ test('project and link menus localize across all packs without changing response
 });
 
 
-test('Issue #326 edit feedback resolves in all 13 languages', () => {
+test('Issues #326 and #579 edit feedback resolves in all 13 languages', () => {
   const context = vm.createContext({
     document: { querySelectorAll: () => [] },
     MutationObserver: class { observe() {} disconnect() {} },
@@ -3372,7 +3372,10 @@ test('Issue #326 edit feedback resolves in all 13 languages', () => {
     ['请等待当前轮次结束后再编辑消息。', '請等待目前輪次結束後再編輯訊息。', 'Wait for the current turn to finish before editing this message.'],
     ['暂时无法编辑此消息。', '暫時無法編輯此訊息。', 'This message cannot be edited right now.'],
     ['无法回退到此消息。你的修改已保留。', '無法回退到此訊息。你的修改已保留。', 'Could not revert to this message. Your edit was kept.'],
-    ['无法发送编辑后的消息。你的修改已保留。', '無法傳送編輯後的訊息。你的修改已保留。', 'Could not send the edited message. Your edit was kept.']
+    ['无法发送编辑后的消息。你的修改已保留。', '無法傳送編輯後的訊息。你的修改已保留。', 'Could not send the edited message. Your edit was kept.'],
+    ['无法完整读取编辑内容。已保留修改，未回退对话。', '無法完整讀取編輯內容。已保留修改，未回退對話。', 'Could not read the full edit. Your changes were kept and the conversation was not reverted.'],
+    ['恢复未发送的修改', '恢復未傳送的修改', 'Restore unsent edit'],
+    ['请先保存并清空输入框和附件，再恢复修改。', '請先儲存並清空輸入框和附件，再恢復修改。', 'Save and clear the current message and attachments before restoring the edit.']
   ];
   assert.equal(SUPPORTED_LANGUAGES.length, 13);
   for (const [zh, tw, en] of messages) {
@@ -3385,6 +3388,7 @@ test('Issue #326 edit feedback resolves in all 13 languages', () => {
       context.__agyLocalePack = pack;
       assert.ok(pack.uiEntries[en], `${lang}: ${en}`);
       assert.notEqual(pack.uiEntries[en], en);
+      assert.doesNotMatch(pack.uiEntries[en], /[\u00b7\u2022\u2027\u30fb]/u, lang);
       assert.equal(uiText(zh, en, lang), pack.uiEntries[en]);
     }
   }

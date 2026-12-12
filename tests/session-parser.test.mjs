@@ -1348,3 +1348,35 @@ test('buildSessionSnapshot requires a matching SQLite tool call ID before transc
   assert.equal(unrelated.progress.recentActivity[1].status, 'recorded');
   assert.notEqual(unrelated.progress.phaseStartedAtMs, (epoch + 4) * 1000);
 });
+
+test('progress keeps a long-running parallel call visible beyond the four newest calls', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-progress-trail-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cid = 'parallel';
+  const logs = join(dir, 'brain', cid, '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const calls = Array.from({ length: 6 }, (_, i) => ({ name: 'run_command', args: { CommandLine: 'job-' + i } }));
+  const steps = [
+    { step_index: 0, type: 'USER_INPUT', content: 'check' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', tool_calls: calls },
+    ...calls.map((_, i) => ({
+      step_index: i + 2, type: 'GENERIC',
+      content: 'Created At: 2026-01-01T00:00:00Z' + (i ? '\nCompleted At: 2026-01-01T00:00:01Z' : '')
+    }))
+  ];
+  writeFileSync(join(logs, 'transcript.jsonl'), steps.map(s => JSON.stringify(s)).join('\n') + '\n');
+  for (const includeToolDetails of [false, true]) {
+    const resolve = sessionFileSnapshot(cid, { appDataDir: dir, includeSessions: false, includeToolDetails });
+    const exec = { conversationId: cid, turnStartStepIndex: 0, status: 2, live: { activeToolName: 'run_command' } };
+    for (const { progress } of [resolve(null), resolve(exec)]) {
+      assert.equal(progress.phase, 'tool');
+      assert.equal(progress.phaseDetail, 'job-0');
+      assert.equal(progress.phaseStartedAtMs, Date.parse('2026-01-01T00:00:00Z'));
+      assert.equal(progress.toolCount, 6);
+      assert.deepEqual(progress.recentActivity.map(a => a.label), ['job-0', 'job-3', 'job-4', 'job-5']);
+    }
+    const done = resolve({ ...exec, status: 1, terminationReason: 4 }).progress;
+    assert.equal(done.phase, '');
+    assert.deepEqual(done.recentActivity.map(a => a.label), ['job-2', 'job-3', 'job-4', 'job-5']);
+  }
+});
