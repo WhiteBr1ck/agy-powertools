@@ -318,6 +318,19 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.20.5
+
+**Bug Fixes**
+- **accounts** Protect saved accounts and notes when the account list cannot be read (#581, #600)
+- **native** Fix repeated disconnects and reconnects in long-running windows (#572)
+- **macOS / Linux** Fix failed background wakeups and unexpected windows after upgrades from older versions on macOS and Linux (#584)
+- **update** Cancel queued automatic installs when update checks are off, sync preferences across windows and avoid false failure notices (#582)
+- **composer** Keep edited file references and line breaks in earlier messages without overwriting drafts if resending fails (#579)
+- **progress** Keep running parallel tools visible and clear the previous turn’s errors and tasks (#576)
+- **usage** Include sessions from newer Orca versions and correct historical model names and usage details (#583, #598, #599)
+- **translation** Prevent pending translations from refilling a cleared cache (#578)
+- **ui** Keep footer numbers steady, follow the sidebar accent color and match statistics text to native menus (#569, #596, #601)
+
 ### v2.20.4
 
 **Bug Fixes**
@@ -328,6 +341,9 @@ The extensions below are maintained and published independently by community aut
 **Bug Fixes**
 - **codex** Fix Microsoft Store Codex being reported as not installed when its detection timed out (#568)
 - **update** Fix in-app updates failing every time with "update in progress" (#475)
+
+<details>
+<summary>v2.20.2 / v2.20.0</summary>
 
 ### v2.20.2
 
@@ -374,6 +390,8 @@ The extensions below are maintained and published independently by community aut
 - **ui** Align the intent-prediction `[Tab]` badge and refresh icon (PR #451), match the Actual model row font size in Session Stats, and improve Markdown reply matching for intent context (#458)
 - **sidecar** Add timestamps to sidecar status logs (#453), skip launcher healing while disabled, and add an Antigravity FAQ risk notice to auto-switch (#444)
 - **ssh** Back off SSH authentication failures to 5 minutes with clearer non-interactive key setup guidance (#463)
+
+</details>
 
 <details>
 <summary>v2.20.0 Beta history (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>

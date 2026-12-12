@@ -318,6 +318,19 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.20.5
+
+**Corrections**
+- **accounts** Les comptes et notes sont préservés si la liste des comptes est illisible (#581, #600)
+- **native** Correction des reconnexions en boucle après une longue ouverture de la fenêtre (#572)
+- **macOS / Linux** Correction des échecs de réveil en arrière-plan et des fenêtres intempestives après une mise à niveau sur macOS et Linux (#584)
+- **update** La désactivation des vérifications annule les installations automatiques en attente. Les fenêtres partagent les réglages et signalent moins de faux échecs (#582)
+- **composer** Les modifications conservent les références de fichiers et les sauts de ligne sans écraser le brouillon en cas d’échec du renvoi (#579)
+- **progress** Les outils encore actifs restent visibles et les erreurs et tâches du tour précédent disparaissent (#576)
+- **usage** Prise en compte des nouvelles sessions Orca et correction des noms de modèles et du détail de la consommation (#583, #598, #599)
+- **translation** Les traductions en cours ne remplissent plus le cache après sa suppression (#578)
+- **ui** Les chiffres du bas restent stables, la barre latérale suit la couleur du thème et les statistiques reprennent la taille du texte des menus natifs (#569, #596, #601)
+
 ### v2.20.4
 
 **Corrections**
@@ -328,6 +341,9 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 **Corrections**
 - **codex** Codex du Microsoft Store n'est plus signalé comme non installé quand sa détection prend trop de temps (#568)
 - **update** Les mises à jour dans l'application n'échouent plus à chaque fois avec le message indiquant qu'une mise à jour est en cours (#475)
+
+<details>
+<summary>v2.20.2 / v2.20.0</summary>
 
 ### v2.20.2
 
@@ -374,6 +390,8 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **ui** Aligne le badge `[Tab]` et le bouton d’actualisation (PR #451), harmonise la taille de police du modèle réel et améliore la correspondance Markdown pour la prédiction (#458)
 - **sidecar** Ajoute des horodatages aux journaux d’état (#453), ignore la réparation des lanceurs lorsque désactivé et ajoute un avertissement FAQ au changement automatique de compte (#444)
 - **ssh** Porte le délai après échec d’authentification SSH à 5 minutes avec une aide plus claire pour la configuration des clés (#463)
+
+</details>
 
 <details>
 <summary>Historique Bêta de v2.20.0 (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>

@@ -308,6 +308,32 @@ test('Orca ACP disabled mode performs zero I/O on Orca paths', t => {
   }
 });
 
+test('Orca discovers legacy and modern sessions beyond the registry limit without guessing accounts', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-orca-sessions-'));
+  t.after(async () => {
+    clearAcpDiscoveryCaches();
+    await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+    rmSync(root, { recursive: true, force: true });
+  });
+  const primary = join(root, '.gemini', 'antigravity');
+  const base = process.platform === 'win32' ? join(root, 'AppData', 'Roaming')
+    : process.platform === 'darwin' ? join(root, 'Library', 'Application Support') : join(root, '.config');
+  const legacy = join(base, 'orca', 'antigravity-chat', 'antigravity-acp');
+  const sessions = join(base, 'orca', 'agy-sessions');
+  const dirs = Array.from({length: 35}, (_, index) => join(sessions, index.toString(16).padStart(32, '0')));
+  for (const dir of [primary, legacy, ...dirs, join(sessions, 'unrelated')]) mkdirSync(join(dir, 'conversations'), {recursive: true});
+  writeSyntheticConversationDb(dirs[0], 'old-session', {requestId: 'old-session'});
+  writeSyntheticConversationDb(dirs[34], 'last-session', {requestId: 'last-session'});
+  writeFileSync(join(dirs[34], 'acp_token.json'), JSON.stringify({id_token_email: 'past@example.com'}));
+  const options = {home: root, includeCli: false, includeOrcaAcp: true, scanProcesses: false, env: {}, force: true};
+  const found = resolveUsageDataDirs(primary, options);
+  assert.deepEqual(found, [primary, legacy, ...dirs]);
+  const dashboard = usageDashboard(primary, options);
+  assert.equal(dashboard.requests.length, 2);
+  assert.equal(dashboard.requests.find(row => row.id === 'old-session').accountEmail, undefined);
+  assert.equal(dashboard.requests.find(row => row.id === 'last-session').accountEmail, 'past@example.com');
+});
+
 test('Orca ACP discovery honors OS-standard paths and ORCA_ANTIGRAVITY_DATA_DIR, stays read-only, and attributes projects cleanly', async t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-orca-discover-'));
   t.after(async () => {
