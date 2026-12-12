@@ -205,9 +205,8 @@ if (isDirectRun) {
       }
       const next = settings.set(nextPatch);
       if (!next.enabled || !next.localHtmlPreview) localHtmlPreview.clear();
-      if (prev.betaThinkingTranslate && !next.betaThinkingTranslate) stop.purgeTranslateCache?.();
+      stop.syncTranslationSettings(prev, next, nextPatch);
       if ((prev.officePreview && !next.officePreview) || (prev.enabled && !next.enabled)) stop.disposeOfficePreview?.();
-      stop.syncTitleRenamer?.();
       if (next.currency && next.currency !== 'USD') void fxStore.refresh({ currency: next.currency }).catch(() => {});
       return next;
     },

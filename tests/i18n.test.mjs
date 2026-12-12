@@ -5,6 +5,30 @@ import{formatRelativeTime,formatResetCountdown}from'../lib/account-helpers.mjs';
 import{createSettingsStore}from'../lib/settings.mjs';
 import{loadCustomI18n}from'../lib/native-host.mjs';
 
+test('draft recovery and provider search settings are localized in all 13 languages', () => {
+  const labels = [
+    ['草稿超过 65536 个字符，后续更改未保存。', '草稿超過 65536 個字元，後續變更未儲存。', 'Draft exceeds 65536 characters. Further changes are not saved.'],
+    ['无法确认是否已发送。请先检查会话记录。', '無法確認是否已傳送。請先查看對話紀錄。', 'Send status unknown. Check the conversation first.'],
+    ['恢复草稿', '還原草稿', 'Restore draft'],
+    ['启用供应商内置联网搜索', '啟用供應商內建網路搜尋', 'Enable built-in provider web search'],
+    ['允许外部子智能体使用此供应商的内置联网搜索。', '允許外部子代理使用此供應商的內建網路搜尋。', 'Allow external subagents to use this provider’s built-in web search.']
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of labels) {
+      const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.uiEntries[en];
+      assert.ok(expected?.trim(), language);
+      if (pack) assert.notEqual(expected, en, language);
+      assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, language);
+      assert.equal(context.__agyI18n.uiText(zh, en, language), expected, language);
+    }
+  }
+});
+
 test('the remote statistics hint is translated in every supported language', () => {
   const zh = '部分统计无法显示。请在远端服务器上安装 Node.js 22.13 或更高版本。';
   const tw = '部分統計資料無法顯示。請在遠端伺服器上安裝 Node.js 22.13 或更新版本。';
@@ -3491,7 +3515,7 @@ test('project and link menus localize across all packs without changing response
 });
 
 
-test('Issue #326 edit feedback resolves in all 13 languages', () => {
+test('Issues #326 and #579 edit feedback resolves in all 13 languages', () => {
   const context = vm.createContext({
     document: { querySelectorAll: () => [] },
     MutationObserver: class { observe() {} disconnect() {} },
@@ -3504,7 +3528,10 @@ test('Issue #326 edit feedback resolves in all 13 languages', () => {
     ['请等待当前轮次结束后再编辑消息。', '請等待目前輪次結束後再編輯訊息。', 'Wait for the current turn to finish before editing this message.'],
     ['暂时无法编辑此消息。', '暫時無法編輯此訊息。', 'This message cannot be edited right now.'],
     ['无法回退到此消息。你的修改已保留。', '無法回退到此訊息。你的修改已保留。', 'Could not revert to this message. Your edit was kept.'],
-    ['无法发送编辑后的消息。你的修改已保留。', '無法傳送編輯後的訊息。你的修改已保留。', 'Could not send the edited message. Your edit was kept.']
+    ['无法发送编辑后的消息。你的修改已保留。', '無法傳送編輯後的訊息。你的修改已保留。', 'Could not send the edited message. Your edit was kept.'],
+    ['无法完整读取编辑内容。已保留修改，未回退对话。', '無法完整讀取編輯內容。已保留修改，未回退對話。', 'Could not read the full edit. Your changes were kept and the conversation was not reverted.'],
+    ['恢复未发送的修改', '恢復未傳送的修改', 'Restore unsent edit'],
+    ['请先保存并清空输入框和附件，再恢复修改。', '請先儲存並清空輸入框和附件，再恢復修改。', 'Save and clear the current message and attachments before restoring the edit.']
   ];
   assert.equal(SUPPORTED_LANGUAGES.length, 13);
   for (const [zh, tw, en] of messages) {
@@ -3517,6 +3544,7 @@ test('Issue #326 edit feedback resolves in all 13 languages', () => {
       context.__agyLocalePack = pack;
       assert.ok(pack.uiEntries[en], `${lang}: ${en}`);
       assert.notEqual(pack.uiEntries[en], en);
+      assert.doesNotMatch(pack.uiEntries[en], /[\u00b7\u2022\u2027\u30fb]/u, lang);
       assert.equal(uiText(zh, en, lang), pack.uiEntries[en]);
     }
   }

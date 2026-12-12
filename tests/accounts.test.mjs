@@ -3349,6 +3349,10 @@ test('Advanced tab, inline (Beta) tags, uniform Select dropdowns, Custom Provide
   tree = ui.renderSettings();
   const modal = ui.find(tree, 'agy-ai-provider-modal');
   assert.ok(modal);
+  const webSearch = ui.find(modal, 'agy-provider-web-search');
+  assert.equal(webSearch.props.checked, true);
+  assert.equal(webSearch.props['aria-label'], '启用供应商内置联网搜索');
+  webSearch.props.onCheckedChange(false);
   const protoBar = ui.find(modal, 'agy-provider-protocol');
   assert.ok(protoBar.props.className.includes('pt-price-mode'));
   for (const proto of ['openai', 'openai-responses', 'anthropic', 'gemini']) {
@@ -3410,6 +3414,7 @@ test('Advanced tab, inline (Beta) tags, uniform Select dropdowns, Custom Provide
   await new Promise(r => setImmediate(r));
   tree = ui.renderSettings();
   assert.equal(ui.find(tree, 'agy-ai-provider-modal'), null);
+  assert.equal(savedProviders[0].enableProviderWebSearch, false);
   const provRow = ui.find(tree, 'agy-ai-provider-row-prov-1');
   assert.ok(provRow);
   const provRowText = ui.collectText(provRow);
@@ -3422,6 +3427,7 @@ test('Advanced tab, inline (Beta) tags, uniform Select dropdowns, Custom Provide
   // 5. Edit existing provider pre-fills API key and reveals it on eye toggle
   ui.find(tree, 'agy-ai-provider-edit-prov-1').props.onClick();
   tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-provider-web-search').props.checked, false);
   assert.equal(ui.find(tree, 'agy-provider-api-key').props.value, 'sk-live-secret-123');
   assert.equal(ui.find(tree, 'agy-provider-api-key').props.type, 'password');
   ui.find(tree, 'agy-provider-key-toggle').props.onClick();
@@ -3696,10 +3702,10 @@ test('v2.17.2 UI: Progress supports failed/skipped & stops spinning when idle, N
   assert.equal(autoUi.find(betaTree, 'agy-setting-row-betaThinkingOptions'), null);
   assert.ok(autoUi.find(betaTree, 'agy-setting-row-betaActivityTranslate'));
   assert.ok(autoUi.find(betaTree, 'agy-setting-row-betaActivityOptions'));
-  assert.ok(autoUi.find(betaTree, 'agy-beta-activity-engine-select'));
+  assert.ok(autoUi.find(betaTree, 'agy-beta-engine-select'));
   assert.ok(autoUi.find(betaTree, 'agy-beta-activity-target-lang-select'));
   assert.ok(autoUi.find(betaTree, 'agy-beta-activity-clear-cache'));
-  autoUi.find(betaTree, 'agy-beta-activity-engine-select-ai').props.onClick();
+  autoUi.find(betaTree, 'agy-beta-engine-select-ai').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaThinkingEngine: 'ai' });
   autoUi.find(betaTree, 'agy-beta-activity-target-lang-select-en').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaTranslateTargetLang: 'en' });
@@ -5927,7 +5933,7 @@ test('PR #166 autoAllow, PR #172 sidebarRunningGroupKeepUnread, PR #175 betaSide
   ui.find(tree, 'agy-setting-betaSidebarTitleTranslate').props.onCheckedChange(true);
   tree = ui.renderSettings();
   assert.ok(ui.find(tree, 'agy-setting-row-betaSidebarTitleOptions'));
-  ui.find(tree, 'agy-beta-title-engine-select-ai').props.onClick();
+  ui.find(tree, 'agy-beta-engine-select-ai').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaThinkingEngine: 'ai' });
 
   // 4. Issue #168: Windows Direct Launcher inside Network Proxy section when platform === 'win32'

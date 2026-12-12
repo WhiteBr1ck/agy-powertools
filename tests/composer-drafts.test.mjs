@@ -65,6 +65,35 @@ test('Issue #516: composer-drafts-store persists multiline drafts atomically, en
   }
 });
 
+test('#580: host orders writes, explicit clears and absent-key deletes across restarts', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-draft-versions-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let nowMs = Date.now();
+  const store = createComposerDraftsStore(dir, { now: () => nowMs });
+  const key = 'conv:demo';
+  store.set(key, 'new', nowMs);
+  store.set(key, 'old', nowMs - 1000);
+  store.set(key, 'conflict', nowMs);
+  store.set(key, '', nowMs - 50);
+  store.remove(key, nowMs - 10);
+  assert.equal(store.list()[key].text, 'new');
+  store.remove(key);
+  store.remove('conv:empty', nowMs);
+  const restarted = createComposerDraftsStore(dir, { now: () => nowMs });
+  const deletedAt = restarted.snapshot().tombstones[key];
+  assert.ok(deletedAt >= nowMs);
+  restarted.set(key, 'late', nowMs - 3000);
+  restarted.set(key, 'same version', deletedAt);
+  restarted.set('conv:empty', 'late first write', nowMs - 1);
+  assert.deepEqual(store.list(), {});
+  assert.match(nativeSource('https://example.test', [], { dataDir: dir }), /__agyInitialComposerDraftTombstones=.*conv:demo/);
+  restarted.set(key, 'replacement', deletedAt + 1);
+  store.remove(key, deletedAt);
+  assert.equal(store.list()[key].text, 'replacement');
+  nowMs += COMPOSER_DRAFT_TTL_MS + 100;
+  assert.deepEqual(store.snapshot(), { drafts: {}, tombstones: {} });
+});
+
 test('Issue #516: native-ui debounces typing to localStorage and Sidecar, restores multiline drafts across restart/crash, ignores side-question/edit mode, and clears on send or manual clear', async () => {
   const uiCode = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
   const storage = new Map();
@@ -344,6 +373,11 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
   let ctx;
   let provider;
   let nextSend;
+  let sendCount = 0;
+  let nowMs = Date.now();
+  class DraftDate extends Date {
+    static now() { return nowMs; }
+  }
 
   function makeComposer(text = '') {
     const listeners = new Set();
@@ -367,6 +401,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
     const card = {
       nodeType: 1,
       closest: () => null,
+      prepend(node) { this.notice = node; node.parentNode = this; },
       querySelector() { return editor; }
     };
     const button = {
@@ -385,6 +420,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
     return {
       forkConversation() {},
       sendUserCascadeMessage() {
+        sendCount++;
         assert.ok(nextSend, 'test must provide a result for the next native send');
         const result = nextSend;
         nextSend = null;
@@ -410,7 +446,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
     const source = { '__reactFiber$drafts': { tag: 10, memoizedProps: { value: provider } } };
     composer.editor['__reactFiber$drafts'] = { memoizedProps: { sendWithModEnter: modEnter }, return: source['__reactFiber$drafts'] };
     const renderer = vm.createContext({
-      console, URL, Set, Map, Promise, Date, Math, JSON, AbortController,
+      console, URL, Set, Map, Promise, Date: DraftDate, Math, JSON, AbortController,
       MutationObserver: class { observe() {} disconnect() {} },
       React: { createElement: () => null, Fragment: 'f', useState: v => [v, () => {}], useEffect() {}, useRef: v => ({ current: v }), useMemo: f => f(), useCallback: f => f },
       ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
@@ -429,7 +465,11 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
         body: { append() {}, appendChild() {}, querySelectorAll: () => [] },
         documentElement: { setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, getAttribute: () => null, classList: { add() {}, remove() {}, toggle() {} }, style: { setProperty() {}, removeProperty() {} } },
         get activeElement() { return composer.editor; },
-        createElement: () => ({ style: {}, dataset: {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {}, classList: { add() {}, remove() {} } }),
+        createElement: () => ({
+          style: {}, dataset: {}, setAttribute() {}, removeAttribute() {}, classList: { add() {}, remove() {} },
+          appendChild(child) { this.child = child; },
+          remove() { if (this.parentNode?.notice === this) delete this.parentNode.notice; }
+        }),
         getElementById: () => null,
         querySelector: sel => sel.startsWith('[aria-label="Message input"]') ? source : null,
         querySelectorAll(sel) {
@@ -455,14 +495,15 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
       __agyBundleHash: 'test-draft-hash',
       __agyInitialSettings: { enabled: true },
       __agyInitialComposerDrafts: disk.list(),
+      __agyInitialComposerDraftTombstones: disk.snapshot().tombstones,
       __agyPowertoolsHost(raw) {
         const req = JSON.parse(raw);
         rpcCalls.push(req);
         let result;
         if (req.method === 'settings.get') result = { enabled: true };
-        else if (req.method === 'drafts.set') result = disk.set(req.scopeKey, req.text, req.atMs);
-        else if (req.method === 'drafts.delete') result = disk.remove(req.scopeKey);
-        else if (req.method === 'drafts.list') result = { ok: true, drafts: disk.list() };
+        else if (req.method === 'drafts.set') result = disk.set(req.scopeKey, req.text, req.atMs, req.unconfirmed);
+        else if (req.method === 'drafts.delete') result = disk.remove(req.scopeKey, req.atMs);
+        else if (req.method === 'drafts.list') result = { ok: true, ...disk.snapshot() };
         else result = { ok: true };
         renderer.__agyPowertoolsReceive?.(req.id, result);
       }
@@ -510,7 +551,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
     return { resolve, reject, promise };
   }
 
-  function renderMessage(cascadeId, text, { optimistic = false, createdAt = Date.now(), id = 'cached-send' } = {}) {
+  function renderMessage(cascadeId, text, { optimistic = false, createdAt = nowMs, id = 'cached-send' } = {}) {
     const node = {};
     const message = {
       cascadeId,
@@ -526,6 +567,9 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
     boot, update, fire, send, runTimer, renderMessage, storage, disk, docListeners, rpcCalls,
     get adapter() { return ctx.__agyNativeAdapter; },
     get composer() { return composer; },
+    get sendCount() { return sendCount; },
+    get now() { return nowMs; },
+    advance(ms) { nowMs += ms; },
     get provider() { return provider; },
     setRoute(path) { routePath = path; composer.editor.textContent = ''; },
     remount() {
@@ -541,6 +585,186 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
     dispose() { ctx.__agyPowertools?.dispose(); }
   };
 }
+
+test('#580: delayed timers and unload snapshots cannot overwrite another window or undo deletion', t => {
+  const ui = createDraftHarness(t);
+  const key = 'conv:conv-a';
+  ui.boot();
+  ui.update('delayed');
+  const newer = { text: 'other window', atMs: ui.now + 50 };
+  ui.storage.set(DRAFT_STORAGE_KEY, JSON.stringify({ [key]: newer }));
+  ui.disk.set(key, newer.text, newer.atMs);
+  ui.advance(2000);
+  assert.ok(ui.runTimer(400));
+  assert.ok(ui.runTimer(1500));
+  ui.flushUnload();
+  assert.equal(ui.localText(key), newer.text);
+  assert.equal(ui.diskText(key), newer.text);
+  ui.update('second delayed');
+  const deletedAt = ui.now + 100;
+  ui.storage.delete(DRAFT_STORAGE_KEY);
+  ui.storage.set('agy-powertools-draft-tombstones', JSON.stringify({ [key]: deletedAt }));
+  ui.disk.remove(key, deletedAt);
+  ui.advance(2000);
+  ui.runTimer(400);
+  ui.runTimer(1500);
+  ui.flushUnload();
+  assert.equal(ui.localText(key), undefined);
+  assert.equal(ui.diskText(key), undefined);
+  ui.storage.clear();
+  ui.storage.set(DRAFT_STORAGE_KEY, JSON.stringify({ [key]: newer, 'path:/c/conv-a': newer }));
+  ui.setRoute('/c/conv-a');
+  ui.boot();
+  ui.runTimer(600);
+  assert.equal(ui.composer.editor.textContent, '');
+  assert.equal(ui.localText(key), undefined);
+  assert.equal(ui.localText('path:/c/conv-a'), undefined);
+  ui.update('fresh');
+  ui.flushUnload();
+  assert.equal(ui.localText(key), 'fresh');
+  assert.equal(ui.diskText(key), 'fresh');
+});
+
+test('#580: a sidecar rejection corrects a stale renderer even with separate local storage', async t => {
+  const ui = createDraftHarness(t);
+  const key = 'conv:conv-a';
+  ui.boot();
+  ui.update('stale');
+  ui.disk.set(key, 'newer', ui.now + 200);
+  ui.flushUnload();
+  await ui.refresh();
+  assert.equal(ui.localText(key), 'newer');
+  assert.equal(ui.diskText(key), 'newer');
+  ui.update('stale again');
+  ui.disk.remove(key, ui.now + 400);
+  ui.flushUnload();
+  await ui.refresh();
+  assert.equal(ui.localText(key), undefined);
+  assert.equal(ui.diskText(key), undefined);
+});
+
+test('#580: overflow preserves the last valid draft, warns once and resumes saving under the limit', t => {
+  const ui = createDraftHarness(t);
+  const key = 'conv:conv-a';
+  ui.boot();
+  const full = 'a'.repeat(COMPOSER_DRAFT_MAX_CHARS);
+  ui.update(full);
+  ui.runTimer(400);
+  ui.runTimer(1500);
+  ui.update(full + 'b');
+  const notice = ui.composer.card.notice;
+  assert.match(notice.textContent, /65536.*未保存/);
+  ui.update(full + 'bc');
+  assert.equal(ui.composer.card.notice, notice);
+  ui.flushUnload();
+  assert.equal(ui.localText(key), full);
+  assert.equal(ui.diskText(key), full);
+  assert.equal(ui.composer.editor.textContent, full + 'bc');
+  assert.equal(ui.rpcCalls.some(req => req.method === 'drafts.delete'), false);
+  ui.update('short');
+  assert.equal(ui.composer.card.notice, undefined);
+  ui.update(full + 'd');
+  ui.flushUnload();
+  assert.equal(ui.localText(key), 'short');
+  assert.equal(ui.diskText(key), 'short');
+  ui.update('');
+  assert.equal(ui.composer.card.notice, undefined);
+  assert.equal(ui.localText(key), undefined);
+  assert.equal(ui.diskText(key), undefined);
+});
+
+function startUnansweredSend(ui, text = 'message') {
+  ui.boot();
+  ui.update(text);
+  ui.fire('keydown', { key: 'Enter' });
+  ui.update('');
+  return ui.send('conv-a', text);
+}
+
+test('#580: a missing callback expires after checking for a matching committed message', async t => {
+  const ui = createDraftHarness(t);
+  startUnansweredSend(ui);
+  ui.renderMessage('conv-a', 'message', { id: 'draft-send' });
+  ui.advance(119999);
+  await ui.refresh();
+  assert.equal(ui.diskText('conv:conv-a'), 'message');
+  ui.advance(1);
+  assert.ok(ui.runTimer(120000));
+  assert.equal(ui.localText('conv:conv-a'), undefined);
+  assert.equal(ui.diskText('conv:conv-a'), undefined);
+  assert.equal(ui.composer.editor.textContent, '');
+  assert.equal(ui.composer.card.notice, undefined);
+  assert.equal(ui.sendCount, 1);
+});
+
+test('#580: uncertain sends require manual recovery after a day, remount and disk-only restart', async t => {
+  const ui = createDraftHarness(t);
+  startUnansweredSend(ui);
+  ui.renderMessage('conv-b', 'message', { id: 'draft-send' });
+  ui.renderMessage('conv-a', 'message', { id: 'other' });
+  ui.renderMessage('conv-a', 'message', { id: 'draft-send', optimistic: true });
+  ui.renderMessage('conv-a', 'message', { id: 'draft-send', createdAt: ui.now - 5000 });
+  ui.advance(86400000);
+  await ui.refresh();
+  assert.equal(ui.disk.list()['conv:conv-a'].unconfirmed, true);
+  assert.equal(ui.composer.editor.textContent, '');
+  assert.match(ui.composer.card.notice.textContent, /无法确认/);
+  ui.remount();
+  ui.runTimer(600);
+  assert.equal(ui.composer.editor.textContent, '');
+  ui.storage.clear();
+  ui.boot();
+  ui.runTimer(600);
+  assert.equal(ui.composer.editor.textContent, '');
+  const button = ui.composer.card.notice.child;
+  assert.equal(button.textContent, '恢复草稿');
+  ui.composer.editor.textContent = 'new input before listener';
+  button.onclick();
+  assert.equal(ui.composer.editor.textContent, 'new input before listener');
+  ui.composer.editor.textContent = '';
+  button.onclick();
+  assert.equal(ui.composer.editor.textContent, 'message');
+  assert.equal(ui.disk.list()['conv:conv-a'].unconfirmed, undefined);
+  assert.equal(ui.composer.card.notice, undefined);
+  assert.equal(ui.sendCount, 1);
+});
+
+test('#580: a late receipt removes the uncertain draft while a replacement survives', async t => {
+  for (const replacement of ['', 'new input']) {
+    const ui = createDraftHarness(t);
+    const send = startUnansweredSend(ui);
+    ui.advance(120000);
+    ui.runTimer(120000);
+    const staleButton = ui.composer.card.notice.child;
+    if (replacement) ui.update(replacement);
+    send.resolve({});
+    await send.promise;
+    staleButton.onclick();
+    ui.flushUnload();
+    assert.equal(ui.composer.editor.textContent, replacement);
+    assert.equal(ui.composer.card.notice, undefined);
+    assert.equal(ui.diskText('conv:conv-a'), replacement || undefined);
+    assert.equal(ui.localText('conv:conv-a'), replacement || undefined);
+    assert.equal(ui.sendCount, 1);
+  }
+});
+
+test('#580: no request hook also offers manual recovery and never replaces a newer edit', async t => {
+  const ui = createDraftHarness(t);
+  ui.boot({ withService: false });
+  ui.update('cached send');
+  ui.fire('click', { target: ui.composer.button });
+  ui.update('');
+  ui.advance(120001);
+  await ui.refresh();
+  const button = ui.composer.card.notice.child;
+  ui.update('unsent replacement');
+  button.onclick();
+  ui.flushUnload();
+  assert.equal(ui.composer.editor.textContent, 'unsent replacement');
+  assert.equal(ui.diskText('conv:conv-a'), 'unsent replacement');
+  assert.equal(ui.sendCount, 0);
+});
 
 test('drafts observe Lexical changes, skip selection updates, and detach on a remount or dispose', async t => {
   const ui = createDraftHarness(t);
@@ -731,7 +955,10 @@ test('composition, a stopped send shortcut, and the manual delete fallback keep 
   assert.equal(ui.diskText('conv:conv-a'), undefined);
 
   ui.dispose();
-  ui.disk.set('conv:conv-a', 'stale sent draft', Date.now() - 10000);
+  const stale = { text: 'stale sent draft', atMs: Date.now() - 10000 };
+  ui.disk.set('conv:conv-a', stale.text, stale.atMs);
+  assert.equal(ui.diskText('conv:conv-a'), undefined);
+  writeFileSync(ui.disk.filePath, JSON.stringify({ version: 1, drafts: { 'conv:conv-a': stale } }));
   ui.boot();
   ui.runTimer(600);
   assert.equal(ui.diskText('conv:conv-a'), 'stale sent draft');

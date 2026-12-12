@@ -132,6 +132,23 @@ test('sanitizes legacy records', t => {
   ]);
 });
 
+test('partial prompt lists remain readable without silently dropping records on writes', t => {
+  const { dataDir, file, store } = fixture(t, { maxPrompts: 2 });
+  mkdirSync(dataDir);
+  const valid = { id: 'old', ...draft('Old') };
+  for (const tail of [[null], [{ id: 'old', ...draft('Other') }], [{ id: 'other', ...draft('OLD') }],
+    [{ id: 'second', ...draft('Second') }, { id: 'third', ...draft('Third') }]]) {
+    const raw = JSON.stringify({ version: 1, prompts: [valid, ...tail] });
+    writeFileSync(file, raw);
+    assert.equal(store.list()[0].id, 'old');
+    errorCode(store.touchUsed('old'), 'read-failed');
+    errorCode(store.create(draft('New')), 'read-failed');
+    errorCode(store.remove('old'), 'read-failed');
+    errorCode(store.importPrompts([draft('Merge')]), 'read-failed');
+    assert.equal(readFileSync(file, 'utf8'), raw);
+  }
+});
+
 test('preserves existing prompts when writing to a UTF-8 BOM library', t => {
   const { file, store } = fixture(t);
   const original = store.create(draft('Original', 'Work', '  正文\n')).prompt;

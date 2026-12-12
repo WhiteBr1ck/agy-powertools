@@ -20,6 +20,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { buildAgentTurnRequest, completeText } from '../lib/ai-provider.mjs';
+import { createAiProvidersStore } from '../lib/ai-providers-store.mjs';
 import {
   computeLineDiffStats,
   computeTelemetrySnapshot,
@@ -1714,6 +1715,82 @@ test('Direct-API ask, runWorker, and continueWorker enable provider web search b
     assert.equal(wiredAsk.serverToolCalls[0].output, 'Live Source - https://example.com/live');
   } finally {
     tmp.clean();
+  }
+});
+
+test('MCP ask and worker honor each provider’s search setting across all Direct API protocols', async t => {
+  const cases = [
+    {
+      protocol: 'openai', model: 'gpt-4o-search-preview',
+      searched: body => Object.hasOwn(body, 'web_search_options'), local: tool => tool.function?.name === 'read_file',
+      reply: { choices: [{ message: { content: 'Done' }, finish_reason: 'stop' }] }
+    },
+    {
+      protocol: 'openai-responses', model: 'gpt-4.1',
+      builtIn: tool => tool.type === 'web_search_preview', local: tool => tool.type === 'function' && tool.name === 'read_file',
+      reply: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }] }
+    },
+    {
+      protocol: 'anthropic', model: 'claude-sonnet-4',
+      builtIn: tool => tool.type === 'web_search_20250305', local: tool => tool.name === 'read_file',
+      reply: { content: [{ type: 'text', text: 'Done' }], stop_reason: 'end_turn' }
+    },
+    {
+      protocol: 'gemini', model: 'gemini-2.5-flash',
+      builtIn: tool => Object.hasOwn(tool, 'google_search'), local: tool => tool.functionDeclarations?.some(fn => fn.name === 'read_file'),
+      reply: { candidates: [{ content: { parts: [{ text: 'Done' }] }, finishReason: 'STOP' }] }
+    }
+  ];
+  for (const { protocol, model, reply, builtIn = () => false, searched = body => Boolean(body.tools?.some(builtIn)), local } of cases) {
+    await t.test(protocol, async t => {
+      const tmp = makeTempDir('agy-provider-search-');
+      t.after(tmp.clean);
+      const dataDir = join(tmp.dir, 'data');
+      const cwd = join(tmp.dir, 'workspace');
+      mkdirSync(cwd);
+      const provider = { id: 'relay', name: 'Relay', protocol, baseUrl: 'https://relay.example/v1', apiKey: 'test-key', models: [model] };
+      const store = createAiProvidersStore(dataDir);
+      assert.equal(store.upsert(provider).provider.enableProviderWebSearch, true);
+      writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+        externalSubagents: true, externalWorkerTarget: `relay::${model}`, externalPermission: 'read-only'
+      }));
+      const requests = [];
+      const service = createExternalAgentService({
+        dataDir, appDataDir: tmp.dir, home: tmp.dir, env: {},
+        fetcher: async (_url, init) => {
+          requests.push(JSON.parse(init.body));
+          return Response.json(reply);
+        }
+      });
+      const mcp = createExternalAgentMcpServer({ service, dataDir, env: {} });
+      async function call(name, args = {}) {
+        const before = requests.length;
+        const res = await mcp.handleToolCall({ name, arguments: { prompt: 'Return Done', ...args } });
+        const result = JSON.parse(res.content[0].text);
+        assert.equal(result.ok, true, result.error);
+        assert.equal(result.text, 'Done');
+        assert.equal(requests.length, before + 1);
+        return result;
+      }
+      await call('external_ask');
+      const worker = await call('external_worker_run', { cwd });
+      assert.ok(requests.every(searched));
+
+      assert.equal(store.upsert({ ...provider, enableProviderWebSearch: false }).ok, true);
+      await call('external_ask');
+      await call('external_worker_run', { cwd });
+      await call('external_worker_run', { cwd, sessionId: worker.sessionId });
+      assert.ok(requests.slice(2).every(body => !searched(body)));
+      assert.equal(Object.hasOwn(requests[2], 'tools'), false);
+      const localTools = requests[1].tools.filter(tool => !builtIn(tool));
+      assert.ok(localTools.some(local));
+      assert.deepEqual(requests[3].tools, localTools);
+      assert.deepEqual(requests[4].tools, localTools);
+
+      assert.equal(store.upsert({ ...provider, enableProviderWebSearch: true }).ok, true);
+      await call('external_ask');
+      assert.ok(searched(requests.at(-1)));
+    });
   }
 });
 
