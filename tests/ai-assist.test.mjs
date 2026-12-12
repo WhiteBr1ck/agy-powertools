@@ -6864,6 +6864,11 @@ test('intent prediction honors explicit effort and negotiates GPT 6 auto effort 
   assert.equal(auto.bodies[0].reasoning_effort, 'low');
   assert.equal(auto.bodies[0].temperature, undefined);
 
+  const astra = await predict({ model: 'relay/gpt-6.3-astra' });
+  assert.equal(astra.result.ok, true);
+  assert.equal(astra.bodies[0].reasoning_effort, 'low');
+  assert.equal(astra.bodies[0].max_completion_tokens ?? astra.bodies[0].max_tokens, 1024);
+
   const unsupported = await predict({ reject: [
     { param: 'reasoning_effort', code: 'unsupported_value', message: 'Effort none is unsupported' },
     { param: 'reasoning_effort', code: 'unsupported_parameter', message: 'Effort parameter is unsupported' }
