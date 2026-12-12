@@ -1610,3 +1610,69 @@ test('startNativeIntegration uses adaptive cold-start polling (<2s attach) while
   assert.equal(fetchCalls, 3);
   assert.equal(missingPortCalls, 1, 'onMissingDebugPort must remain throttled to >=4s cadence');
 });
+
+test('startNativeIntegration attaches to loopback HTTP Hub targets (Antigravity 2.40+) and keeps them across title changes', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-http-hub-'));
+  const portFile = join(dataDir, 'DevToolsActivePort');
+  writeFileSync(portFile, '54997');
+  const httpOrigin = 'http://127.0.0.1:49724';
+  const hubTarget = { id: 'http-hub', type: 'page', url: `${httpOrigin}/c/conv-240`, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54997/devtools/page/http-hub' };
+  const otherTarget = { id: 'other-http', type: 'page', url: 'http://127.0.0.1:3000/', title: 'Local Dev App', webSocketDebuggerUrl: 'ws://127.0.0.1:54997/devtools/page/other' };
+  const targets = [hubTarget, otherTarget];
+  const discoveredOrigins = [];
+  let closed = false;
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => targets }));
+  const host = startNativeIntegration({
+    dataDir,
+    portFile,
+    wsl: false,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus() {},
+    discover: async (discoveredOrigin) => {
+      discoveredOrigins.push(discoveredOrigin);
+      return [];
+    },
+    connect: async () => ({
+      socket: { addEventListener() {}, close() { closed = true; } },
+      onEvent() {},
+      async send(method, params = {}) {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+        if (method === 'Runtime.evaluate' && params.expression?.includes('const isHub=')) {
+          return { result: { value: { ua: 'Antigravity/2.40.0', isHub: true, title: hubTarget.title, sshHost: '', sshKind: '' } } };
+        }
+        if (method === 'Runtime.evaluate' && params.expression?.includes('clientVersion:navigator.userAgent')) {
+          return { result: { value: { version: '2.21.0-beta.5', bundleHash: '', healthy: true, mounted: 1, conversationId: 'conv-240', compatibilityError: '', clientVersion: '2.40.0' } } };
+        }
+        return { result: { value: null } };
+      }
+    })
+  });
+  t.after(async () => {
+    await host();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  await host.ready;
+
+  assert.deepEqual(discoveredOrigins, [httpOrigin]);
+  const health = await host.health();
+  assert.equal(health.connected, true);
+  assert.equal(health.clientVersion, '2.40.0');
+  assert.deepEqual(health.pageTargets, [
+    { title: 'Antigravity', matched: true },
+    { title: 'Local Dev App', matched: false }
+  ]);
+
+  // Navigating to a route/title that does not match HUB_TITLE_RE/HUB_PATH_RE on the same HTTP origin must keep the client attached.
+  hubTarget.url = `${httpOrigin}/settings`;
+  hubTarget.title = 'Settings';
+  await host.check();
+  assert.equal(closed, false);
+  const afterNav = await host.health();
+  assert.equal(afterNav.connected, true);
+  assert.deepEqual(afterNav.pageTargets, [
+    { title: 'Settings', matched: true },
+    { title: 'Local Dev App', matched: false }
+  ]);
+});

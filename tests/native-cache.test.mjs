@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
 import {mkdtempSync,readdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createNativeBindingHintCache,createNativeDeclarationCache,declaredNativeNames} from '../lib/native-cache.mjs';
+import {createNativeBindingHintCache,createNativeDeclarationCache,declaredNativeNames,readLocalBundle} from '../lib/native-cache.mjs';
 
 test('component cache reuses validated names across reconnects and processes, but refreshes changed builds',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'agy-component-cache-'));let parses=0;
@@ -94,4 +95,30 @@ test('binding hint cache validates version/sourceHash/bindingsHash, persists acr
     assert.equal(hints.read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
     assert.equal(createNativeBindingHintCache({directory}).read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
   }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('readLocalBundle fetches loopback http origins and rejects non-loopback or unsupported schemes',async()=>{
+  const etag='"http-v1"';
+  const server=createServer((req,res)=>{
+    if(req.url!=='/main.js'){res.writeHead(404).end();return;}
+    if(req.headers['if-none-match']===etag){res.writeHead(304,{etag}).end();return;}
+    res.writeHead(200,{'content-type':'application/javascript',etag}).end('var HttpBundle=1;');
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const {port}=server.address();
+  try{
+    const fresh=await readLocalBundle(`http://127.0.0.1:${port}`);
+    assert.equal(fresh.status,200);
+    assert.equal(fresh.source,'var HttpBundle=1;');
+    assert.equal(fresh.headers.etag,etag);
+
+    const cached=await readLocalBundle(`http://127.0.0.1:${port}`,{'If-None-Match':etag});
+    assert.equal(cached.status,304);
+
+    assert.throws(()=>readLocalBundle('http://example.com'),/只支持本机界面/);
+    assert.throws(()=>readLocalBundle('https://example.com'),/只支持本机界面/);
+    assert.throws(()=>readLocalBundle('file:///tmp'),/只支持本机界面/);
+  }finally{
+    await new Promise(resolve=>server.close(resolve));
+  }
 });
