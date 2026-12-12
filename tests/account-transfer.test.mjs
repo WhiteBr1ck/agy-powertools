@@ -137,6 +137,21 @@ function fixture(t) {
     active: () => active, launch: () => launch, launchCount: () => launchCount, blockRelaunch: () => { blockedRelaunch = true; } };
 }
 
+test('an unreadable account list prevents imports from creating or replacing saved credentials', context => {
+  const { dir, saved, importCredential, active } = fixture(context);
+  const path = join(dir, 'accounts.json');
+  const before = new Map(saved);
+  const login = active();
+  const truncated = '{"accounts":[';
+  writeFileSync(path, truncated);
+  for (const email of [alpha, beta]) {
+    assert.throws(() => importCredential(email, tokenB), { code: 'ACCOUNTS_UNREADABLE' });
+  }
+  assert.deepEqual(saved, before);
+  assert.equal(active(), login);
+  assert.equal(readFileSync(path, 'utf8'), truncated);
+});
+
 test('import adds or updates the same vault account and leaves the live login untouched', t => {
   const f = fixture(t);
   const before = f.active();
