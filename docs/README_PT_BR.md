@@ -318,6 +318,19 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.20.5
+
+**Correções**
+- **accounts** Contas e notas são preservadas se a lista de contas não puder ser lida (#581, #600)
+- **native** Corrigidas reconexões contínuas em janelas abertas por muito tempo (#572)
+- **macOS / Linux** Corrigidas falhas de ativação em segundo plano e janelas inesperadas após atualizações no macOS e Linux (#584)
+- **update** Desativar as verificações cancela instalações automáticas pendentes. As preferências são sincronizadas entre janelas e há menos avisos falsos de falha (#582)
+- **composer** A edição de mensagens anteriores mantém referências a arquivos e quebras de linha sem sobrescrever rascunhos se o reenvio falhar (#579)
+- **progress** Ferramentas paralelas em execução continuam visíveis e os erros e tarefas do turno anterior são removidos (#576)
+- **usage** Incluídas sessões das novas versões do Orca e corrigidos nomes de modelos e detalhes de uso anteriores (#583, #598, #599)
+- **translation** Traduções pendentes não voltam a preencher o cache depois da limpeza (#578)
+- **ui** Os números do rodapé ficam estáveis, a barra lateral segue a cor do tema e as estatísticas usam o tamanho de texto do menu nativo (#569, #596, #601)
+
 ### v2.20.4
 
 **Correções**
@@ -328,6 +341,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 **Correções**
 - **codex** O Codex da Microsoft Store não aparece mais como não instalado quando a detecção demora demais (#568)
 - **update** As atualizações pelo app não falham mais sempre com o aviso de que já há uma atualização em andamento (#475)
+
+<details>
+<summary>v2.20.2 / v2.20.0</summary>
 
 ### v2.20.2
 
@@ -374,6 +390,8 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **ui** Alinha o selo `[Tab]` e o botão de atualizar (PR #451), uniformiza a fonte de Modelo real e melhora a correspondência de Markdown na previsão de intenção (#458)
 - **sidecar** Adiciona carimbos de data/hora aos registros de status (#453), evita alterar atalhos quando desativado e inclui aviso da FAQ na troca automática de conta (#444)
 - **ssh** Aumenta o intervalo após falha de autenticação SSH para 5 minutos com orientação mais clara para chaves sem senha (#463)
+
+</details>
 
 <details>
 <summary>Histórico Beta do v2.20.0 (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>

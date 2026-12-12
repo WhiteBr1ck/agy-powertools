@@ -318,6 +318,19 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.20.5
+
+**Fehlerbehebungen**
+- **accounts** Gespeicherte Konten und Notizen bleiben bei Lesefehlern erhalten (#581, #600)
+- **native** Wiederholte Verbindungsabbrüche bei lange geöffneten Fenstern behoben (#572)
+- **macOS / Linux** Probleme mit dem Hintergrundstart und unerwartet geöffneten Fenstern nach Updates unter macOS und Linux behoben (#584)
+- **update** Das Abschalten der Updateprüfung stoppt ausstehende automatische Installationen. Einstellungen werden zwischen Fenstern abgeglichen und Fehlmeldungen reduziert (#582)
+- **composer** Geänderte Dateiverweise und Zeilenumbrüche bleiben erhalten. Fehlgeschlagene Sendeversuche überschreiben keine Entwürfe mehr (#579)
+- **progress** Parallel laufende Werkzeuge bleiben sichtbar, Fehler und Aufgaben der vorigen Runde verschwinden (#576)
+- **usage** Sitzungen neuer Orca-Versionen werden erfasst. Frühere Modellnamen und Nutzungsdetails werden korrekt angezeigt (#583, #598, #599)
+- **translation** Laufende Übersetzungen füllen den geleerten Cache nicht mehr auf (#578)
+- **ui** Stabile Zahlenbreiten in der Fußleiste, korrekte Akzentfarbe in der Seitenleiste und Menüschriftgröße für Statistiken (#569, #596, #601)
+
 ### v2.20.4
 
 **Fehlerbehebungen**
@@ -328,6 +341,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 **Fehlerbehebungen**
 - **codex** Codex aus dem Microsoft Store wird nicht mehr als nicht installiert gemeldet, wenn die Erkennung zu lange dauert (#568)
 - **update** In-App-Updates scheitern nicht mehr dauerhaft mit der Meldung, dass bereits ein Update läuft (#475)
+
+<details>
+<summary>v2.20.2 / v2.20.0</summary>
 
 ### v2.20.2
 
@@ -374,6 +390,8 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **ui** Richtet `[Tab]`-Badge und Refresh-Symbol aus (PR #451), gleicht die Schriftgröße für „Tatsächliches Modell“ an und verbessert den Markdown-Kontextabgleich (#458)
 - **sidecar** Zeitstempel für Statusprotokolle (#453), keine Launcher-Änderung im deaktivierten Zustand und FAQ-Risikohinweis beim automatischen Kontowechsel (#444)
 - **ssh** Verlängert die Wartezeit nach SSH-Anmeldefehlern auf 5 Minuten mit klarem Hinweis zur schlüsselbasierten Anmeldung (#463)
+
+</details>
 
 <details>
 <summary>v2.20.0 Beta-Verlauf (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>
