@@ -12,7 +12,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName} from '../lib/package.mjs';
-import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath,recoverInterruptedInstall,removeTreeEntries} from '../lib/lifecycle.mjs';
+import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath,recoverInterruptedInstall,removeTreeEntries,repairInstalledWakeupHook} from '../lib/lifecycle.mjs';
 import {runUpdateJob,runUpdateWorkerCli,updateStatus,updateState,startUpdate} from '../lib/update-manager.mjs';
 import {serveRuntime,stopRuntimes,waitForRuntime,runtimeRecords} from '../lib/runtime-control.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
@@ -141,6 +141,82 @@ test('Issue #554: a macOS hook run by the Electron helper sets ELECTRON_RUN_AS_N
   const config = JSON.parse(readFileSync(join(s.paths.installed, 'hooks.json'), 'utf8'));
   const { command } = config['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0];
   assert.ok(command.startsWith(`ELECTRON_RUN_AS_NODE=1 '${execPath}' `), command);
+});
+
+test('reinstalling over a legacy unprefixed Electron wakeup hook re-patches hooks.json and preserves custom wrappers', async t => {
+  const s = sandbox();
+  t.after(s.clean);
+  const source = join(s.root, 'legacy-installed');
+  writePackage(original, source);
+
+  const staleHooksPath = join(source, 'hooks.json');
+  const staleConfig = JSON.parse(readFileSync(staleHooksPath, 'utf8'));
+  staleConfig['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command =
+    "'/opt/antigravity/antigravity' '/tmp/stale/scripts/external-worker-hook.mjs'";
+  writeFileSync(staleHooksPath, JSON.stringify(staleConfig, null, 2) + '\n');
+
+  await installPlugin({ source, home: s.home, stop, platform: 'linux', execPath: '/opt/antigravity/antigravity' });
+  const repairedBytes = readFileSync(join(s.paths.installed, 'hooks.json'));
+  const repairedConfig = JSON.parse(repairedBytes.toString('utf8'));
+  const scriptPath = join(s.paths.installed, 'scripts', 'external-worker-hook.mjs');
+  assert.equal(
+    repairedConfig['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command,
+    `ELECTRON_RUN_AS_NODE=1 '/opt/antigravity/antigravity' '${scriptPath}'`
+  );
+  const receipt = JSON.parse(readFileSync(join(s.paths.installed, '.agy-install.json'), 'utf8'));
+  assert.equal(receipt.files.find(file => file.path === 'hooks.json').sha256, sha256(repairedBytes));
+
+  // Explicit non-managed wrapper commands should not be overwritten on reinstall.
+  staleConfig['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = '/usr/local/bin/custom-wrapper';
+  writeFileSync(staleHooksPath, JSON.stringify(staleConfig, null, 2) + '\n');
+  await installPlugin({ source, home: s.home, stop, platform: 'linux', execPath: '/usr/bin/node' });
+  const customConfig = JSON.parse(readFileSync(join(s.paths.installed, 'hooks.json'), 'utf8'));
+  assert.equal(customConfig['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command, '/usr/local/bin/custom-wrapper');
+});
+
+test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy updaters and stays idempotent', async t => {
+  for (const [platform, exe] of [
+    ['linux', '/opt/antigravity/antigravity'],
+    ['darwin', "/Applications/Antigravity.app/Contents/Frameworks/Antigravity's Helper.app/Contents/MacOS/Antigravity Helper"]
+  ]) {
+    await t.test(platform, async t => {
+      const s = sandbox();
+      t.after(s.clean);
+      await installPlugin({ bundle: original, home: s.home, stop, platform, execPath: '/usr/bin/node' });
+
+      const hooksPath = join(s.paths.installed, 'hooks.json');
+      const scriptPath = join(s.paths.installed, 'scripts', 'external-worker-hook.mjs');
+      const quotedExe = `'${exe.replaceAll("'", "'\\''")}'`;
+      const quotedScript = `'${scriptPath.replaceAll("'", "'\\''")}'`;
+      const cfg = JSON.parse(readFileSync(hooksPath, 'utf8'));
+      cfg['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = `${quotedExe} ${quotedScript}`;
+      writeFileSync(hooksPath, JSON.stringify(cfg, null, 2) + '\n');
+
+      const first = repairInstalledWakeupHook({ installDir: s.paths.installed, platform });
+      assert.equal(first.repaired, true);
+      assert.equal(first.command, `ELECTRON_RUN_AS_NODE=1 ${quotedExe} ${quotedScript}`);
+
+      const repairedBytes = readFileSync(hooksPath);
+      const repairedCfg = JSON.parse(repairedBytes.toString('utf8'));
+      assert.equal(repairedCfg['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command, first.command);
+      const receipt = JSON.parse(readFileSync(join(s.paths.installed, '.agy-install.json'), 'utf8'));
+      assert.equal(receipt.files.find(file => file.path === 'hooks.json').sha256, sha256(repairedBytes));
+
+      const second = repairInstalledWakeupHook({ installDir: s.paths.installed, platform });
+      assert.equal(second.repaired, false);
+      assert.equal(second.reason, 'already-valid');
+    });
+  }
+
+  // Healthy node commands and git checkouts must be left untouched.
+  const s = sandbox();
+  t.after(s.clean);
+  await installPlugin({ bundle: original, home: s.home, stop, platform: 'linux', execPath: '/usr/bin/node' });
+  const healthy = repairInstalledWakeupHook({ installDir: s.paths.installed, platform: 'linux' });
+  assert.equal(healthy.repaired, false);
+  assert.equal(healthy.reason, 'already-valid');
+  assert.equal(repairInstalledWakeupHook({ installDir: resolve('.'), platform: 'linux' }).reason, 'source-destination');
+  assert.equal(repairInstalledWakeupHook({ installDir: s.paths.installed, platform: 'win32' }).reason, 'non-posix');
 });
 
 test('install replaces obsolete files, preserves settings and other plugins, and records a usable backup',async()=>{
