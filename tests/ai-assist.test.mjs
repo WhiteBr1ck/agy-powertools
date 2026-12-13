@@ -1952,7 +1952,8 @@ test('Issue #524: reasoning-only streams retry once and empty translations never
     dataDir: dir,
     fetcher: async (_url, init) => {
       const body = JSON.parse(init.body);
-      const source = body.messages.find(message => message.role === 'user').content;
+      // Thinking traces reach the model inside <source_text>, so unwrap before matching.
+      const source = body.messages.find(message => message.role === 'user').content.replace(/^<source_text>|<\/source_text>$/g, '');
       requests.push([source, body.stream]);
       if (body.stream) {
         return makeWebStreamResponse([
