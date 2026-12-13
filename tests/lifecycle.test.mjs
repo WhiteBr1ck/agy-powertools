@@ -36,7 +36,9 @@ function variant(version){const copy=structuredClone(original);copy.version=vers
   const bytes=Buffer.from(text);file.data=bytes.toString('base64');file.sha256=sha256(bytes);
 }return validatePackage(copy);}
 const older=variant('2.11.0'),newer=variant('2.14.0');
-function sandbox(prefix = 'agy-lifecycle-'){const root=mkdtempSync(join(tmpdir(),prefix)),home=join(root,'home'),paths=installationPaths(home);mkdirSync(join(paths.root,'config'),{recursive:true});atomicJson(paths.config,{plugins:{other:{enabled:true}},userSettings:{language:'zh-CN'},sidecars:{'other/tool':{keep:true}}});return{root,home,paths,clean:()=>removeTreeEntries(root)};}
+// Canonicalize the sandbox root: macOS tmpdir (/var -> /private/var) is a symlink, and the
+// source-self-copy guard compares realpathSync(source) with the raw install destination.
+function sandbox(prefix = 'agy-lifecycle-'){const root=realpathSync(mkdtempSync(join(tmpdir(),prefix))),home=join(root,'home'),paths=installationPaths(home);mkdirSync(join(paths.root,'config'),{recursive:true});atomicJson(paths.config,{plugins:{other:{enabled:true}},userSettings:{language:'zh-CN'},sidecars:{'other/tool':{keep:true}}});return{root,home,paths,clean:()=>removeTreeEntries(root)};}
 function writeGitMarker(path, kind) {
   mkdirSync(dirname(path), { recursive: true });
   if (kind === 'gitfile') { writeFileSync(path, 'gitdir: ../dotfiles/.git/modules/gemini\n'); return; }
