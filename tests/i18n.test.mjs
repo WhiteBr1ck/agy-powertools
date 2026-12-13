@@ -3978,8 +3978,8 @@ test('External ACP discovery UI strings localize across all 13 languages without
     ['外部 ACP', 'External ACP'],
     ['合并统计外部 Antigravity ACP 用量', 'Merge external Antigravity ACP usage'],
     [
-      '默认关闭。自动发现本机 T3 Code、Orca、Zed、OpenCode 等外部 Antigravity ACP 客户端，只读读取本地登录邮箱自动计入对应账号额度。',
-      'Off by default. Auto-discovers local Antigravity ACP clients (T3 Code, Orca, Zed, OpenCode, etc.) and reads local login email offline to include them in each account quota calculation.'
+      '默认关闭。自动发现本机 T3 Code、Orca、Kettu、Zed、OpenCode 等外部 Antigravity ACP 客户端，只读读取本地登录邮箱自动计入对应账号额度。',
+      'Off by default. Auto-discovers local Antigravity ACP clients (T3 Code, Orca, Kettu, Zed, OpenCode, etc.) and reads local login email offline to include them in each account quota calculation.'
     ],
     ['已发现的外部 ACP 来源', 'Discovered external ACP sources'],
     ['自定义目录', 'Custom directory'],
