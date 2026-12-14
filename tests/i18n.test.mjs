@@ -605,7 +605,7 @@ test('Settings translations and editable placeholders follow language changes an
   const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, MutationObserver: class { observe() {} disconnect() {} }, __agyToZhTw: toZhTw });
   vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
   for (const [english, simplified, traditional] of [
-    ['Search shortcuts...', '搜索快捷键...', '搜尋快速鍵...'],
+    ['Search shortcuts...', '搜索快捷键…', '搜尋快速鍵…'],
     ['Settings for conversations outside of projects', '未关联项目的会话设置', '未關聯專案的會話設定'],
     ['Hide breakdown', '隐藏明细', '隱藏明細'],
     ['Notification settings', '通知设置', '通知設定'],
@@ -614,7 +614,7 @@ test('Settings translations and editable placeholders follow language changes an
     assert.equal(context.__agyI18n.t(english, 'zh-CN'), simplified);
     assert.equal(context.__agyI18n.t(english, 'zh-TW'), traditional);
   }
-  for (const [language, expected] of [['zh-CN', '搜索快捷键...'], ['zh-TW', '搜尋快速鍵...'], ['en', 'Search shortcuts...']]) {
+  for (const [language, expected] of [['zh-CN', '搜索快捷键…'], ['zh-TW', '搜尋快速鍵…'], ['en', 'Search shortcuts...']]) {
     context.__agyLocalization.apply(language, false);
     for (const field of fields) assert.equal(field.getAttribute('placeholder'), expected);
   }
@@ -657,7 +657,7 @@ test('attribute localization preserves dynamic React title/placeholder updates w
   vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
   context.__agyLocalization.apply('zh-CN', false);
   assert.equal(btn.getAttribute('title'), '隐藏明细');
-  assert.equal(btn.getAttribute('placeholder'), '搜索快捷键...');
+  assert.equal(btn.getAttribute('placeholder'), '搜索快捷键…');
 
   // Simulate React updating title to another translatable string and placeholder to an untranslated dynamic value
   btn.setAttribute('title', 'Notification settings');
@@ -2560,7 +2560,7 @@ test('localizer and MutationObserver skip [data-agy-ext-root] companion plugins 
   assert.equal(extAttrEl.getAttribute('title'), 'Settings');
   assert.equal(noTranslateAttrEl.getAttribute('placeholder'), 'Search shortcuts...');
   assert.equal(noTranslateAttrEl.getAttribute('title'), 'Settings');
-  assert.equal(normalAttrEl.getAttribute('placeholder'), '搜索快捷键...');
+  assert.equal(normalAttrEl.getAttribute('placeholder'), '搜索快捷键…');
   assert.equal(normalAttrEl.getAttribute('title'), '设置');
 
   // tAttr also skips [data-agy-ext-root] and [translate="no"]
@@ -3328,7 +3328,7 @@ test('project and link menus localize across all packs without changing response
   observerCallback([{ type: 'childList', target: response, addedNodes: [popup] }]);
   assert.equal(linkItems[0].textContent, '打开方式');
   assert.equal(linkItems[2].textContent, '内置浏览器（默认）');
-  assert.equal(linkItems.at(-1).textContent, '在侧栏中打开');
+  assert.equal(linkItems.at(-1).textContent, '在侧面板中打开');
   assert.equal(getLocalePack('de').entries['Open in Side Panel'], 'Im Seitenpanel öffnen');
 
   for (const language of SUPPORTED_LANGUAGES) {
@@ -3450,7 +3450,7 @@ test('home copy is localized in all supported languages and preserves names, pro
     ['Bring over my setup from other Agentic Developer Tools', '從其他 AI 開發工具導入配置'],
     ['Check a BigQuery table for anomalies', '檢查 BigQuery 資料表中的異常'],
     ['Build a dashboard from my sheet', '根據表格構建資料看板'],
-    ['Analyze user trends and retention cohorts', '分析使用者趨勢與留存隊列'],
+    ['Analyze user trends and retention cohorts', '分析使用者趨勢與同期群留存'],
     ['Query research databases for recent papers on a topic', '檢索科研資料庫獲取該主題最新論文'],
     ['Explore the proteins behind our 24-hour body clock.', '探索調控人體 24 小時生物鐘的蛋白質。'],
     ['Predict the functional impact of a genomic variant', '預測基因組變異的功能影響'],
@@ -3633,7 +3633,7 @@ test('TreeWalker with SHOW_ELEMENT translates nested input placeholders while sk
   });
   vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), ctx);
   assert.equal(searchSettings.getAttribute('placeholder'), '搜索设置');
-  assert.equal(searchShortcuts.getAttribute('placeholder'), '搜索快捷键...');
+  assert.equal(searchShortcuts.getAttribute('placeholder'), '搜索快捷键…');
   assert.equal(enterApiKey.getAttribute('placeholder'), '输入 API 密钥');
 
   // Mutations inside [data-agy-powertools-root] must be skipped completely without walking or scanning.
@@ -4443,4 +4443,115 @@ test('Issue #614: custom-i18n.json overrides home screen greetings and suggestio
   loc.apply('zh-CN', false, true);
   assert.equal(nodes[3].nodeValue, '每日加油');
   assert.equal(nodes[0].nodeValue, '欢迎回来，Alice。要从哪里继续？');
+});
+
+test('native zh-CN/zh-TW localization resolves Type/Requests conflicts, scopes ambiguous bare labels, and refines phrasing', () => {
+  const makeEl = (tag, role = '') => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      childNodes: [],
+      parentElement: null,
+      matches(sel) {
+        const parts = sel.split(',').map(s => s.trim());
+        return parts.some(p => {
+          if (p === tag) return true;
+          if (role && p === `[role="${role}"]`) return true;
+          return false;
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches?.(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+    };
+    return el;
+  };
+  const makeText = (text, parent) => {
+    const node = { nodeType: 3, nodeValue: text, isConnected: true, parentElement: parent };
+    parent.childNodes.push(node);
+    return node;
+  };
+
+  // 1. Contextual "Type /plan and select ... to have the agent generate a plan." vs table header "Type"
+  const planParagraph = makeEl('p');
+  const typeVerbNode = makeText('Type', planParagraph);
+  makeText(' /plan ', planParagraph);
+  makeText('and select', planParagraph);
+  makeText(' Plan ', planParagraph);
+  makeText('to have the agent generate a plan.', planParagraph);
+
+  const typeHeaderEl = makeEl('th');
+  const typeNounNode = makeText('Type', typeHeaderEl);
+
+  // 2. Ambiguous bare labels: plain text span vs interactive button/tab
+  const plainSpan = makeEl('span');
+  const plainPlan = makeText('Plan', plainSpan);
+  const plainWeekly = makeText('Weekly', plainSpan);
+  const plainLatest = makeText('Latest', plainSpan);
+
+  const tabButton = makeEl('button', 'tab');
+  const btnPlan = makeText('Plan', tabButton);
+  const btnWeekly = makeText('Weekly', tabButton);
+  const btnLatest = makeText('Latest', tabButton);
+
+  const nodes = [typeVerbNode, typeNounNode, plainPlan, plainWeekly, plainLatest, btnPlan, btnWeekly, btnLatest];
+  const doc = {
+    nodeType: 9,
+    body: makeEl('body'),
+    createTreeWalker() {
+      let i = 0;
+      return { nextNode: () => nodes[i++] || null };
+    },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const { t } = context.__agyI18n;
+
+  // Type conflict resolved contextually
+  assert.equal(typeVerbNode.nodeValue, '键入');
+  assert.equal(typeNounNode.nodeValue, '类型');
+
+  // Ambiguous bare words stay untouched in plain text, translate inside controls
+  assert.equal(plainPlan.nodeValue, 'Plan');
+  assert.equal(plainWeekly.nodeValue, 'Weekly');
+  assert.equal(plainLatest.nodeValue, 'Latest');
+  assert.equal(btnPlan.nodeValue, '套餐');
+  assert.equal(btnWeekly.nodeValue, '周配额');
+  assert.equal(btnLatest.nodeValue, '跳到最新');
+
+  // Restoring to English reverts contextual Type cleanly
+  context.__agyLocalization.apply('en', false);
+  assert.equal(typeVerbNode.nodeValue, 'Type');
+  assert.equal(typeNounNode.nodeValue, 'Type');
+
+  // Requests conflict resolved while keeping reverse lookup for Powertools "请求事件"
+  assert.equal(t('Requests', 'zh-CN'), '请求');
+  assert.equal(t('请求事件', 'en'), 'Requests');
+  assert.equal(t('请求事件', 'zh-TW'), '請求事件');
+
+  // Refined mistranslations and unified terminology
+  assert.equal(t('Execute URLs', 'zh-CN'), '操作网址');
+  assert.equal(t('Plain view', 'zh-CN'), '常规视图');
+  assert.equal(t('Return to Inbox', 'zh-CN'), '移回收件箱');
+  assert.equal(t('Refresh prices', 'zh-CN'), '刷新价格');
+  assert.equal(t('Fit the whole swarm', 'zh-CN'), '完整显示整个蜂群');
+  assert.equal(t('Toggle Model Selector', 'zh-CN'), '切换模型选择器');
+  assert.equal(t('Open in Side Panel', 'zh-CN'), '在侧面板中打开');
+  assert.equal(t('Toggle Side Panel', 'zh-CN'), '切换侧面板');
+  assert.equal(t('Voice Speed', 'zh-CN'), '语速');
+  assert.equal(t('Save audio recordings', 'zh-CN'), '保存录音');
+  assert.equal(t('5H limit', 'zh-CN'), '5 小时限额');
+  assert.equal(t('Refresh credentials', 'zh-CN'), '刷新凭据');
+  assert.equal(t('to use Gemini models at API pricing for chats in Antigravity.', 'zh-CN'), '即可按 API 价格在 Antigravity 的会话中使用 Gemini 模型。');
 });
