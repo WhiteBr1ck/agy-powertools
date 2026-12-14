@@ -147,7 +147,7 @@ function createEl(tag = 'div', attrs = {}, text = '') {
   return el;
 }
 
-async function mountConversation({ bodyChildren, turns, fiberFor, language = 'zh-CN', displayFor = () => 'flex' }) {
+async function mountConversation({ bodyChildren, turns, statesById = null, fiberFor, composerCascadeIdFor = null, language = 'zh-CN', displayFor = () => 'flex' }) {
   const head = createEl('head');
   const body = createEl('body');
   const html = createEl('html');
@@ -209,7 +209,8 @@ async function mountConversation({ bodyChildren, turns, fiberFor, language = 'zh
       wrap: el => el,
       installPage: () => true,
       onEditChange: () => () => {},
-      fiber: el => fiberFor(el)
+      fiber: el => fiberFor(el),
+      ...(composerCascadeIdFor ? { composerCascadeId: el => composerCascadeIdFor(el) } : {})
     },
     __agyInitialSettings: {
       enabled: true,
@@ -232,9 +233,11 @@ async function mountConversation({ bodyChildren, turns, fiberFor, language = 'zh
             language
           });
         } else if (req.method === 'state') {
-          receive(req.id, {
-            conversationId: 'conv-footer',
-            turns,
+          const reqCid = req.conversationId || 'conv-footer';
+          const customState = statesById && Object.hasOwn(statesById, reqCid) ? statesById[reqCid] : null;
+          receive(req.id, customState || {
+            conversationId: reqCid,
+            turns: reqCid === 'conv-footer' ? turns : [],
             requests: []
           });
         } else {
@@ -556,5 +559,106 @@ test('Vietnamese WORKED_RE ("Đã xử lý") and UPDATES_RE ("cập nhật") mat
   assert.equal(mainSpan.textContent, '用时 12秒 3 条进度');
   assert.equal(updSpan.textContent, '');
   assert.doesNotMatch(mainSpan.textContent, /[\u00b7\u2022\u2027\u30fb]/);
+  env.dispose();
+});
+
+test('side-question tab renders ResponseTurnMeta from its own conversation state and skips branch actions', async () => {
+  const mainTurn = createEl('div', { 'data-turn-content': '' });
+  const mainResp = createEl('div', { 'data-testid': 'agent-response' });
+  const mainActionRow = createEl('div', { class: 'flex items-center' });
+  mainActionRow.append(
+    createEl('button', { 'aria-label': 'Copy' }),
+    createEl('button', { 'aria-label': 'Good response' })
+  );
+  mainTurn.append(mainResp, mainActionRow);
+
+  const sideTab = createEl('div', {
+    'data-testid': 'side-question-tab-conversation',
+    'data-cascade-id': 'side-conv-1'
+  });
+  const sideTurnWrap = createEl('div', { 'data-turn-content': '' });
+  const sideResp = createEl('div', { 'data-testid': 'agent-response' });
+  const sideActionRow = createEl('div', { class: 'flex items-center' });
+  sideActionRow.append(createEl('button', { 'aria-label': 'Copy' }));
+  sideTurnWrap.append(sideResp, sideActionRow);
+  sideTab.append(sideTurnWrap);
+
+  const mainTurnData = { ...makeTurn(1, 1, 5), shortModel: 'MainModel', cacheHitPercent: 91 };
+  const sideTurnData = { ...makeTurn(1, 1, 3), shortModel: 'SideModel', cacheHitPercent: 77, totalInputTokens: 4200, outputTokens: 210, costUsd: 0.02 };
+
+  const env = await mountConversation({
+    bodyChildren: [mainTurn, sideTab],
+    turns: [mainTurnData],
+    statesById: {
+      'conv-footer': { conversationId: 'conv-footer', turns: [mainTurnData], requests: [] },
+      'side-conv-1': { conversationId: 'side-conv-1', turns: [sideTurnData], requests: [] }
+    },
+    fiberFor: el => {
+      if (el === mainResp || el === sideResp) return responseFiber(1);
+      return null;
+    }
+  });
+
+  // Main response mounts both actions and main turn meta
+  assert.equal(mainActionRow.querySelectorAll('[data-agy-powertools-root="response-actions"]').length, 1);
+  const mainMeta = mainActionRow.querySelectorAll('[data-agy-powertools-root="turn-meta"]');
+  assert.equal(mainMeta.length, 1);
+  assert.equal(mainMeta[0]._rendered.props.turn.shortModel, 'MainModel');
+
+  // Side-question response mounts its own turn meta and never injects response-actions
+  assert.equal(sideActionRow.querySelectorAll('[data-agy-powertools-root="response-actions"]').length, 0);
+  const sideMeta = sideActionRow.querySelectorAll('[data-agy-powertools-root="turn-meta"]');
+  assert.equal(sideMeta.length, 1);
+  assert.equal(sideMeta[0]._rendered.props.turn.shortModel, 'SideModel');
+  assert.equal(sideMeta[0]._rendered.props.turn.cacheHitPercent, 77);
+  assert.equal(sideMeta[0]._rendered.props.standalone, false);
+  env.dispose();
+});
+
+test('side-question tab without native action row falls back to response container and isolates unresolved side tabs', async () => {
+  const sideTab = createEl('div', {
+    'data-testid': 'side-question-tab-conversation',
+    'data-cascade-id': 'side-conv-fallback'
+  });
+  const sideResp = createEl('div', { 'data-testid': 'agent-response' });
+  sideTab.append(sideResp);
+
+  const unresolvedTab = createEl('div', { 'data-testid': 'side-question-tab-conversation' });
+  const unresolvedResp = createEl('div', { 'data-testid': 'agent-response' });
+  unresolvedTab.append(unresolvedResp);
+
+  const mainTurnData = { ...makeTurn(1, 1, 5), shortModel: 'MainModel' };
+  const sideTurnData = { ...makeTurn(1, 2, 4), shortModel: 'SideFallbackModel', cacheHitPercent: 64 };
+
+  let sideFiberReads = 0;
+  const env = await mountConversation({
+    bodyChildren: [sideTab, unresolvedTab],
+    turns: [mainTurnData],
+    statesById: {
+      'conv-footer': { conversationId: 'conv-footer', turns: [mainTurnData], requests: [] },
+      'side-conv-fallback': { conversationId: 'side-conv-fallback', turns: [sideTurnData], requests: [] }
+    },
+    fiberFor: el => {
+      if (el === sideResp) { sideFiberReads++; return responseFiber(2); }
+      if (el === unresolvedResp) return responseFiber(1);
+      return null;
+    }
+  });
+
+  // Fallback mounts directly inside sideResp with standalone=true
+  const sideMeta = sideResp.querySelectorAll('[data-agy-powertools-root="turn-meta"]');
+  assert.equal(sideMeta.length, 1);
+  assert.equal(sideMeta[0].parentElement, sideResp);
+  assert.equal(sideMeta[0]._rendered.props.turn.shortModel, 'SideFallbackModel');
+  assert.equal(sideMeta[0]._rendered.props.standalone, true);
+
+  // Subsequent mutation mounts hit responseDoneCache
+  const readsAfterInitial = sideFiberReads;
+  env.triggerMutationMount();
+  env.triggerMutationMount();
+  assert.equal(sideFiberReads, readsAfterInitial);
+
+  // Unresolved side tab must NOT fall back to main conversation turns
+  assert.equal(unresolvedResp.querySelectorAll('[data-agy-powertools-root="turn-meta"]').length, 0);
   env.dispose();
 });
