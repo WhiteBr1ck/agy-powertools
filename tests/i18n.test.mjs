@@ -544,14 +544,23 @@ test('custom-i18n.json overrides built-in Chinese entries (including keeping Eng
     assert.equal(t('My Custom Skill Description', 'zh-CN'), '我的自定义技能说明');
     assert.equal(t('My Custom Skill Description', 'zh-TW'), '我的自訂技能說明');
     // Issue #409: natural developer Git terms (avoid awkward over-translations)
-    assert.equal(t('Local Checkout', 'zh-CN'), '当前检出');
-    assert.equal(t('Worktree', 'zh-CN'), 'Worktree');
-    assert.equal(t('New Worktree', 'zh-CN'), '新建 Worktree');
-    assert.equal(t('Fork in New Git Worktree', 'zh-CN'), '在新 Git Worktree 创建分支');
-    assert.equal(t('View diff', 'zh-CN'), '查看 Diff');
-    assert.equal(t('Open Diff', 'zh-CN'), '打开 Diff');
-    assert.equal(t('Toggle file diff', 'zh-CN'), '切换文件 Diff');
-    assert.equal(t('File Diff Comments', 'zh-CN'), 'Diff 评论');
+    assert.equal(t('Local Checkout', 'zh-CN'), '当前工作目录');
+    assert.equal(t('Local Checkout', 'zh-TW'), '目前工作目錄');
+    assert.equal(t('Worktree', 'zh-CN'), '工作树');
+    assert.equal(t('New Worktree', 'zh-CN'), '新建工作树');
+    assert.equal(t('New Worktree', 'zh-TW'), '新增工作樹');
+    assert.equal(t('Run in a new worktree', 'zh-CN'), '在新工作树中运行');
+    assert.equal(t('Run in a new worktree', 'zh-TW'), '在新工作樹中執行');
+    assert.equal(t('Fork Conversation', 'zh-CN'), '创建会话分支');
+    assert.equal(t('Branch to new chat', 'zh-CN'), '从此处新建会话');
+    assert.equal(t('Branch to new chat', 'zh-TW'), '從此處新增會話');
+    assert.equal(t('Conversation Forked', 'zh-CN'), '已创建会话分支');
+    assert.equal(t('Fork in New Git Worktree', 'zh-CN'), '在新工作树中创建会话分支');
+    assert.equal(t('View diff', 'zh-CN'), '查看差异');
+    assert.equal(t('Open Diff', 'zh-CN'), '打开差异视图');
+    assert.equal(t('Toggle file diff', 'zh-CN'), '显示或隐藏文件差异');
+    assert.equal(t('Toggle file diff', 'zh-TW'), '顯示或隱藏檔案差異');
+    assert.equal(t('File Diff Comments', 'zh-CN'), '文件差异评论');
     // Built-in slash command descriptions from Issue #68
     assert.equal(t('Ask a quick question without interrupting the main conversation.', 'zh-CN'), '发起侧边对话，不打断主对话。');
     assert.equal(t('Run until the specified goal is completely finished.', 'zh-CN'), '持续执行，直到指定目标完全达成。');
