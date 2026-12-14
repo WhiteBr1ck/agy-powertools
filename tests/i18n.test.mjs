@@ -4376,6 +4376,129 @@ test('Antigravity 2.39+ Electron native OS context menu hook localizes link and 
   ctx.__agyPowertools.dispose();
   assert.equal(ctx.__agyScopeHooks.trb, origTrb, 'dispose must restore original trb hook');
 });
+test('native zh-CN/zh-TW localization resolves Type/Requests conflicts, scopes ambiguous bare labels, and refines phrasing', () => {
+  const makeEl = (tag, role = '') => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      childNodes: [],
+      parentElement: null,
+      matches(sel) {
+        const parts = sel.split(',').map(s => s.trim());
+        return parts.some(p => {
+          if (p === tag) return true;
+          if (role && p === `[role="${role}"]`) return true;
+          return false;
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches?.(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+    };
+    return el;
+  };
+  const makeText = (text, parent) => {
+    const node = { nodeType: 3, nodeValue: text, isConnected: true, parentElement: parent };
+    parent.childNodes.push(node);
+    return node;
+  };
+
+  // 1. Contextual "Type /plan and select ... to have the agent generate a plan." vs table header "Type"
+  const planParagraph = makeEl('p');
+  const typeSpan = makeEl('span');
+  typeSpan.parentElement = planParagraph;
+  planParagraph.childNodes.push(typeSpan);
+  const typeVerbNode = makeText('Type', typeSpan);
+  makeText(' /plan ', planParagraph);
+  makeText('and select', planParagraph);
+  makeText(' Plan ', planParagraph);
+  makeText('to have the agent generate a plan.', planParagraph);
+
+  const typeHeaderEl = makeEl('th');
+  const typeNounNode = makeText('Type', typeHeaderEl);
+
+  // 2. Ambiguous bare labels: plain text span vs interactive button/tab
+  const plainSpan = makeEl('span');
+  const plainPlan = makeText('Plan', plainSpan);
+  const plainWeekly = makeText('Weekly', plainSpan);
+  const plainLatest = makeText('Latest', plainSpan);
+
+  const tabButton = makeEl('button', 'tab');
+  const btnPlan = makeText('Plan', tabButton);
+  const btnWeekly = makeText('Weekly', tabButton);
+  const btnLatest = makeText('Latest', tabButton);
+
+  const nodes = [typeVerbNode, typeNounNode, plainPlan, plainWeekly, plainLatest, btnPlan, btnWeekly, btnLatest];
+  const doc = {
+    nodeType: 9,
+    body: makeEl('body'),
+    createTreeWalker() {
+      let i = 0;
+      return { nextNode: () => nodes[i++] || null };
+    },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const { t } = context.__agyI18n;
+
+  // Type conflict resolved contextually
+  assert.equal(typeVerbNode.nodeValue, '键入');
+  assert.equal(typeNounNode.nodeValue, '类型');
+
+  // Ambiguous bare words stay untouched in plain text, translate inside controls
+  assert.equal(plainPlan.nodeValue, 'Plan');
+  assert.equal(plainWeekly.nodeValue, 'Weekly');
+  assert.equal(plainLatest.nodeValue, 'Latest');
+  assert.equal(btnPlan.nodeValue, '套餐');
+  assert.equal(btnWeekly.nodeValue, '周配额');
+  assert.equal(btnLatest.nodeValue, '跳到最新');
+
+  context.__agyLocalization.apply('zh-TW', true);
+  assert.equal(typeVerbNode.nodeValue, '鍵入');
+  assert.equal(typeNounNode.nodeValue, '類型');
+
+  context.__agyCustomI18n = { Type: '自定义' };
+  context.__agyLocalization.apply('zh-CN', true);
+  assert.equal(typeVerbNode.nodeValue, '自定义');
+  assert.equal(typeNounNode.nodeValue, '自定义');
+
+  // Restoring to English reverts contextual Type cleanly
+  context.__agyLocalization.apply('en', false);
+  assert.equal(typeVerbNode.nodeValue, 'Type');
+  assert.equal(typeNounNode.nodeValue, 'Type');
+
+  // Requests conflict resolved while keeping reverse lookup for Powertools "请求事件"
+  assert.equal(t('Requests', 'zh-CN'), '请求');
+  assert.equal(t('请求事件', 'en'), 'Requests');
+  assert.equal(t('请求事件', 'zh-TW'), '請求事件');
+
+  // Refined mistranslations and unified terminology
+  assert.equal(t('Execute URLs', 'zh-CN'), '操作网址');
+  assert.equal(t('Plain view', 'zh-CN'), '常规视图');
+  assert.equal(t('Return to Inbox', 'zh-CN'), '移回收件箱');
+  assert.equal(t('Refresh prices', 'zh-CN'), '刷新价格');
+  assert.equal(t('Fit the whole swarm', 'zh-CN'), '完整显示整个蜂群');
+  assert.equal(t('Toggle Model Selector', 'zh-CN'), '切换模型选择器');
+  assert.equal(t('Open in Side Panel', 'zh-CN'), '在侧面板中打开');
+  assert.equal(t('Toggle Side Panel', 'zh-CN'), '切换侧面板');
+  assert.equal(t('Voice Speed', 'zh-CN'), '语速');
+  assert.equal(t('Save audio recordings', 'zh-CN'), '保存录音');
+  assert.equal(t('5H limit', 'zh-CN'), '5 小时限额');
+  assert.equal(t('Refresh credentials', 'zh-CN'), '刷新凭据');
+  assert.equal(t('to use Gemini models at API pricing for chats in Antigravity.', 'zh-CN'), '即可按 API 价格在 Antigravity 的会话中使用 Gemini 模型。');
+});
+
 test('Issue #614: custom-i18n.json overrides home screen greetings and suggestions before localizeHome defaults', () => {
   const makeEl = selectors => ({
     nodeType: 1,
@@ -4443,115 +4566,4 @@ test('Issue #614: custom-i18n.json overrides home screen greetings and suggestio
   loc.apply('zh-CN', false, true);
   assert.equal(nodes[3].nodeValue, '每日加油');
   assert.equal(nodes[0].nodeValue, '欢迎回来，Alice。要从哪里继续？');
-});
-
-test('native zh-CN/zh-TW localization resolves Type/Requests conflicts, scopes ambiguous bare labels, and refines phrasing', () => {
-  const makeEl = (tag, role = '') => {
-    const el = {
-      nodeType: 1,
-      tagName: tag.toUpperCase(),
-      childNodes: [],
-      parentElement: null,
-      matches(sel) {
-        const parts = sel.split(',').map(s => s.trim());
-        return parts.some(p => {
-          if (p === tag) return true;
-          if (role && p === `[role="${role}"]`) return true;
-          return false;
-        });
-      },
-      closest(sel) {
-        let cur = this;
-        while (cur) {
-          if (cur.matches?.(sel)) return cur;
-          cur = cur.parentElement;
-        }
-        return null;
-      }
-    };
-    return el;
-  };
-  const makeText = (text, parent) => {
-    const node = { nodeType: 3, nodeValue: text, isConnected: true, parentElement: parent };
-    parent.childNodes.push(node);
-    return node;
-  };
-
-  // 1. Contextual "Type /plan and select ... to have the agent generate a plan." vs table header "Type"
-  const planParagraph = makeEl('p');
-  const typeVerbNode = makeText('Type', planParagraph);
-  makeText(' /plan ', planParagraph);
-  makeText('and select', planParagraph);
-  makeText(' Plan ', planParagraph);
-  makeText('to have the agent generate a plan.', planParagraph);
-
-  const typeHeaderEl = makeEl('th');
-  const typeNounNode = makeText('Type', typeHeaderEl);
-
-  // 2. Ambiguous bare labels: plain text span vs interactive button/tab
-  const plainSpan = makeEl('span');
-  const plainPlan = makeText('Plan', plainSpan);
-  const plainWeekly = makeText('Weekly', plainSpan);
-  const plainLatest = makeText('Latest', plainSpan);
-
-  const tabButton = makeEl('button', 'tab');
-  const btnPlan = makeText('Plan', tabButton);
-  const btnWeekly = makeText('Weekly', tabButton);
-  const btnLatest = makeText('Latest', tabButton);
-
-  const nodes = [typeVerbNode, typeNounNode, plainPlan, plainWeekly, plainLatest, btnPlan, btnWeekly, btnLatest];
-  const doc = {
-    nodeType: 9,
-    body: makeEl('body'),
-    createTreeWalker() {
-      let i = 0;
-      return { nextNode: () => nodes[i++] || null };
-    },
-    querySelectorAll: () => []
-  };
-  const context = vm.createContext({
-    document: doc,
-    NodeFilter: { SHOW_TEXT: 4 },
-    __agyToZhTw: toZhTw,
-    MutationObserver: class { observe() {} disconnect() {} }
-  });
-  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
-  const { t } = context.__agyI18n;
-
-  // Type conflict resolved contextually
-  assert.equal(typeVerbNode.nodeValue, '键入');
-  assert.equal(typeNounNode.nodeValue, '类型');
-
-  // Ambiguous bare words stay untouched in plain text, translate inside controls
-  assert.equal(plainPlan.nodeValue, 'Plan');
-  assert.equal(plainWeekly.nodeValue, 'Weekly');
-  assert.equal(plainLatest.nodeValue, 'Latest');
-  assert.equal(btnPlan.nodeValue, '套餐');
-  assert.equal(btnWeekly.nodeValue, '周配额');
-  assert.equal(btnLatest.nodeValue, '跳到最新');
-
-  // Restoring to English reverts contextual Type cleanly
-  context.__agyLocalization.apply('en', false);
-  assert.equal(typeVerbNode.nodeValue, 'Type');
-  assert.equal(typeNounNode.nodeValue, 'Type');
-
-  // Requests conflict resolved while keeping reverse lookup for Powertools "请求事件"
-  assert.equal(t('Requests', 'zh-CN'), '请求');
-  assert.equal(t('请求事件', 'en'), 'Requests');
-  assert.equal(t('请求事件', 'zh-TW'), '請求事件');
-
-  // Refined mistranslations and unified terminology
-  assert.equal(t('Execute URLs', 'zh-CN'), '操作网址');
-  assert.equal(t('Plain view', 'zh-CN'), '常规视图');
-  assert.equal(t('Return to Inbox', 'zh-CN'), '移回收件箱');
-  assert.equal(t('Refresh prices', 'zh-CN'), '刷新价格');
-  assert.equal(t('Fit the whole swarm', 'zh-CN'), '完整显示整个蜂群');
-  assert.equal(t('Toggle Model Selector', 'zh-CN'), '切换模型选择器');
-  assert.equal(t('Open in Side Panel', 'zh-CN'), '在侧面板中打开');
-  assert.equal(t('Toggle Side Panel', 'zh-CN'), '切换侧面板');
-  assert.equal(t('Voice Speed', 'zh-CN'), '语速');
-  assert.equal(t('Save audio recordings', 'zh-CN'), '保存录音');
-  assert.equal(t('5H limit', 'zh-CN'), '5 小时限额');
-  assert.equal(t('Refresh credentials', 'zh-CN'), '刷新凭据');
-  assert.equal(t('to use Gemini models at API pricing for chats in Antigravity.', 'zh-CN'), '即可按 API 价格在 Antigravity 的会话中使用 Gemini 模型。');
 });
