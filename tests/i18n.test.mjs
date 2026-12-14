@@ -689,7 +689,7 @@ test('Issue #405: current-account recovery copy and quarantine guidance render i
     ['恢复当前账号', 'Use current account'],
     ['将当前窗口账号的已保存凭据写回系统', 'Write the current window account’s saved credentials to the system'],
     ['此操作会用当前窗口账号的已保存凭据替换系统里的凭据。', 'This replaces the system credential with the saved credentials for the current window account.'],
-    ['目标账号的凭据登录到了其他账号，已自动隔离。请移除目标账号，或通过“添加账号”重新登录。', 'The saved credentials authenticated as a different account and were quarantined automatically. Remove this account or sign in again via "Add account".']
+    ['目标账号的凭据登录到了其他账号，已自动隔离。请移除目标账号，或通过“添加账号”重新登录。', 'Powertools automatically quarantined the saved credentials because they matched a different account. Remove the selected account or click "Add account" to sign in again.']
   ];
   const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
   const context = vm.createContext({
@@ -764,7 +764,7 @@ test('every pack covers the native catalog, static UI calls, and sidebar menus',
   }
   const nativeKeys = new Set([...native.map(([key])=>key),...menuLabels]);
   const basePatternRegexes = getLocalePack(packLanguages[0]).patterns.map(([pattern]) => pattern);
-  const mismatchToastEn = 'Account switch failed: still signed in to a different account. Saved credentials for this account were marked invalid. Please sign in again.';
+  const mismatchToastEn = 'You’re still signed in to a different account. Powertools marked the saved credentials for the selected account as invalid. Sign in to the selected account again.';
   const mismatchToastZh = '切号未生效：当前登录的仍是其他账号，已标记目标凭据失效，请重新登录目标账号。';
   const WORKED_RE = /^(?:Worked for\b|用时(?:\s|$)|用時(?:\s|$)|Durée\s*:|作業時間(?:\s|$)|작업 시간(?:\s|$)|Bearbeitungszeit(?:\s|$)|Tiempo de trabajo(?:\s|$)|Время работы(?:\s|$)|Đã xử lý(?:\s|$)|Trabalhou por(?:\s|$)|Çalışma\s*:|ทำงานไป(?:\s|$))/;
   const UPDATES_RE = /(?:[\u00b7\u2022\-]\s*)?(\d+)\s+(?:updates?\b|条进度|條進度|étapes?\b|件の更新|개 업데이트|Aktualisierung(?:en)?\b|actualizaci[oó]n(?:es)?\b|обновлени\S*|cập nhật\b|atualiza\u00e7(?:\u00e3o|\u00f5es)|adım\b|อัปเดต)/i;
@@ -1505,7 +1505,7 @@ test('Proxy auto-detect and long-paste attachment strings localize across all 13
     ['自动检测', '自動檢測', 'Auto-detect'],
     ['检测中…', '檢測中…', 'Detecting…'],
     ['SSH 远端窗口不支持检测本机代理', 'SSH 遠端視窗不支援檢測本機代理', 'Local proxy detection is unavailable in SSH remote windows'],
-    ['已填入已验证代理，请点击保存或重启生效', '已填入已驗證代理，請點擊儲存或重啟生效', 'Proxy settings filled in. Click Save or Relaunch to apply.'],
+    ['已填入已验证代理，请点击保存或重启生效', '已填入已驗證代理，請點擊儲存或重啟生效', 'The verified proxy settings are ready. Click Save or Relaunch to apply them.'],
     ['检测到代理需要鉴权，请补充凭据（如 user:pass@主机）后测试并保存', '檢測到代理需要鑑權，請補充憑證（如 user:pass@主機）後測試並儲存', 'Proxy requires authentication. Add credentials (e.g. user:pass@host) before testing and saving.'],
     ['检测到需要鉴权的本地代理，点击下方候选项填入并补充凭据', '檢測到需要鑑權的本機代理，點擊下方候選項填入並補充憑證', 'Detected local proxy requiring authentication. Click a candidate below to fill and add credentials.'],
     ['未检测到可用本地代理', '未檢測到可用本機代理', 'No working local proxy detected'],
@@ -1516,7 +1516,7 @@ test('Proxy auto-detect and long-paste attachment strings localize across all 13
     ['本地端口', '本機端口', 'Local port'],
     ['需鉴权', '需鑑權', 'Auth required'],
     ['粘贴长文本自动转为附件', '貼上長文本自動轉為附件', 'Auto-attach long pasted text'],
-    ['默认关闭。长纯文本会转为 .txt 附件。超过 1 MiB 的文本保存在 Powertools 本地数据目录，并以文件引用插入（上限 32 MiB）。', '預設關閉。長純文本會轉為 .txt 附件。超過 1 MiB 的文本儲存在 Powertools 本機資料目錄，並以檔案引用插入（上限 32 MiB）。', 'Disabled by default. Long plain text is converted to a .txt attachment. Text larger than 1 MiB is saved in the local Powertools data directory and inserted as a file reference (up to 32 MiB).'],
+    ['默认关闭。长纯文本会转为 .txt 附件。超过 1 MiB 的文本保存在 Powertools 本地数据目录，并以文件引用插入（上限 32 MiB）。', '預設關閉。長純文本會轉為 .txt 附件。超過 1 MiB 的文本儲存在 Powertools 本機資料目錄，並以檔案引用插入（上限 32 MiB）。', 'Off by default. Powertools converts long blocks of pasted plain text to .txt attachments. For text over 1 MiB and up to 32 MiB, it saves the file in the local Powertools data directory and inserts a reference to it.'],
     ['无法自动引用粘贴文本', '無法自動引用貼上文本', 'Could not attach pasted text'],
     ['原文仍在剪贴板，请保存为文件后手动引用。', '原文仍在剪貼簿，請儲存為檔案後手動引用。', 'The text is still on your clipboard. Save it as a file and attach it manually.'],
     ['请手动引用已保存的文件。', '請手動引用已儲存的檔案。', 'Attach the saved file manually.'],
@@ -2248,7 +2248,7 @@ test('Issue #208 CLI usage source and hardened PR #196 prompt enhancer strings l
     ],
     ['输入框提示词增强', '輸入框提示詞增強', 'Prompt enhancement', true],
     ['注入项目规则与工作区上下文', '注入專案規則與工作區上下文', 'Include project rules & workspace context', true],
-    ['包含最近 2 轮对话上下文', '包含最近 2 輪對話上下文', 'Include last 2 turns', true],
+    ['包含最近 2 轮对话上下文', '包含最近 2 輪對話上下文', 'Include the last 2 turns', true],
     ['同时读取用户级全局规则', '同時讀取使用者級全局規則', 'Also read user global rules', true],
     ['自定义改写偏好（可选）', '自訂改寫偏好（可選）', 'Custom rewrite instructions (optional)', true],
     [
@@ -2283,7 +2283,7 @@ test('Issue #208 CLI usage source and hardened PR #196 prompt enhancer strings l
     ],
     ['输入自定义改写要求（最多 1000 字）…', '輸入自訂改寫要求（最多 1000 字）…', 'Enter custom rewrite preferences (up to 1000 chars)…', true],
     ['保存偏好', '儲存偏好', 'Save instructions', true],
-    ['请先在 Powertools 高级功能中配置自定义 AI 模型', '請先在 Powertools 進階功能中配置自訂 AI 模型', 'Configure a custom AI model in Powertools Settings → Advanced first.', true],
+    ['请先在 Powertools 高级功能中配置自定义 AI 模型', '請先在 Powertools 進階功能中配置自訂 AI 模型', 'First, set up a custom AI model under Powertools Settings → Advanced.', true],
     ['提示词增强失败', '提示詞增強失敗', 'Prompt enhancement failed', true],
     ['模型未返回有效结果', '模型未返回有效結果', 'Model returned an empty result', true],
     ['无法将增强结果写入输入框', '無法將增強結果寫入輸入框', 'Could not update the draft', true],
@@ -2994,7 +2994,7 @@ test('Issue #282 conversation Markdown export strings localize cleanly across al
     ['当前会话暂不支持导出', '目前會話暫不支援導出', 'Current conversation cannot be exported'],
     ['导出失败，请稍后重试', '導出失敗，請稍後重試', 'Export failed. Please try again.'],
     ['无法访问剪贴板', '無法存取剪貼簿', 'Clipboard is unavailable'],
-    ['正在识别 SSH 远端主机，请稍候重试', '正在識別 SSH 遠端主機，請稍候重試', 'Detecting SSH remote host. Please try again shortly.']
+    ['正在识别 SSH 远端主机，请稍候重试', '正在識別 SSH 遠端主機，請稍候重試', 'Detecting the remote SSH host. Try again in a moment.']
   ];
   const sharedPairs = [
     ['正在导出…', '正在導出…', 'Exporting…'],
@@ -3823,7 +3823,7 @@ test('External ACP discovery UI strings localize across all 13 languages without
     ['合并统计外部 Antigravity ACP 用量', 'Merge external Antigravity ACP usage'],
     [
       '默认关闭。自动发现本机 T3 Code、Orca、Zed、OpenCode 等外部 Antigravity ACP 客户端，只读读取本地登录邮箱自动计入对应账号额度。',
-      'Off by default. Auto-discovers local Antigravity ACP clients (T3 Code, Orca, Zed, OpenCode, etc.) and reads local login emails in read-only mode to include their usage in each account\'s quota.'
+      'Off by default. Powertools detects local Antigravity ACP clients such as T3 Code, Orca, Zed, and OpenCode. It uses locally stored email addresses to match usage to the right account without modifying any login data.'
     ],
     ['已发现的外部 ACP 来源', 'Discovered external ACP sources'],
     ['自定义目录', 'Custom directory'],
@@ -4006,7 +4006,7 @@ test('Issue #470: localizeHostUi=false keeps native host DOM and Swarm boot sour
   const labelZh = '翻译 Antigravity 原生界面';
   const labelEn = 'Localize Antigravity native UI';
   const descZh = '默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。';
-  const descEn = 'On by default. Turn off to keep the Antigravity native UI in English and apply the selected language only to Powertools itself.';
+  const descEn = 'On by default. Turn this off to keep Antigravity in English and use the selected language only in Powertools.';
   for (const lang of SUPPORTED_LANGUAGES) {
     ctx.__agyLocalePack = getLocalePack(lang);
     const label = uiText(labelZh, labelEn, lang);
@@ -4459,10 +4459,10 @@ test('refined English UI copy, singular/plural templates, and explicit labels st
   const staticPairs = [
     ['已复制文件路径', 'File path copied'],
     ['模型', 'Model'],
-    ['关闭后暂停所有增强，保留当前设置。', 'Pauses all enhancements when off while keeping your settings.'],
+    ['关闭后暂停所有增强，保留当前设置。', 'Turn this off to pause all enhancements without losing your settings.'],
     ['不再提醒', "Don't remind me"],
     ['手动点击翻译', 'On click'],
-    ['包含最近 2 轮对话上下文', 'Include last 2 turns'],
+    ['包含最近 2 轮对话上下文', 'Include the last 2 turns'],
     ['全局 (默认)', 'Global (Default)'],
     ['次请求', 'req'],
     ['次请求', 'reqs']
