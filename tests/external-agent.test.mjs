@@ -3733,6 +3733,21 @@ test('Direct API workers run past 32 steps by default with unbounded progress', 
   assert.equal(service.getSessionDetail({ sessionId: result.sessionId }).session.maxSteps, 0);
 });
 
+test('Direct API workers keep the step-limit notice when the last step has text and tool calls', async t => {
+  const { cwd, service } = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => ({
+      text: 'I found a timing issue, checking where it starts.',
+      toolCalls: [{ name: 'list_dir', arguments: { path: '.' } }]
+    })
+  });
+  const result = await service.runWorker({ prompt: 'Review the timing code', cwd, maxSteps: 2 });
+
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.truncatedByMaxSteps, true);
+  assert.match(result.text, /I found a timing issue/);
+  assert.match(result.text, /Reached maximum step limit \(2\) before final completion\./);
+});
+
 test('Direct API workers stop after five identical all-failing tool steps', async t => {
   let modelTurns = 0;
   const { cwd, service, readSession } = makeDirectWorkerFixture(t, {
