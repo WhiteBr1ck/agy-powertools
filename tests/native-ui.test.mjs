@@ -5940,6 +5940,262 @@ test('PR #102 & macOS direct-launch RPCs: native-host guards quota attribution a
   }
 });
 
+test('account.observe records local quota identity without extra RPCs and validates multi-account switches', async () => {
+  const { mkdtempSync, writeFileSync, rmSync, readFileSync: readFs } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { startNativeIntegration } = await import('../lib/native-host.mjs');
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-observe-'));
+  const portFile = join(dataDir, 'port');
+  const origin = 'https://127.0.0.1:5131';
+  const fetchBefore = globalThis.fetch;
+  let stop, receiveEvent, lastReply;
+  const storeCalls = [];
+  let confirmed = '';
+  const accountList = [{ id: 'a1', email: 'a@example.com' }, { id: 'b1', email: 'b@example.com' }];
+  const nowBase = Date.now();
+  const firstObservedAtMs = nowBase - 120_000;
+  const switchConfirmedAt = nowBase - 60_000;
+  const fakeAccounts = {
+    list: () => { storeCalls.push('list'); return { activeId: 'a1', accounts: accountList, vaultSupported: true }; },
+    count: () => { storeCalls.push('count'); return accountList.length; },
+    confirmedQuotaEmail: () => confirmed,
+    canRecordQuota: (email, { multiAccountEnabled = true } = {}) => {
+      storeCalls.push('canRecordQuota');
+      if (!multiAccountEnabled) return true;
+      const clean = String(email || '').trim().toLowerCase();
+      return Boolean(clean && confirmed && confirmed === clean);
+    },
+    clearConfirmedQuota: () => { confirmed = ''; },
+    syncActive: snapshot => {
+      storeCalls.push('syncActive');
+      const email = String(snapshot?.email || '').trim().toLowerCase();
+      if (email === 'pending@example.com') {
+        confirmed = '';
+        return { activeId: 'a1', accounts: accountList, confirmedQuotaEmail: '', canRecordQuota: false, pendingSwitchIgnored: true, syncSkipped: true };
+      }
+      confirmed = email;
+      return { activeId: 'a1', accounts: accountList, confirmedQuotaEmail: email, canRecordQuota: Boolean(email), confirmedSinceMs: switchConfirmedAt };
+    },
+    syncActiveAsync(snapshot) { storeCalls.push('syncActiveAsync'); return Promise.resolve(fakeAccounts.syncActive(snapshot)); }
+  };
+  const readTimeline = () => {
+    try { return JSON.parse(readFs(join(dataDir, 'account-timeline.json'), 'utf8')); } catch { return null; }
+  };
+  try {
+    writeFileSync(portFile, '12346\n');
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, multiAccount: false }));
+    globalThis.fetch = async () => ({ json: async () => [{ id: 'w1', type: 'page', title: 'Antigravity', url: origin + '/c/a', webSocketDebuggerUrl: 'ws://127.0.0.1:12346/devtools/page/a' }] });
+    stop = startNativeIntegration({
+      portFile,
+      dataDir,
+      platform: 'darwin',
+      home: '/Users/demo',
+      accountsStore: fakeAccounts,
+      parseSessionData: () => ({}),
+      onStatus: () => {},
+      discover: async () => [],
+      connect: async () => ({
+        socket: { addEventListener() {}, close() {} },
+        onEvent(cb) { receiveEvent = cb; },
+        async send(method, params) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (method === 'Runtime.evaluate' && params?.expression?.includes('navigator.userAgent')) return { result: { value: { isHub: true } } };
+          if (params?.expression?.startsWith('globalThis.__agyPowertoolsReceive?.(')) {
+            vm.runInNewContext(params.expression, { __agyPowertoolsReceive: (_id, data) => { lastReply = JSON.parse(JSON.stringify(data)); } });
+          }
+          return { result: { value: false } };
+        }
+      })
+    });
+    await stop.ready;
+    await receiveEvent({ method: 'Runtime.executionContextCreated', params: { context: { id: 7, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+    const rpc = async (method, payload = {}) => {
+      lastReply = null;
+      await receiveEvent({ method: 'Runtime.bindingCalled', params: { name: '__agyPowertoolsHost', executionContextId: 7, payload: JSON.stringify({ id: 1, method, ...payload }) } });
+      return lastReply;
+    };
+
+    // multiAccount off: the identity is recorded immediately, without any credential/keyring path.
+    storeCalls.length = 0;
+    const single = await rpc('account.observe', { email: 'A@example.com', observedAtMs: firstObservedAtMs });
+    assert.deepEqual(single, { ok: true, recorded: true, email: 'a@example.com' });
+    assert.equal(storeCalls.includes('syncActive'), false);
+    assert.equal(storeCalls.includes('syncActiveAsync'), false);
+    assert.equal(storeCalls.includes('canRecordQuota'), false);
+    assert.deepEqual(readTimeline(), [{ email: 'a@example.com', sinceMs: firstObservedAtMs }]);
+
+    // Disabled settings: skip completely and leave the timeline untouched.
+    await rpc('settings.set', { settings: { enabled: false } });
+    const disabled = await rpc('account.observe', { email: 'c@example.com', observedAtMs: nowBase - 10_000 });
+    assert.deepEqual(disabled, { ok: false, skipped: true });
+    assert.deepEqual(readTimeline(), [{ email: 'a@example.com', sinceMs: firstObservedAtMs }]);
+
+    // multiAccount on: unconfirmed identities must not reach the timeline.
+    await rpc('settings.set', { settings: { enabled: true, multiAccount: true } });
+    const pending = await rpc('account.observe', { email: 'pending@example.com', observedAtMs: nowBase - 10_000, snapshot: { email: 'pending@example.com', name: 'Pending' } });
+    assert.equal(pending.recorded, false);
+    assert.equal(pending.synced.canRecordQuota, false);
+    assert.deepEqual(readTimeline(), [{ email: 'a@example.com', sinceMs: firstObservedAtMs }]);
+
+    // A confirmed switch records the store-provided boundary instead of the observation time.
+    const synced = await rpc('account.observe', { email: 'b@example.com', observedAtMs: nowBase - 10_000, snapshot: { email: 'b@example.com', name: 'B' } });
+    assert.equal(synced.recorded, true);
+    assert.deepEqual(readTimeline(), [
+      { email: 'a@example.com', sinceMs: firstObservedAtMs },
+      { email: 'b@example.com', sinceMs: switchConfirmedAt }
+    ]);
+
+    // Already confirmed: idempotent fast path with zero additional syncActive calls.
+    const syncCalls = storeCalls.filter(call => call === 'syncActive' || call === 'syncActiveAsync').length;
+    const repeat = await rpc('account.observe', { email: 'b@example.com', observedAtMs: nowBase - 5_000, snapshot: { email: 'b@example.com' } });
+    assert.equal(repeat.recorded, true);
+    assert.equal(storeCalls.filter(call => call === 'syncActive' || call === 'syncActiveAsync').length, syncCalls);
+    assert.deepEqual(readTimeline(), [
+      { email: 'a@example.com', sinceMs: firstObservedAtMs },
+      { email: 'b@example.com', sinceMs: switchConfirmedAt }
+    ]);
+  } finally {
+    await stop?.();
+    globalThis.fetch = fetchBefore;
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('default settings observe the local account identity on startup and email change without any quota RPC', async t => {
+  const p = page(true);
+  const calls = [];
+  const quotaRpc = [];
+  let quotaServiceCalls = 0;
+  let storeListener = null;
+  let capEmail = 'alice@example.com';
+  let pendingSwitchEmail = '';
+  const accountListReply = { activeId: '', accounts: [] };
+  const settings = { enabled: true, composerQuota: false, overviewQuota: false, multiAccount: false, language: 'zh-CN' };
+  p.context.location.pathname = '/c/conv-observe';
+  p.context.__agyNativeAdapter.subscribeStore = listener => { storeListener = listener; return () => { storeListener = null; }; };
+  p.context.__agyNativeAdapter.capabilities = () => ({ email: capEmail, name: 'Owner' });
+  p.context.__agyNativeAdapter.service = () => ({
+    retrieveUserQuotaSummary: async () => {
+      quotaServiceCalls++;
+      return { response: { groups: [] } };
+    }
+  });
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    calls.push(req);
+    if (req.method === 'quota.observe') quotaRpc.push(req);
+    const reply = req.method === 'settings.get' || req.method === 'settings.set' ? settings
+      : req.method === 'state' ? { conversationId: 'conv-observe', turns: [], requests: [] }
+        : req.method === 'accounts.list' ? accountListReply
+          : req.method === 'account.observe' ? (req.email === pendingSwitchEmail
+              ? { ok: true, recorded: false, synced: { activeId: '', accounts: [], switchPending: true, canRecordQuota: false } }
+              : { ok: true, recorded: true, email: req.email })
+            : { ok: true };
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, reply));
+  };
+  p.context.__agyInitialSettings = settings;
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools.dispose());
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+
+  const observes = () => calls.filter(req => req.method === 'account.observe');
+  assert.equal(observes().length, 1);
+  assert.equal(observes()[0].email, 'alice@example.com');
+  assert.equal(observes()[0].snapshot, undefined);
+  assert.ok(observes()[0].observedAtMs > 0 && observes()[0].observedAtMs <= Date.now());
+
+  // Unchanged identity: store notifications stay purely in memory and never re-send.
+  storeListener?.();
+  storeListener?.();
+  await flush();
+  assert.equal(observes().length, 1);
+
+  // An identity change ships exactly one new observation.
+  capEmail = 'bob@example.com';
+  storeListener?.();
+  await flush();
+  assert.equal(observes().length, 2);
+  assert.equal(observes()[1].email, 'bob@example.com');
+
+  // Enabling multiAccount re-observes so the host can validate the identity through the accounts store.
+  // The accounts list is loaded first, otherwise the observer cannot tell a pending switch from a settled one.
+  const callsBeforeToggle = calls.length;
+  await p.context.__agyPowertools.syncSettings({ multiAccount: true });
+  await flush();
+  const toggleCalls = calls.slice(callsBeforeToggle).map(req => req.method);
+  assert.ok(toggleCalls.indexOf('accounts.list') >= 0);
+  assert.ok(toggleCalls.indexOf('accounts.list') < toggleCalls.indexOf('account.observe'));
+  assert.equal(observes().length, 3);
+  assert.equal(observes()[2].email, 'bob@example.com');
+  assert.deepEqual(observes()[2].snapshot, { email: 'bob@example.com', name: 'Owner', avatarUrl: '', tier: { id: '', name: '' } });
+
+  // A pending switch is confirmed by checkPendingAccountSwitch(), so no observation may fire for it:
+  // that would record the outgoing identity and swallow the manual "switch confirmed" refresh.
+  pendingSwitchEmail = 'carol@example.com';
+  capEmail = 'carol@example.com';
+  storeListener?.();
+  await flush();
+  assert.equal(observes().length, 4);
+  assert.equal(p.context.__agyPowertools.accounts?.switchPending, true);
+  capEmail = 'dave@example.com';
+  storeListener?.();
+  await flush();
+  assert.equal(observes().length, 4);
+
+  // None of this may touch live quota state.
+  assert.equal(quotaServiceCalls, 0);
+  assert.equal(quotaRpc.length, 0);
+  assert.equal(calls.some(req => req.method === 'accounts.syncActive'), false);
+});
+
+test('an identity change during an in-flight account.observe re-checks immediately instead of waiting for the next poll', async t => {
+  const p = page(true);
+  const calls = [];
+  const held = [];
+  let storeListener = null;
+  let capEmail = 'alice@example.com';
+  const settings = { enabled: true, composerQuota: false, overviewQuota: false, multiAccount: false, language: 'zh-CN' };
+  p.context.location.pathname = '/c/conv-observe-race';
+  p.context.__agyNativeAdapter.subscribeStore = listener => { storeListener = listener; return () => { storeListener = null; }; };
+  p.context.__agyNativeAdapter.capabilities = () => ({ email: capEmail, name: 'Owner' });
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    calls.push(req);
+    if (req.method === 'account.observe') { held.push(req); return; }
+    const reply = req.method === 'settings.get' ? settings
+      : req.method === 'state' ? { conversationId: 'conv-observe-race', turns: [], requests: [] }
+        : { ok: true };
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, reply));
+  };
+  p.context.__agyInitialSettings = settings;
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools.dispose());
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+
+  const observes = () => calls.filter(req => req.method === 'account.observe');
+  assert.equal(observes().length, 1);
+  assert.equal(held.length, 1);
+  assert.equal(held[0].email, 'alice@example.com');
+
+  // The identity flips while the first observation is unanswered: nothing new is sent yet.
+  capEmail = 'bob@example.com';
+  storeListener?.();
+  await flush();
+  assert.equal(observes().length, 1);
+
+  // Releasing the stale reply triggers the follow-up right away with a fresh observation time.
+  const beforeRelease = Date.now();
+  p.context.__agyPowertoolsReceive(held[0].id, { ok: true, recorded: true, email: 'alice@example.com' });
+  await flush();
+  assert.equal(observes().length, 2);
+  assert.equal(observes()[1].email, 'bob@example.com');
+  assert.ok(observes()[1].observedAtMs >= beforeRelease);
+});
+
 test('Settings renders platform-specific launcher actions and the standalone proxy inheritance toggle', async () => {
   const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
   const i18nSrc = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
