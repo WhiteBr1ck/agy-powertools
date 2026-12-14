@@ -18974,6 +18974,42 @@ test('ComposerWorkingBeam resets box on collapse, pauses offscreen, and honors a
   for (const fn of [...(winListeners.get('focus') || [])]) fn();
   assert.equal(rafQueue.size, 1, 'refocusing visible composer must resume rendering');
 
+  // Batched IntersectionObserver entries [true, false] must use latest entry and pause
+  const clearsBeforeBatch = glClears;
+  ioCb?.([{ isIntersecting: true, intersectionRatio: 1 }, { isIntersecting: false, intersectionRatio: 0 }]);
+  assert.equal(rafQueue.size, 0, 'batched IO [true, false] must cancel RAF');
+  assert.ok(glClears > clearsBeforeBatch, 'batched IO [true, false] must clear WebGL canvas');
+
+  // Edge contact (isIntersecting=true, intersectionRatio=0) must resume cleanly
+  ioCb?.([{ isIntersecting: true, intersectionRatio: 0 }]);
+  assert.equal(rafQueue.size, 1, 'edge-contact IO entry must resume rendering');
+
+  // Dynamic FPS switch 15 -> 0 while focused must cancel motion callback and never fork duplicate RAF loops
+  p.context.__agyPowertools.setAnimationFps(0);
+  for (const fn of [...(winListeners.get('resize') || [])]) fn();
+  assert.equal(rafQueue.size, 1, 'switching 15 -> 0 must leave exactly one RAF queued');
+  let simTime = 100;
+  for (let step = 0; step < 4; step++) {
+    const callbacks = [...rafQueue.values()];
+    rafQueue.clear();
+    assert.equal(callbacks.length, 1, `frame ${step} must not fork duplicate loops`);
+    simTime += 16;
+    for (const cb of callbacks) cb(simTime);
+  }
+  assert.equal(rafQueue.size, 1, 'single loop must remain queued after 4 frames');
+
+  // Dynamic FPS switch 0 -> 15 while unfocused must immediately cancel the pending 50ms blur timer
+  const blurTimers = () => [...timerQueue.values()].filter(t => t.ms === 50);
+  focused = false;
+  for (const fn of [...(winListeners.get('blur') || [])]) fn();
+  assert.equal(blurTimers().length, 1, 'unfocused 0fps should schedule 50ms blur timer');
+  p.context.__agyPowertools.setAnimationFps(15);
+  refIdx = 0; stateIdx = 0; pendingEffects.length = 0;
+  beamEl.type(beamEl.props);
+  for (const fn of pendingEffects.splice(0)) fn();
+  assert.equal(blurTimers().length, 0, 'switching 0 -> 15 while unfocused must immediately cancel pending blur timer');
+  assert.equal(rafQueue.size, 0, 'unfocused 15fps must stay paused');
+
   for (const fn of cleanups) fn();
   assert.equal(ioDisconnected, true);
   p.context.setTimeout = origSetTimeout;
