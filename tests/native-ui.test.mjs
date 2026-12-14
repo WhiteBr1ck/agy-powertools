@@ -4920,7 +4920,7 @@ test('accounts.syncActive switchMismatch surfaces a clear error toast without mi
   await env.refreshAccountQuotas('acct-old');
   const enToast = toasts.find(t => t.tag === 'agy-account-switch-mismatch');
   assert.ok(enToast);
-  assert.equal(enToast.message, 'Account switch failed: still signed in as another account. Target credentials were marked invalid; please sign in to the target account again.');
+  assert.equal(enToast.message, 'Account switch failed: still signed in to a different account. Saved credentials for this account were marked invalid. Please sign in again.');
   assert.doesNotMatch(enToast.message, /[\u00b7\u2022\u2027\u30fb]/);
 
   p.context.__agyPowertools.dispose();

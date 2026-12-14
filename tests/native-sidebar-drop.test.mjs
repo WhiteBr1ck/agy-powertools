@@ -295,7 +295,7 @@ test('installSidebarFolderDrop manages overlay lifecycle, ignores non-sidebar/in
     preventDefault() {},
     stopPropagation() {}
   });
-  assert.equal(notifications.at(-1).title, 'Project already exists; highlighted in sidebar');
+  assert.equal(notifications.at(-1).title, 'Project already exists. Highlighted in the sidebar.');
 
   pin = true;
   createImpl = async () => ({ created: [], existing: [{ id: '1', name: 'a' }], skippedFiles: 0, pinned: true });
@@ -305,7 +305,7 @@ test('installSidebarFolderDrop manages overlay lifecycle, ignores non-sidebar/in
     preventDefault() {},
     stopPropagation() {}
   });
-  assert.equal(notifications.at(-1).title, 'Project already exists; pinned and highlighted');
+  assert.equal(notifications.at(-1).title, 'Project already exists. Pinned and highlighted.');
 
   // 8. Dropping regular file only -> folder-only hint (does not cancel prior highlight needlessly)
   createImpl = async () => ({ created: [], existing: [], skippedFiles: 1, pinned: false });

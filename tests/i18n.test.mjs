@@ -764,7 +764,7 @@ test('every pack covers the native catalog, static UI calls, and sidebar menus',
   }
   const nativeKeys = new Set([...native.map(([key])=>key),...menuLabels]);
   const basePatternRegexes = getLocalePack(packLanguages[0]).patterns.map(([pattern]) => pattern);
-  const mismatchToastEn = 'Account switch failed: still signed in as another account. Target credentials were marked invalid; please sign in to the target account again.';
+  const mismatchToastEn = 'Account switch failed: still signed in to a different account. Saved credentials for this account were marked invalid. Please sign in again.';
   const mismatchToastZh = '切号未生效：当前登录的仍是其他账号，已标记目标凭据失效，请重新登录目标账号。';
   const WORKED_RE = /^(?:Worked for\b|用时(?:\s|$)|用時(?:\s|$)|Durée\s*:|作業時間(?:\s|$)|작업 시간(?:\s|$)|Bearbeitungszeit(?:\s|$)|Tiempo de trabajo(?:\s|$)|Время работы(?:\s|$)|Đã xử lý(?:\s|$)|Trabalhou por(?:\s|$)|Çalışma\s*:|ทำงานไป(?:\s|$))/;
   const UPDATES_RE = /(?:[\u00b7\u2022\-]\s*)?(\d+)\s+(?:updates?\b|条进度|條進度|étapes?\b|件の更新|개 업데이트|Aktualisierung(?:en)?\b|actualizaci[oó]n(?:es)?\b|обновлени\S*|cập nhật\b|atualiza\u00e7(?:\u00e3o|\u00f5es)|adım\b|อัปเดต)/i;
@@ -1505,7 +1505,7 @@ test('Proxy auto-detect and long-paste attachment strings localize across all 13
     ['自动检测', '自動檢測', 'Auto-detect'],
     ['检测中…', '檢測中…', 'Detecting…'],
     ['SSH 远端窗口不支持检测本机代理', 'SSH 遠端視窗不支援檢測本機代理', 'Local proxy detection is unavailable in SSH remote windows'],
-    ['已填入已验证代理，请点击保存或重启生效', '已填入已驗證代理，請點擊儲存或重啟生效', 'Verified proxy filled in. Click Save or Relaunch to apply.'],
+    ['已填入已验证代理，请点击保存或重启生效', '已填入已驗證代理，請點擊儲存或重啟生效', 'Proxy settings filled in. Click Save or Relaunch to apply.'],
     ['检测到代理需要鉴权，请补充凭据（如 user:pass@主机）后测试并保存', '檢測到代理需要鑑權，請補充憑證（如 user:pass@主機）後測試並儲存', 'Proxy requires authentication. Add credentials (e.g. user:pass@host) before testing and saving.'],
     ['检测到需要鉴权的本地代理，点击下方候选项填入并补充凭据', '檢測到需要鑑權的本機代理，點擊下方候選項填入並補充憑證', 'Detected local proxy requiring authentication. Click a candidate below to fill and add credentials.'],
     ['未检测到可用本地代理', '未檢測到可用本機代理', 'No working local proxy detected'],
@@ -2283,7 +2283,7 @@ test('Issue #208 CLI usage source and hardened PR #196 prompt enhancer strings l
     ],
     ['输入自定义改写要求（最多 1000 字）…', '輸入自訂改寫要求（最多 1000 字）…', 'Enter custom rewrite preferences (up to 1000 chars)…', true],
     ['保存偏好', '儲存偏好', 'Save instructions', true],
-    ['请先在 Powertools 高级功能中配置自定义 AI 模型', '請先在 Powertools 進階功能中配置自訂 AI 模型', 'Configure a custom AI model in Powertools Settings -> Advanced first', true],
+    ['请先在 Powertools 高级功能中配置自定义 AI 模型', '請先在 Powertools 進階功能中配置自訂 AI 模型', 'Configure a custom AI model in Powertools Settings → Advanced first.', true],
     ['提示词增强失败', '提示詞增強失敗', 'Prompt enhancement failed', true],
     ['模型未返回有效结果', '模型未返回有效結果', 'Model returned an empty result', true],
     ['无法将增强结果写入输入框', '無法將增強結果寫入輸入框', 'Could not update the draft', true],
@@ -3823,7 +3823,7 @@ test('External ACP discovery UI strings localize across all 13 languages without
     ['合并统计外部 Antigravity ACP 用量', 'Merge external Antigravity ACP usage'],
     [
       '默认关闭。自动发现本机 T3 Code、Orca、Zed、OpenCode 等外部 Antigravity ACP 客户端，只读读取本地登录邮箱自动计入对应账号额度。',
-      'Off by default. Auto-discovers local Antigravity ACP clients (T3 Code, Orca, Zed, OpenCode, etc.) and reads local login emails (read-only) to include their usage in each account\'s quota.'
+      'Off by default. Auto-discovers local Antigravity ACP clients (T3 Code, Orca, Zed, OpenCode, etc.) and reads local login emails in read-only mode to include their usage in each account\'s quota.'
     ],
     ['已发现的外部 ACP 来源', 'Discovered external ACP sources'],
     ['自定义目录', 'Custom directory'],
@@ -4200,7 +4200,7 @@ test('Issue #444: autoSwitchAccount FAQ risk warning covers all 13 languages wit
   const { uiText } = ctx.__agyI18n;
   const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
   const warnZh = '注意：Antigravity 官方 FAQ 不支持消费级账号自动轮换，开启存在较高账号风控风险。';
-  const warnEn = 'Warning: The Antigravity FAQ does not allow automated account rotation on consumer plans; enabling this carries an elevated risk of account restriction.';
+  const warnEn = 'Warning: Per the Antigravity FAQ, automated account rotation is not supported on consumer plans and carries a high risk of account restriction.';
   for (const lang of SUPPORTED_LANGUAGES) {
     ctx.__agyLocalePack = getLocalePack(lang);
     const out = uiText(warnZh, warnEn, lang);
@@ -4459,7 +4459,7 @@ test('refined English UI copy, singular/plural templates, and explicit labels st
   const staticPairs = [
     ['已复制文件路径', 'File path copied'],
     ['模型', 'Model'],
-    ['关闭后暂停所有增强，保留当前设置。', 'When off, pauses all enhancements while keeping your settings.'],
+    ['关闭后暂停所有增强，保留当前设置。', 'Pauses all enhancements when off while keeping your settings.'],
     ['不再提醒', "Don't remind me"],
     ['手动点击翻译', 'On click'],
     ['包含最近 2 轮对话上下文', 'Include last 2 turns'],
@@ -4468,13 +4468,35 @@ test('refined English UI copy, singular/plural templates, and explicit labels st
     ['次请求', 'reqs']
   ];
   const dynamicPairs = [
-    ['已校验 1 个账号：1 个有效，0 个需重新登录', 'Checked 1 account: 1 valid, 0 need re-login'],
-    ['已校验 2 个账号：1 个有效，1 个需重新登录', 'Checked 2 accounts: 1 valid, 1 needs re-login'],
+    ['已校验 1 个账号：1 个有效，0 个需重新登录', 'Checked 1 account: 1 valid, 0 require sign-in'],
+    ['已校验 2 个账号：1 个有效，1 个需重新登录', 'Checked 2 accounts: 1 valid, 1 requires sign-in'],
     ['1 步', '1 step'],
     ['2 步', '2 steps'],
     ['超前 12%', '12% over pace'],
     ['本步输入缓存复用 80%，新增 20%', 'Step input: 80% cached, 20% new']
   ];
+
+  const globalDefaults = {
+    ja: '全体 (既定)',
+    ko: '전역 (기본값)',
+    ru: 'Общий (по умолчанию)',
+    vi: 'Chung (Mặc định)',
+    tr: 'Genel (Varsayılan)',
+    th: 'หลัก (ค่าเริ่มต้น)'
+  };
+  for (const [lang, expected] of Object.entries(globalDefaults)) {
+    context.__agyLocalePack = getLocalePack(lang);
+    assert.equal(uiText('全局 (默认)', 'Global (Default)', lang), expected, lang);
+  }
+
+  context.__agyLocalePack = getLocalePack('es');
+  for (const [source, expected] of [
+    ['Checked 1 account: 1 valid, 0 require sign-in', '1 cuenta comprobada: 1 válida, 0 requieren volver a iniciar sesión'],
+    ['Checked 2 accounts: 1 valid, 1 requires sign-in', '2 cuentas comprobadas: 1 válida, 1 requiere volver a iniciar sesión'],
+    ['Checked 4 accounts: 2 valid, 2 require sign-in', '4 cuentas comprobadas: 2 válidas, 2 requieren volver a iniciar sesión']
+  ]) {
+    assert.equal(uiText('', source, 'es'), expected, source);
+  }
 
   for (const language of SUPPORTED_LANGUAGES) {
     context.__agyLocalePack = getLocalePack(language);
