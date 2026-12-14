@@ -3450,7 +3450,7 @@ test('home copy is localized in all supported languages and preserves names, pro
     ['Bring over my setup from other Agentic Developer Tools', '從其他 AI 開發工具導入配置'],
     ['Check a BigQuery table for anomalies', '檢查 BigQuery 資料表中的異常'],
     ['Build a dashboard from my sheet', '根據表格構建資料看板'],
-    ['Analyze user trends and retention cohorts', '分析使用者趨勢與同期群留存'],
+    ['Analyze user trends and retention cohorts', '分析使用者趨勢和不同群體的留存率'],
     ['Query research databases for recent papers on a topic', '檢索科研資料庫獲取該主題最新論文'],
     ['Explore the proteins behind our 24-hour body clock.', '探索調控人體 24 小時生物鐘的蛋白質。'],
     ['Predict the functional impact of a genomic variant', '預測基因組變異的功能影響'],
@@ -4484,14 +4484,14 @@ test('native zh-CN/zh-TW localization resolves Type/Requests conflicts, scopes a
   assert.equal(t('请求事件', 'zh-TW'), '請求事件');
 
   // Refined mistranslations and unified terminology
-  assert.equal(t('Execute URLs', 'zh-CN'), '操作网址');
-  assert.equal(t('Plain view', 'zh-CN'), '常规视图');
+  assert.equal(t('Execute URLs', 'zh-CN'), '允许操作的网址');
+  assert.equal(t('Plain view', 'zh-CN'), '简洁视图');
   assert.equal(t('Return to Inbox', 'zh-CN'), '移回收件箱');
   assert.equal(t('Refresh prices', 'zh-CN'), '刷新价格');
-  assert.equal(t('Fit the whole swarm', 'zh-CN'), '完整显示整个蜂群');
-  assert.equal(t('Toggle Model Selector', 'zh-CN'), '切换模型选择器');
+  assert.equal(t('Fit the whole swarm', 'zh-CN'), '缩放以显示整个蜂群');
+  assert.equal(t('Toggle Model Selector', 'zh-CN'), '显示或隐藏模型选择器');
   assert.equal(t('Open in Side Panel', 'zh-CN'), '在侧面板中打开');
-  assert.equal(t('Toggle Side Panel', 'zh-CN'), '切换侧面板');
+  assert.equal(t('Toggle Side Panel', 'zh-CN'), '显示或隐藏侧面板');
   assert.equal(t('Voice Speed', 'zh-CN'), '语速');
   assert.equal(t('Save audio recordings', 'zh-CN'), '保存录音');
   assert.equal(t('5H limit', 'zh-CN'), '5 小时限额');
