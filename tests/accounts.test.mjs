@@ -3526,7 +3526,7 @@ test('v2.17.2 UI: Progress supports failed/skipped & stops spinning when idle, N
     {
       lang: 'en',
       state: { circuitOpen: true },
-      expected: 'Auto-relaunch paused after repeated failures (circuit open). Check your proxy and click Relaunch below to recover.'
+      expected: 'Auto-relaunch paused after repeated failures. Check your proxy and click Relaunch below to resume.'
     },
     {
       lang: 'zh-CN',
@@ -4014,7 +4014,7 @@ test('Issue #135 Settings renders pasteCollapse toggle and subordinate threshold
   const enRowText = `${enUi.collectText(enRow)} ${enRow.props.description || ''}`;
   const enDrawerText = enUi.collectText(enUi.find(enTree, 'agy-setting-row-pasteCollapseThreshold'));
   assert.ok(enRowText.includes('Auto-attach long pasted text'));
-  assert.ok(enRowText.includes('local PowerTools data directory'));
+  assert.ok(enRowText.includes('local Powertools data directory'));
   assert.ok(enRowText.includes('up to 32 MiB'));
   assert.ok(enDrawerText.includes('Threshold'));
   assert.ok(enDrawerText.includes('2,000 chars'));
@@ -9605,10 +9605,10 @@ test('account switch failure reasons propagate from relaunch-ack to credentialMi
   }
 
   const newKeys = [
-    'Last account switch was aborted because an external credential writer (such as agy CLI or another editor extension language_server) was still running. Close it and retry',
-    'Last account switch could not update app_storage.json or credential scope files because another process locked them. Close the conflicting tool and retry',
-    'Last account switch was aborted because an elevated Administrator Antigravity or language_server process could not be closed. Exit it manually and retry',
-    'Last account switch failed credential readback verification (likely overwritten by an external CLI or tool). Close conflicting tools and retry'
+    'Last account switch was aborted because an external credential writer (such as agy CLI or another editor extension\'s language_server) was still running. Close it and retry.',
+    'Last account switch could not update app_storage.json or credential scope files because another process locked them. Close the conflicting tool and retry.',
+    'Last account switch was aborted because an Antigravity or language_server process running as Administrator could not be closed. Exit it manually and retry.',
+    'Last account switch failed credential readback verification (likely overwritten by an external CLI or tool). Close conflicting tools and retry.'
   ];
   for (const lang of SUPPORTED_LANGUAGES) {
     if (lang === 'en' || lang === 'zh-CN' || lang === 'zh-TW') continue;

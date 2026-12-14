@@ -4920,7 +4920,7 @@ test('accounts.syncActive switchMismatch surfaces a clear error toast without mi
   await env.refreshAccountQuotas('acct-old');
   const enToast = toasts.find(t => t.tag === 'agy-account-switch-mismatch');
   assert.ok(enToast);
-  assert.equal(enToast.message, 'Account switch failed: logged in as another account. Please re-login the target account.');
+  assert.equal(enToast.message, 'Account switch failed: still signed in as another account. Target credentials were marked invalid; please sign in to the target account again.');
   assert.doesNotMatch(enToast.message, /[\u00b7\u2022\u2027\u30fb]/);
 
   p.context.__agyPowertools.dispose();
@@ -8425,7 +8425,7 @@ test('MultiDeviceSyncSection skips loadSyncStatus while disabled, loads on deman
   collectByType(modelStatsTable, 'th', thNodes);
   assert.deepEqual(
     thNodes.map(th => collectText(th).trim()),
-    ['模型', '请求次数', 'Token', '缓存命中', '费用', 'Avg TTFT', '平均速度', '峰值速度']
+    ['Model', '请求次数', 'Token', '缓存命中', '费用', 'Avg TTFT', '平均速度', '峰值速度']
   );
   const ttftCells = collectAllByTestId(modelStatsTable, 'agy-model-avg-ttft');
   assert.deepEqual(ttftCells.map(td => collectText(td).trim()), ['0.4s', '0.5s']);
@@ -15572,7 +15572,7 @@ test('Issue #285: ComposerQuotaDetails renders weekly linear-pace tick mark and 
   assert.ok(enText.includes('+13% surplus'));
   assert.ok(enText.includes('Avg 21%/day left'));
   assert.ok(enText.includes('Lasts until reset'));
-  assert.ok(enText.includes('41% ahead'));
+  assert.ok(enText.includes('41% over pace'));
   assert.ok(enText.includes('Est. 0.9d left'));
   assert.ok(enText.includes('Final day: 18% left'));
   assert.ok(enText.includes('Cycle started'));
