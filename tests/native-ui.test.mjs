@@ -6006,11 +6006,11 @@ test('PR #102 & macOS direct-launch RPCs: native-host guards quota attribution a
       portFile,
       dataDir,
       platform: 'darwin',
-      home: '/Users/demo',
+      home: dataDir,
       accountsStore: fakeAccounts,
       macLauncher: {
         inspect: opts => { macCalls.push({ fn: 'inspect', opts }); return { supported: true, exists: false, cliCommand: 'node launch' }; },
-        create: opts => { macCalls.push({ fn: 'create', opts }); return { ok: true, exists: true, appPath: '/Users/demo/Applications/Antigravity (Powertools).app' }; },
+        create: opts => { macCalls.push({ fn: 'create', opts }); return { ok: true, exists: true, appPath: join(dataDir, 'Applications', 'Antigravity (Powertools).app') }; },
         remove: opts => { macCalls.push({ fn: 'remove', opts }); return { ok: true, removed: true, exists: false }; },
         reveal: opts => { macCalls.push({ fn: 'reveal', opts }); return { ok: true, revealed: true }; }
       },
@@ -6066,7 +6066,7 @@ test('PR #102 & macOS direct-launch RPCs: native-host guards quota attribution a
     assert.equal(macCalls[0].opts.pluginDir, resolve('.'));
     assert.equal(macCalls[1].opts.nodePath, process.execPath);
     assert.equal(macCalls[1].opts.platform, 'darwin');
-    assert.equal(macCalls[1].opts.home, '/Users/demo');
+    assert.equal(macCalls[1].opts.home, dataDir);
   } finally {
     await stop?.();
     globalThis.fetch = fetchBefore;
@@ -6074,7 +6074,7 @@ test('PR #102 & macOS direct-launch RPCs: native-host guards quota attribution a
   }
 });
 
-test('account.observe records local quota identity without extra RPCs and validates multi-account switches', async () => {
+test('account.observe records local quota identity without extra RPCs and validates multi-account switches', async t => {
   const { mkdtempSync, writeFileSync, rmSync, readFileSync: readFs } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -6083,7 +6083,10 @@ test('account.observe records local quota identity without extra RPCs and valida
   const portFile = join(dataDir, 'port');
   const origin = 'https://127.0.0.1:5131';
   const fetchBefore = globalThis.fetch;
-  let stop, receiveEvent, lastReply;
+  let stop, lastSnapshot, switchPending = false;
+  const replies = new Map();
+  let nextRequestId = 0;
+  const windows = new Map();
   const storeCalls = [];
   let confirmed = '';
   const accountList = [{ id: 'a1', email: 'a@example.com' }, { id: 'b1', email: 'b@example.com' }];
@@ -6091,6 +6094,7 @@ test('account.observe records local quota identity without extra RPCs and valida
   const firstObservedAtMs = nowBase - 120_000;
   const switchConfirmedAt = nowBase - 60_000;
   const fakeAccounts = {
+    hasPendingSwitch: () => switchPending,
     list: () => { storeCalls.push('list'); return { activeId: 'a1', accounts: accountList, vaultSupported: true }; },
     count: () => { storeCalls.push('count'); return accountList.length; },
     confirmedQuotaEmail: () => confirmed,
@@ -6103,6 +6107,7 @@ test('account.observe records local quota identity without extra RPCs and valida
     clearConfirmedQuota: () => { confirmed = ''; },
     syncActive: snapshot => {
       storeCalls.push('syncActive');
+      lastSnapshot = snapshot;
       const email = String(snapshot?.email || '').trim().toLowerCase();
       if (email === 'pending@example.com') {
         confirmed = '';
@@ -6119,36 +6124,37 @@ test('account.observe records local quota identity without extra RPCs and valida
   try {
     writeFileSync(portFile, '12346\n');
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, multiAccount: false }));
-    globalThis.fetch = async () => ({ json: async () => [{ id: 'w1', type: 'page', title: 'Antigravity', url: origin + '/c/a', webSocketDebuggerUrl: 'ws://127.0.0.1:12346/devtools/page/a' }] });
+    globalThis.fetch = async () => ({ json: async () => ['a', 'b'].map(id => ({ id, type: 'page', title: 'Antigravity', url: origin + '/c/' + id, webSocketDebuggerUrl: 'ws://127.0.0.1:12346/devtools/page/' + id })) });
     stop = startNativeIntegration({
       portFile,
       dataDir,
       platform: 'darwin',
-      home: '/Users/demo',
+      home: dataDir,
       accountsStore: fakeAccounts,
       parseSessionData: () => ({}),
       onStatus: () => {},
       discover: async () => [],
-      connect: async () => ({
+      connect: async url => ({
         socket: { addEventListener() {}, close() {} },
-        onEvent(cb) { receiveEvent = cb; },
+        onEvent(cb) { windows.set(url.at(-1), cb); },
         async send(method, params) {
           if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
           if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
           if (method === 'Runtime.evaluate' && params?.expression?.includes('navigator.userAgent')) return { result: { value: { isHub: true } } };
           if (params?.expression?.startsWith('globalThis.__agyPowertoolsReceive?.(')) {
-            vm.runInNewContext(params.expression, { __agyPowertoolsReceive: (_id, data) => { lastReply = JSON.parse(JSON.stringify(data)); } });
+            vm.runInNewContext(params.expression, { __agyPowertoolsReceive: (id, data) => { replies.set(id, JSON.parse(JSON.stringify(data))); } });
           }
           return { result: { value: false } };
         }
       })
     });
     await stop.ready;
-    await receiveEvent({ method: 'Runtime.executionContextCreated', params: { context: { id: 7, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
-    const rpc = async (method, payload = {}) => {
-      lastReply = null;
-      await receiveEvent({ method: 'Runtime.bindingCalled', params: { name: '__agyPowertoolsHost', executionContextId: 7, payload: JSON.stringify({ id: 1, method, ...payload }) } });
-      return lastReply;
+    assert.equal(windows.size, 2);
+    for (const receiveEvent of windows.values()) await receiveEvent({ method: 'Runtime.executionContextCreated', params: { context: { id: 7, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+    const rpc = async (method, payload = {}, windowId = 'a') => {
+      const id = ++nextRequestId;
+      await windows.get(windowId)({ method: 'Runtime.bindingCalled', params: { name: '__agyPowertoolsHost', executionContextId: 7, payload: JSON.stringify({ id, method, ...payload }) } });
+      return replies.get(id);
     };
 
     // multiAccount off: the identity is recorded immediately, without any credential/keyring path.
@@ -6174,7 +6180,11 @@ test('account.observe records local quota identity without extra RPCs and valida
     assert.deepEqual(readTimeline(), [{ email: 'a@example.com', sinceMs: firstObservedAtMs }]);
 
     // A confirmed switch records the store-provided boundary instead of the observation time.
-    const synced = await rpc('account.observe', { email: 'b@example.com', observedAtMs: nowBase - 10_000, snapshot: { email: 'b@example.com', name: 'B' } });
+    const synced = await rpc('account.observe', { email: 'b@example.com', observedAtMs: nowBase - 10_000, snapshot: {
+      email: 'a@example.com', name: 'B', signedOut: true, lsAddress: 'ignored', groups: [{}], availableModels: [{}],
+      tier: { id: 'pro', name: 'Pro', unknown: true }
+    } }, 'b');
+    assert.deepEqual(lastSnapshot, { email: 'b@example.com', name: 'B', avatarUrl: '', groups: [], tier: { id: 'pro', name: 'Pro' } });
     assert.equal(synced.recorded, true);
     assert.deepEqual(readTimeline(), [
       { email: 'a@example.com', sinceMs: firstObservedAtMs },
@@ -6183,6 +6193,29 @@ test('account.observe records local quota identity without extra RPCs and valida
 
     // Already confirmed: idempotent fast path with zero additional syncActive calls.
     const syncCalls = storeCalls.filter(call => call === 'syncActive' || call === 'syncActiveAsync').length;
+    // Window A sends a delayed identity, even one newer than the backdated receipt.
+    for (const observedAtMs of [switchConfirmedAt - 1, nowBase - 11_000, nowBase - 10_000]) {
+      assert.equal((await rpc('account.observe', { email: 'a@example.com', observedAtMs })).skipped, true);
+    }
+    assert.equal(confirmed, 'b@example.com');
+    // Hold the switch lock until the other window has queued its observation.
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    fakeAccounts.switchAccount = async () => {
+      started.resolve();
+      await release.promise;
+      switchPending = true;
+      return { ok: true, switchPending };
+    };
+    const switching = rpc('accounts.switch', { accountId: 'a1', relaunch: false }, 'b');
+    await started.promise;
+    const queued = rpc('account.observe', { email: 'a@example.com', observedAtMs: nowBase - 6000 });
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    assert.equal((await switching).switchPending, true);
+    assert.equal((await queued).skipped, true);
+    assert.equal(confirmed, 'b@example.com');
+    switchPending = false;
     const repeat = await rpc('account.observe', { email: 'b@example.com', observedAtMs: nowBase - 5_000, snapshot: { email: 'b@example.com' } });
     assert.equal(repeat.recorded, true);
     assert.equal(storeCalls.filter(call => call === 'syncActive' || call === 'syncActiveAsync').length, syncCalls);
@@ -6190,6 +6223,37 @@ test('account.observe records local quota identity without extra RPCs and valida
       { email: 'a@example.com', sinceMs: firstObservedAtMs },
       { email: 'b@example.com', sinceMs: switchConfirmedAt }
     ]);
+
+    await t.test('steady identity polling makes zero account, timeline or quota history writes', async () => {
+      const { default: fs } = await import('node:fs');
+      const { syncBuiltinESMExports } = await import('node:module');
+      const { createAccountsStore } = await import('../lib/accounts.mjs');
+      const store = createAccountsStore(dataDir, { home: dataDir, vault: { supported: false } });
+      Object.assign(fakeAccounts, store);
+      const files = ['accounts.json', 'account-timeline.json', 'quota-samples.json', 'quota-snapshots.json', 'quota-cycle-history.json'];
+      const writes = [];
+      const original = fs.writeFileSync;
+      fs.writeFileSync = (path, ...args) => {
+        const file = files.find(name => path === join(dataDir, name) || String(path).startsWith(join(dataDir, name) + '.'));
+        if (file) writes.push(file);
+        return original(path, ...args);
+      };
+      syncBuiltinESMExports();
+      try {
+        const email = 'idle@example.com';
+        assert.equal((await rpc('account.observe', { email, observedAtMs: Date.now() })).recorded, true);
+        assert.ok(writes.includes('accounts.json') && writes.includes('account-timeline.json'));
+        writes.length = 0;
+        for (let cycle = 0; cycle < 8; cycle++) {
+          const result = await rpc('account.observe', { email, observedAtMs: Date.now() }, cycle % 2 ? 'a' : 'b');
+          assert.equal(result.recorded, true);
+        }
+        assert.deepEqual(writes, []);
+      } finally {
+        fs.writeFileSync = original;
+        syncBuiltinESMExports();
+      }
+    });
   } finally {
     await stop?.();
     globalThis.fetch = fetchBefore;
@@ -6199,6 +6263,8 @@ test('account.observe records local quota identity without extra RPCs and valida
 
 test('default settings observe the local account identity on startup and email change without any quota RPC', async t => {
   const p = page(true);
+  let poll;
+  p.context.setInterval = (callback, ms) => { if (ms === 2000) poll = callback; return 1; };
   const calls = [];
   const quotaRpc = [];
   let quotaServiceCalls = 0;
@@ -6242,9 +6308,11 @@ test('default settings observe the local account identity on startup and email c
   assert.ok(observes()[0].observedAtMs > 0 && observes()[0].observedAtMs <= Date.now());
 
   // Unchanged identity: store notifications stay purely in memory and never re-send.
-  storeListener?.();
-  storeListener?.();
-  await flush();
+  for (let cycle = 0; cycle < 8; cycle++) {
+    storeListener?.();
+    poll();
+    await flush();
+  }
   assert.equal(observes().length, 1);
 
   // An identity change ships exactly one new observation.
@@ -6291,7 +6359,7 @@ test('an identity change during an in-flight account.observe re-checks immediate
   const held = [];
   let storeListener = null;
   let capEmail = 'alice@example.com';
-  const settings = { enabled: true, composerQuota: false, overviewQuota: false, multiAccount: false, language: 'zh-CN' };
+  const settings = { enabled: true, composerQuota: false, overviewQuota: false, multiAccount: true, language: 'zh-CN' };
   p.context.location.pathname = '/c/conv-observe-race';
   p.context.__agyNativeAdapter.subscribeStore = listener => { storeListener = listener; return () => { storeListener = null; }; };
   p.context.__agyNativeAdapter.capabilities = () => ({ email: capEmail, name: 'Owner' });
@@ -6300,6 +6368,7 @@ test('an identity change during an in-flight account.observe re-checks immediate
     calls.push(req);
     if (req.method === 'account.observe') { held.push(req); return; }
     const reply = req.method === 'settings.get' ? settings
+      : req.method === 'accounts.list' ? { activeId: 'b', accounts: [{ id: 'b', email: 'bob@example.com' }] }
       : req.method === 'state' ? { conversationId: 'conv-observe-race', turns: [], requests: [] }
         : { ok: true };
     queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, reply));
@@ -6323,11 +6392,21 @@ test('an identity change during an in-flight account.observe re-checks immediate
 
   // Releasing the stale reply triggers the follow-up right away with a fresh observation time.
   const beforeRelease = Date.now();
-  p.context.__agyPowertoolsReceive(held[0].id, { ok: true, recorded: true, email: 'alice@example.com' });
+  p.context.__agyPowertoolsReceive(held[0].id, { ok: true, recorded: true, synced: { activeId: 'a', accounts: [{ id: 'a', email: 'alice@example.com' }] } });
   await flush();
+  assert.equal(p.context.__agyPowertools.accounts.activeId, 'b');
   assert.equal(observes().length, 2);
   assert.equal(observes()[1].email, 'bob@example.com');
   assert.ok(observes()[1].observedAtMs >= beforeRelease);
+
+  // Disable while B is still in flight. The response must neither update nor cache the snapshot.
+  await p.context.__agyPowertools.syncSettings({ enabled: false });
+  p.context.__agyPowertoolsReceive(held[1].id, { recorded: true, synced: { activeId: 'late', accounts: [] } });
+  await flush();
+  assert.equal(p.context.__agyPowertools.accounts.activeId, 'b');
+  await p.context.__agyPowertools.syncSettings({ enabled: true });
+  await flush();
+  assert.equal(observes().length, 3);
 });
 
 test('Settings renders platform-specific launcher actions and the standalone proxy inheritance toggle', async () => {

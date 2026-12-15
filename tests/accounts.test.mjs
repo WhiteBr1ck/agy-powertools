@@ -52,6 +52,23 @@ function createFakeVault(initial = {}, hashOf = v => `H_${String(v)}`) {
   };
 }
 
+test('ordinary observations cannot overwrite a newer identity or backdated switch receipt', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-timeline-order-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tracker = createQuotaTracker(dir);
+  tracker.recordAccount('a@example.com', 1000);
+  tracker.recordAccount('b@example.com', 900);
+  assert.deepEqual(tracker.timeline(), [{ email: 'a@example.com', sinceMs: 0 }]);
+  tracker.recordAccount('b@example.com', 3000, { switchSinceMs: 2000 });
+  tracker.recordAccount('a@example.com', 2500);
+  assert.equal(tracker.emailAt(1999), 'a@example.com');
+  assert.equal(tracker.emailAt(2000), 'b@example.com');
+  assert.equal(tracker.emailAt(3000), 'b@example.com');
+  tracker.recordAccount('a@example.com', 3001);
+  assert.equal(tracker.emailAt(3001), 'a@example.com');
+  assert.equal(tracker.timeline().length, 3);
+});
+
 test('accountBucketStatus, countdowns, and selectAutoSwitchCandidate work accurately without middle dots', () => {
   const now = 1_700_000_000_000;
   const rawOk = { bucketId: 'g-5h', window: '5h', remainingFraction: 0.72, resetTimeMs: now + 3600_000 };
