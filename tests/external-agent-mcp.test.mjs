@@ -994,6 +994,27 @@ test('MCP stdio host survives transport faults and keeps armed batches recoverab
   assert.deepEqual(recovered.recorded, [{ batchId, sessionId: worker.sessionId, status: 'stale' }]);
 });
 
+test('MCP waitOnly reports the resumed run duration instead of the whole session age', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-run-duration-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const sessionId = 'ext_resumed_round';
+  const now = Date.now();
+  const service = {
+    getWorkerStatus: () => ({ ok: true, found: true, worker: {
+      sessionId, runId: 'run_round_7', status: 'running', phase: 'starting', step: 0,
+      startedAt: now - 9_000_000, runStartedAt: now - 100, durationMs: 9_000_000
+    } })
+  };
+  const mcp = createExternalAgentMcpServer({ service, dataDir, env: {} });
+  const waitRes = await mcp.handleToolCall({
+    name: 'external_worker_run', arguments: { sessionId, waitOnly: true, waitMs: 0 }
+  });
+  const result = JSON.parse(waitRes.content[0].text);
+  assert.equal(result.stillRunning, true);
+  assert.equal(result.runId, 'run_round_7');
+  assert.ok(result.durationMs < 60_000, `durationMs ${result.durationMs}`);
+});
+
 test('MCP waitOnly reports the dead second run without using the first run result', async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-resumed-dead-host-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));

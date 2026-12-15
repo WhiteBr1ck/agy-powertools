@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -325,6 +325,21 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.10
+
+**Düzeltmeler**
+- **native** Antigravity 2.41.0 ve 2.41.1 desteği eklendi; güncelleme sonrasında araç ipuçları ve kenar çubuğu sohbet listesi bozulduğu için eklenti arayüzünün yüklenmemesi sorunu giderildi (#648, #660, PR #651, PR #653)
+- **stability** Uyumluluk hatası sonrasında arayüz betiğinin arka planda tekrar tekrar enjekte edilmesi durdurularak bellek artışı ve istemci çökmesi önlendi (#661, PR #662)
+
+### v2.21.0-beta.9
+
+**Yeni özellikler**
+- **quota** Hesaplar ve kota sayfasına katlanabilir plan kotası geçmişi çubuk grafiği eklendi; kapalıyken önceki dönem tahminini, açıldığında haftalık veya 5 saatlik maliyet ve token tahminlerini gösterir (#620)
+
+**Düzeltmeler**
+- **macos** macOS üzerinde otomatik yeniden başlatma veya hesap değiştirme sırasında hata ayıklama portu ve proxy başlatma parametrelerinin kaybolup tekrar eden yeniden başlatmalara yol açması giderildi (#623)
+- **perf** Sekme gizlendiğinde, görünüm dışına kaydırıldığında veya pencere odağı kaybolduğunda giriş alanı ışık animasyonu duraklatılır ve kare hızı sınırına uyularak GPU kullanımı azaltılır (#625)
+
 ### v2.21.0-beta.8
 
 **Yeni özellikler**
@@ -342,6 +357,9 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **i18n** Özel sözlüğün (`custom-i18n.json`) ana ekran karşılama metni ve önerilerinde de çalışmasını sağlar (#614)
 - **windows** Windows kullanıcı adı ASCII dışı karakter veya parantez içerdiğinde işlem algılamanın başarısız olmasını düzeltir (#606, #615)
 - **privacy** Basic kimlik doğrulama başlıklarını ve gizli erişim anahtarlarını maskeler (#570, #571)
+
+<details>
+<summary>v2.21.0-beta.7 / v2.20.0</summary>
 
 ### v2.21.0-beta.7
 
@@ -367,9 +385,6 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 **Düzeltmeler**
 - **native** Antigravity 2.40.0 desteği eklendi. Güncellemeden sonra eklenti arayüzünün görünmeyip Antigravity penceresini beklerken takılı kalması düzeltildi (#573, PR #591)
-
-<details>
-<summary>v2.21.0-beta.5 / v2.20.0</summary>
 
 ### v2.21.0-beta.5
 

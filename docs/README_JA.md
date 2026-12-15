@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -325,6 +325,21 @@ sh ./install.sh
 
 ## 変更履歴
 
+### v2.21.0-beta.10
+
+**不具合修正**
+- **native** Antigravity 2.41.0 および 2.41.1 に対応し、アップデート後にツールチップやサイドバー会話一覧の連携が切れてプラグイン画面が読み込まれない不具合を修正 (#648, #660, PR #651, PR #653)
+- **stability** 互換性エラー発生後に画面スクリプトの再注入を繰り返さないようにし、読み込み失敗時のメモリ増加やクラッシュを防止 (#661, PR #662)
+
+### v2.21.0-beta.9
+
+**新機能**
+- **quota** アカウントと利用枠ページに折りたたみ可能な「プラン利用枠の推移」棒グラフを追加し、折りたたみ時は前周期の推定値を表示、展開時は週間または 5 時間ごとの推定金額とトークン数を比較できるようになりました (#620)
+
+**不具合修正**
+- **macos** macOS で自動再起動やアカウント切り替えを行う際にデバッグポートとプロキシ引数が失われて再起動を繰り返す問題を修正しました (#623)
+- **perf** 入力欄の動作ライト演出について、タブ非表示や画面外スクロール、ウィンドウ非アクティブ時に描画を停止しフレームレート上限に従うことで GPU 負荷を下げました (#625)
+
 ### v2.21.0-beta.8
 
 **新機能**
@@ -342,6 +357,9 @@ sh ./install.sh
 - **i18n** カスタム辞書（`custom-i18n.json`）がホーム画面のあいさつ文と候補に反映されない問題を修正しました (#614)
 - **windows** Windows のユーザー名に日本語や括弧が含まれる場合にプロセス検出が失敗する問題を修正しました (#606, #615)
 - **privacy** Basic 認証ヘッダーとシークレットアクセスキーのマスク処理を追加しました (#570, #571)
+
+<details>
+<summary>v2.21.0-beta.7 / v2.20.0</summary>
 
 ### v2.21.0-beta.7
 
@@ -367,9 +385,6 @@ sh ./install.sh
 
 **不具合修正**
 - **native** Antigravity 2.40.0 に対応し、更新後にプラグインの画面が表示されず、Antigravity ウィンドウの待機中のまま止まる問題を修正しました（#573，PR #591）
-
-<details>
-<summary>v2.21.0-beta.5 / v2.20.0</summary>
 
 ### v2.21.0-beta.5
 

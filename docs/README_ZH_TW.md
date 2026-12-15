@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -325,6 +325,21 @@ sh ./install.sh
 
 ## 更新日誌
 
+### v2.21.0-beta.10
+
+**問題修復**
+- **native** 適配 Antigravity 2.41.0 與 2.41.1，修復升級後懸浮提示與側欄對話清單入口失效、外掛介面無法載入的問題 (#648, #660, PR #651, PR #653)
+- **stability** 遇到版本不相容時停止背景反覆重裝介面指令碼，避免外掛介面無法載入後導致用戶端記憶體持續上升甚至崩潰 (#661, PR #662)
+
+### v2.21.0-beta.9
+
+**新功能**
+- **quota** 帳號與額度頁新增可折疊的「方案額度變化」長條圖，預設收合並顯示上週期推算額度，展開後可按週或 5 小時週期對比歷次週期的推算金額與 Token (#620)
+
+**問題修復**
+- **macos** 修復 macOS 自動重啟或切號後遺失除錯連接埠與代理參數，導致用戶端反覆重啟的問題 (#623)
+- **perf** 輸入框工作流光在分頁隱藏、捲出視野或視窗失焦時暫停繪製並遵循幀率限制，降低 GPU 佔用 (#625)
+
 ### v2.21.0-beta.8
 
 **新功能**
@@ -342,6 +357,9 @@ sh ./install.sh
 - **i18n** 修復自訂詞典（`custom-i18n.json`）在首頁歡迎語和快捷建議上不生效的問題 (#614)
 - **windows** 修復 Windows 使用者名稱包含中文或括號時處理程序偵測失敗的問題 (#606, #615)
 - **privacy** 補充對請求標頭認證資訊與存取金鑰的脫敏處理 (#570, #571)
+
+<details>
+<summary>v2.21.0-beta.7 / v2.20.0</summary>
 
 ### v2.21.0-beta.7
 
@@ -367,9 +385,6 @@ sh ./install.sh
 
 **問題修復**
 - **native** 適配 Antigravity 2.40.0，修正升級後外掛介面不出現、一直停在「等待 Antigravity 視窗」的問題（#573，PR #591）
-
-<details>
-<summary>v2.21.0-beta.5 / v2.20.0</summary>
 
 ### v2.21.0-beta.5
 

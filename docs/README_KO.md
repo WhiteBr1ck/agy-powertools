@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -325,6 +325,21 @@ sh ./install.sh
 
 ## 변경 이력
 
+### v2.21.0-beta.10
+
+**버그 수정**
+- **native** Antigravity 2.41.0 및 2.41.1을 지원하여 업그레이드 후 툴팁과 사이드바 대화 목록 연동이 깨져 플러그인 화면이 열리지 않던 문제 수정 (#648, #660, PR #651, PR #653)
+- **stability** 호환성 오류 발생 후 화면 스크립트를 반복 재주입하지 않도록 중단해 플러그인 로드 실패 시 메모리 증가와 클라이언트 충돌을 방지 (#661, PR #662)
+
+### v2.21.0-beta.9
+
+**새 기능**
+- **quota** 계정 및 할당량 페이지에 접을 수 있는 요금제 할당량 추이 막대 차트를 추가해, 접힌 상태에서는 이전 주기 추정치를 표시하고 펼치면 주간 또는 5시간 단위 비용과 토큰 추정치를 비교할 수 있습니다 (#620)
+
+**버그 수정**
+- **macos** macOS에서 자동 재시작이나 계정 전환 시 디버그 포트와 프록시 실행 인수가 유실되어 반복 재시작되는 문제를 수정했습니다 (#623)
+- **perf** 탭이 숨겨지거나 화면 밖으로 스크롤되거나 창 포커스를 잃었을 때 입력창 작업 광선 애니메이션을 일시 중지하고 프레임 속도 제한을 따르도록 하여 GPU 사용량을 줄였습니다 (#625)
+
 ### v2.21.0-beta.8
 
 **새 기능**
@@ -342,6 +357,9 @@ sh ./install.sh
 - **i18n** 사용자 정의 사전(`custom-i18n.json`)이 홈 화면 인사말과 제안 문구에 적용되지 않던 문제를 수정했습니다 (#614)
 - **windows** Windows 사용자 이름에 한글이나 괄호가 포함된 경우 프로세스 감지가 실패하던 문제를 수정했습니다 (#606, #615)
 - **privacy** Basic 인증 헤더와 비밀 액세스 키 마스킹 처리를 추가했습니다 (#570, #571)
+
+<details>
+<summary>v2.21.0-beta.7 / v2.20.0</summary>
 
 ### v2.21.0-beta.7
 
@@ -367,9 +385,6 @@ sh ./install.sh
 
 **버그 수정**
 - **native** Antigravity 2.40.0을 지원합니다. 업데이트 후 플러그인 화면이 나타나지 않고 Antigravity 창을 기다리는 상태에서 멈추던 문제를 수정했습니다 (#573, PR #591)
-
-<details>
-<summary>v2.21.0-beta.5 / v2.20.0</summary>
 
 ### v2.21.0-beta.5
 

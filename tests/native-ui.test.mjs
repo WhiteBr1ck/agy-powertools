@@ -987,6 +987,140 @@ test('native-bindings resolves 2.34.0 notification hook without type:"add" and s
   assert.equal(resolvedMd.bindings.markdown, nativeMd);
 });
 
+test('native-bindings resolves 2.41.0 CompactTooltip and prefers CompactTooltipBaseUi when both exist', () => {
+  const bindingsSource = readFileSync(new URL('../lib/native-bindings.js', import.meta.url), 'utf8');
+  const resolveWith = extraGlobals => {
+    const ctx = vm.createContext({
+      React: {},
+      createFileRoute: () => opts => opts,
+      HC: () => ({ defaultOpen: 1, matchTriggerWidth: 1, disableMobileSheet: 1 }),
+      IC: () => ({ startDragTracking: 1, tag: 'popover-trigger-element', asChild: 1 }),
+      JC: () => ({ scrollContainerClassName: 1, arrowNavigable: 1, matchTriggerWidth: 1 }),
+      KC: () => ({ asChild: 1, isMobile: 1, setIsOpen: 1 }),
+      GC: () => ({ tooltipPlace: 1, secondaryAction: 1, tag: 'main-row-trigger' }),
+      Uy: () => ({ paddingClassName: 1, computedAriaLabel: 1, asChild: 1 }),
+      XP: () => ({ onCheckedChange: 1, desc: 'aria-describedby', role:"switch" }),
+      UP: ({label: a}) => ({ rightElement: a, extraContent: 1, descriptionId: 1 }),
+      TP: () => 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border',
+      VP: () => ({ headerRight: 1, defaultCollapsed: 1, forceExpanded: 1 }),
+      dq: ({name: a}) => ({ cls: 'google-symbols', kind: 'Icon', a }),
+      k0: ({trigger: a}) => ({ triggerVisible: a, onCollapseComplete: 1, defaultExpanded: 1 }),
+      kT: () => ({ ownsHighlight: 1, onHighlightExit: 1, onSearchQueryChange: 1 }),
+      lT: () => ({ asChild: 1, openOnHover: 1, closeDelay: 1, attr: "data-no-drag" }),
+      mT: () => ({ collisionBoundary: 1, pad: 1, alignOffset: 1, keepMounted: 1 }),
+      nT: () => ({ highlighted: 1, selected: 1, action: 1, description: 1, managedHighlight: 1 }),
+      HU: s => s.sourceTrajectoryStepInfo?.stepIndex,
+      Kc: x => x,
+      segmentFn: () => ({ getStepRendererConfig: 1, hasBeenCollapsed: 1, leadingSteps: 1 }),
+      menuFn: function m(a,{onRenameClick:b}) { return { b, onRestoreClick: 1, onCreateGroup: 1 }; },
+      Proto: { CascadeConfigSchema: {} },
+      Wb: x => { const o = Object.create(null); o.$typeName=x.members+'oneof'; return o; },
+      IJ: s => { const x = {}; x._dirtyElements=1; x._dirtyLeaves=1; x._parsed=!0; return JSON.parse(s); },
+      LN: s => JSON.stringify({ version:1, singleParagraph: s, type:"root" }),
+      ...extraGlobals
+    });
+    vm.runInContext(`resolveFn = function(checkpointConfig=void 0){ const x=Kc(Proto.CascadeConfigSchema, checkpointConfig); return { lookupCustomModelInfo: x, customModelInfoOverride: 1 }; };`, ctx);
+    vm.runInContext(bindingsSource, ctx);
+    return ctx.__agyResolveNativeBindings([]);
+  };
+
+  // 2.41.0: CompactTooltipBaseUi removed, renamed to CompactTooltip (wrapped in React.memo or memo(forwardRef))
+  const compact241 = { $$typeof: Symbol.for('react.memo'), type: () => 'tip-241', displayName: 'CompactTooltip' };
+  const resolved241 = resolveWith({ JG: compact241 });
+  assert.equal(resolved241.names.Sy, 'JG');
+  assert.equal(resolved241.bindings.Sy, compact241);
+
+  const forwarded241 = {
+    $$typeof: Symbol.for('react.memo'),
+    type: {
+      $$typeof: Symbol.for('react.forward_ref'),
+      render: () => 'tip-forwarded'
+    },
+    displayName: 'CompactTooltip'
+  };
+  const resolvedForwarded = resolveWith({ JG: forwarded241 });
+  assert.equal(resolvedForwarded.names.Sy, 'JG');
+  assert.equal(resolvedForwarded.bindings.Sy, forwarded241);
+
+  // When both legacy CompactTooltipBaseUi and CompactTooltip exist, prefer CompactTooltipBaseUi regardless of registration order
+  const legacyBaseUi = () => 'tip-legacy'; legacyBaseUi.displayName = 'CompactTooltipBaseUi';
+  const resolvedBoth = resolveWith({ JG: compact241, qzb: legacyBaseUi });
+  assert.equal(resolvedBoth.names.Sy, 'qzb');
+  assert.equal(resolvedBoth.bindings.Sy, legacyBaseUi);
+
+  // Ambiguous CompactTooltipBaseUi must still fail instead of silently falling back
+  const legacyDup = () => 'tip-legacy-dup'; legacyDup.displayName = 'CompactTooltipBaseUi';
+  assert.throws(() => resolveWith({ a: legacyBaseUi, b: legacyDup, JG: compact241 }), /Antigravity compatibility: Sy \(a,b\)/);
+
+  // Ambiguous CompactTooltip when CompactTooltipBaseUi is absent must fail
+  const compactDup = () => 'tip-241-dup'; compactDup.displayName = 'CompactTooltip';
+  assert.throws(() => resolveWith({ JG: compact241, KH: compactDup }), /Antigravity compatibility: Sy \(JG,KH\)/);
+
+  // Missing both must fail with Sy (missing)
+  assert.throws(() => resolveWith({}), /Antigravity compatibility: Sy \(missing\)/);
+});
+
+test('native-bindings resolves 2.41.0 localized sidebarItems via type:"show-more" and prefers legacy See all ( when present', () => {
+  const bindingsSource = readFileSync(new URL('../lib/native-bindings.js', import.meta.url), 'utf8');
+  const resolveWith = extraGlobals => {
+    const Sy = () => null; Sy.displayName = 'CompactTooltipBaseUi';
+    const ctx = vm.createContext({
+      React: {},
+      createFileRoute: () => opts => opts,
+      HC: () => ({ defaultOpen: 1, matchTriggerWidth: 1, disableMobileSheet: 1 }),
+      IC: () => ({ startDragTracking: 1, tag: 'popover-trigger-element', asChild: 1 }),
+      JC: () => ({ scrollContainerClassName: 1, arrowNavigable: 1, matchTriggerWidth: 1 }),
+      KC: () => ({ asChild: 1, isMobile: 1, setIsOpen: 1 }),
+      GC: () => ({ tooltipPlace: 1, secondaryAction: 1, tag: 'main-row-trigger' }),
+      Uy: () => ({ paddingClassName: 1, computedAriaLabel: 1, asChild: 1 }),
+      XP: () => ({ onCheckedChange: 1, desc: 'aria-describedby', role:"switch" }),
+      UP: ({label: a}) => ({ rightElement: a, extraContent: 1, descriptionId: 1 }),
+      TP: () => 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border',
+      VP: () => ({ headerRight: 1, defaultCollapsed: 1, forceExpanded: 1 }),
+      dq: ({name: a}) => ({ cls: 'google-symbols', kind: 'Icon', a }),
+      k0: ({trigger: a}) => ({ triggerVisible: a, onCollapseComplete: 1, defaultExpanded: 1 }),
+      Sy,
+      kT: () => ({ ownsHighlight: 1, onHighlightExit: 1, onSearchQueryChange: 1 }),
+      lT: () => ({ asChild: 1, openOnHover: 1, closeDelay: 1, attr: "data-no-drag" }),
+      mT: () => ({ collisionBoundary: 1, pad: 1, alignOffset: 1, keepMounted: 1 }),
+      nT: () => ({ highlighted: 1, selected: 1, action: 1, description: 1, managedHighlight: 1 }),
+      HU: s => s.sourceTrajectoryStepInfo?.stepIndex,
+      Kc: x => x,
+      segmentFn: () => ({ getStepRendererConfig: 1, hasBeenCollapsed: 1, leadingSteps: 1 }),
+      menuFn: function m(a,{onRenameClick:b}) { return { b, onRestoreClick: 1, onCreateGroup: 1 }; },
+      Proto: { CascadeConfigSchema: {} },
+      Wb: x => { const o = Object.create(null); o.$typeName=x.members+'oneof'; return o; },
+      IJ: s => { const x = {}; x._dirtyElements=1; x._dirtyLeaves=1; x._parsed=!0; return JSON.parse(s); },
+      LN: s => JSON.stringify({ version:1, singleParagraph: s, type:"root" }),
+      ...extraGlobals
+    });
+    vm.runInContext(`resolveFn = function(checkpointConfig=void 0){ const x=Kc(Proto.CascadeConfigSchema, checkpointConfig); return { lookupCustomModelInfo: x, customModelInfoOverride: 1 }; };`, ctx);
+    vm.runInContext(bindingsSource, ctx);
+    return ctx.__agyResolveNativeBindings([]);
+  };
+
+  // 2.41.0: hardcoded 'See all (' replaced by i18n helper while keeping onlyShowFirstFewConvos, show-more-, and type:"show-more"
+  const sidebar241 = function ndd({ onlyShowFirstFewConvos: p }) { return p ? { type:"show-more", id: `show-more-a` } : null; };
+  const resolved241 = resolveWith({ ndd: sidebar241 });
+  assert.equal(resolved241.names.sidebarItems, 'ndd');
+  assert.equal(resolved241.bindings.sidebarItems, sidebar241);
+
+  // Legacy 'See all (' style is preferred when both exist
+  const legacySidebar = function oldSb({ onlyShowFirstFewConvos: p }) { return p ? { type:"show-more", id: `show-more-a`, label: 'See all (5)' } : null; };
+  const resolvedBoth = resolveWith({ ndd: sidebar241, oldSb: legacySidebar });
+  assert.equal(resolvedBoth.names.sidebarItems, 'oldSb');
+  assert.equal(resolvedBoth.bindings.sidebarItems, legacySidebar);
+
+  // Ambiguous matches degrade gracefully without throwing
+  const sidebarDup = function ndd2({ onlyShowFirstFewConvos: p }) { return p ? { type:"show-more", id: `show-more-b` } : null; };
+  const resolvedDup = resolveWith({ ndd: sidebar241, ndd2: sidebarDup });
+  assert.equal(resolvedDup.bindings.sidebarItems, undefined);
+
+  // Absent sidebarItems stays optional without throwing
+  const resolvedNone = resolveWith({});
+  assert.equal(resolvedNone.bindings.sidebarItems, undefined);
+});
+
 test('overview mounts both progress and overviewQuota in stable order without insertBefore ping-pong', async () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-ov';
@@ -20191,4 +20325,159 @@ test('ComposerWorkingBeam resets box on collapse, pauses offscreen, and honors a
   p.context.setTimeout = origSetTimeout;
   p.context.clearTimeout = origClearTimeout;
   p.context.__agyPowertools.dispose();
+});
+
+test('Issue #654: keepOverviewOpen skips auto-opening Overview in overlay/dropdown modes and preserves docked intent across narrow chats', async () => {
+  const p = page(true);
+  let env = null;
+  const stored = { enabled: true, keepOverviewOpen: true, pinOverview: false, keepTurnOutline: false, language: 'zh-CN' };
+  const routerListeners = new Map();
+  const calls = { overlay: [], dropdown: [], toggle: [], breakpoint: [] };
+
+  const makePanel = (id, overrides = {}) => {
+    const state = {
+      cascadeId: id,
+      presentation: 'panel',
+      breakpoint: 'medium',
+      hasContent: true,
+      hydrated: true,
+      isOpen: true,
+      overlayOpen: false,
+      isPanelVisible: true,
+      setBreakpoint(bp, targetId) {
+        calls.breakpoint.push({ bp, id: targetId });
+        state.breakpoint = bp;
+        state.isPanelVisible = bp !== 'small' && state.isOpen;
+      },
+      setOverlayOpen(v) {
+        calls.overlay.push({ id: state.cascadeId, v });
+        state.overlayOpen = v;
+      },
+      setDropdownOpen(v) {
+        calls.dropdown.push({ id: state.cascadeId, v });
+      },
+      togglePanel() {
+        calls.toggle.push(state.cascadeId);
+        state.isOpen = !state.isOpen;
+        state.isPanelVisible = state.isOpen && state.breakpoint !== 'small';
+      },
+      ...overrides
+    };
+    return state;
+  };
+
+  let ovState = makePanel('conv-wide-1', { breakpoint: 'medium', isOpen: true, isPanelVisible: true });
+  p.context.location = { pathname: '/c/conv-wide-1' };
+  p.context.__agyPanels = value => { env = value; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyNativeAdapter = {
+    wrap: el => el,
+    installPage: () => true,
+    overview: () => ovState,
+    router: () => ({
+      subscribe(eventName, fn) {
+        if (!routerListeners.has(eventName)) routerListeners.set(eventName, new Set());
+        routerListeners.get(eventName).add(fn);
+        return () => routerListeners.get(eventName)?.delete(fn);
+      }
+    }),
+    dispose() {}
+  };
+  p.context.__agyInitialSettings = { ...stored };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'settings.set') {
+      Object.assign(stored, req.settings);
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, { ...stored }));
+      return;
+    }
+    if (req.method === 'settings.get') {
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, { ...stored }));
+      return;
+    }
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, {}));
+  };
+
+  const navigateTo = (nextId, nextPanel) => {
+    for (const fn of routerListeners.get('onBeforeNavigate') || []) {
+      fn({ toLocation: { pathname: `/c/${nextId}` } });
+    }
+    p.context.location.pathname = `/c/${nextId}`;
+    ovState = nextPanel;
+    for (const fn of routerListeners.get('onResolved') || []) fn();
+  };
+
+  try {
+    vm.runInContext(source, p.context);
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+
+    // 1. Wide docked chat (open=true) -> narrow/split chat (breakpoint='small', pinOverview=false): must NOT open overlay
+    navigateTo('conv-narrow-1', makePanel('conv-narrow-1', {
+      breakpoint: 'small',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    assert.deepEqual(calls.overlay, []);
+    assert.deepEqual(calls.dropdown, []);
+    assert.deepEqual(calls.toggle, []);
+
+    // 2. Repeated mount in narrow chat stays suppressed; returning to a wide chat restores docked panel
+    for (const fn of routerListeners.get('onResolved') || []) fn();
+    assert.deepEqual(calls.overlay, []);
+
+    navigateTo('conv-wide-2', makePanel('conv-wide-2', {
+      breakpoint: 'medium',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    assert.deepEqual(calls.toggle, ['conv-wide-2']);
+    assert.equal(ovState.isPanelVisible, true);
+    assert.deepEqual(calls.overlay, []);
+
+    // 3. Dropdown presentation must NEVER auto-open even when pinOverview=true
+    await env.change({ pinOverview: true });
+    navigateTo('conv-dropdown-1', makePanel('conv-dropdown-1', {
+      presentation: 'dropdown',
+      breakpoint: 'small',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    assert.deepEqual(calls.dropdown, []);
+    assert.deepEqual(calls.overlay, []);
+    assert.deepEqual(calls.toggle, ['conv-wide-2']);
+
+    // 4. With pinOverview=true on small panel (isOpen=false), promotes breakpoint to 'medium' and toggles docked panel
+    navigateTo('conv-pin-small', makePanel('conv-pin-small', {
+      presentation: 'panel',
+      breakpoint: 'small',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    assert.deepEqual(calls.breakpoint, [{ bp: 'medium', id: 'conv-pin-small' }]);
+    assert.deepEqual(calls.toggle, ['conv-wide-2', 'conv-pin-small']);
+    assert.deepEqual(calls.overlay, []);
+
+    // 5. Manually closing Overview on a wide chat keeps it closed across narrow -> wide transitions
+    await env.change({ pinOverview: false });
+    ovState.isOpen = false;
+    ovState.isPanelVisible = false;
+    for (const fn of routerListeners.get('onResolved') || []) fn();
+
+    navigateTo('conv-narrow-2', makePanel('conv-narrow-2', {
+      breakpoint: 'small',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    navigateTo('conv-wide-3', makePanel('conv-wide-3', {
+      breakpoint: 'medium',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    assert.deepEqual(calls.overlay, []);
+    assert.deepEqual(calls.dropdown, []);
+    assert.deepEqual(calls.toggle, ['conv-wide-2', 'conv-pin-small']);
+    await new Promise(r => setImmediate(r));
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
 });

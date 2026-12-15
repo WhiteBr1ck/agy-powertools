@@ -787,6 +787,31 @@ import { nativeSource, swarmI18nSource } from '../lib/native-host.mjs';
 
 const packLanguages = SUPPORTED_LANGUAGES.filter(language => getLocalePack(language));
 
+test('quota capacity locale module is included in each updater locale pack', async () => {
+  const { quotaCycleUiEntries } = await import('../lib/locales/quota-cycles.mjs');
+  const expected = Object.keys(quotaCycleUiEntries('fr'));
+  assert.deepEqual(expected, [
+    'Plan quota history', 'Weekly quota', '5-hour quota', 'Estimated cost',
+    'Estimated tokens', 'Model pool', 'Plan tier changed', 'Pricing changed',
+    'Usage sources changed', 'Some usage was not recorded', 'For reference only', 'Promotional pricing',
+    'Recorded usage', 'Previous comparable cycle', 'Some models lack pricing. Cost estimates are unavailable.', 'No cycles recorded yet',
+    'Last cycle'
+  ]);
+  assert.equal(toZhTw('上周期'), '上週期');
+  for (const language of packLanguages) {
+    for (const key of ['All', '7d', 'Requests', 'Account']) assert.ok(getLocalePack(language).uiEntries[key]?.trim(), `${language}: ${key}`);
+  }
+  for (const language of packLanguages) {
+    const entries = quotaCycleUiEntries(language);
+    assert.deepEqual(Object.keys(entries), expected);
+    for (const [key, value] of Object.entries(entries)) {
+      assert.ok(value?.trim() && value !== key, `${language}: ${key}`);
+      assert.equal(getLocalePack(language).uiEntries[key], value, `${language}: ${key}`);
+      assert.doesNotMatch(value, /[\u00b7\u2022\u2027\u30fb]/);
+    }
+  }
+});
+
 test('the standard API cost tooltip is localized in all 13 languages without middle dots', () => {
   const zh = '按官方公开 API 标准单价估算等效费用。订阅账单独立计算。';
   const en = 'Estimated API-equivalent cost using official public API list rates. Subscription billing is separate.';

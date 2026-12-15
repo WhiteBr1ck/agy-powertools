@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -325,6 +325,21 @@ sh ./install.sh
 
 ## บันทึกการเปลี่ยนแปลง
 
+### v2.21.0-beta.10
+
+**การแก้ไข**
+- **native** รองรับ Antigravity 2.41.0 และ 2.41.1 แก้ปัญหาป้ายคำอธิบายและรายการบทสนทนาในแถบข้างใช้งานไม่ได้จนหน้าปลั๊กอินไม่โหลดหลังอัปเกรด (#648, #660, PR #651, PR #653)
+- **stability** หยุดการฉีดสคริปต์หน้าจอซ้ำเมื่อเกิดข้อผิดพลาดความเข้ากันได้ เพื่อป้องกันไม่ให้หน่วยความจำเพิ่มขึ้นต่อเนื่องหรือไคลเอนต์หยุดทำงาน (#661, PR #662)
+
+### v2.21.0-beta.9
+
+**ฟีเจอร์ใหม่**
+- **quota** เพิ่มแผนภูมิแท่งประวัติโควตาแพ็กเกจแบบพับเก็บได้ในหน้าบัญชีและโควตา โดยค่าเริ่มต้นจะพับไว้พร้อมแสดงค่าประมาณรอบก่อนหน้า และเมื่อคลี่ออกจะเทียบค่าประมาณรายสัปดาห์หรือทุก 5 ชั่วโมงทั้งด้านค่าใช้จ่ายและโทเคนได้ (#620)
+
+**การแก้ไข**
+- **macos** รักษาพารามิเตอร์พอร์ตดีบักและพร็อกซีเมื่อรีสตาร์ตอัตโนมัติหรือสลับบัญชีบน macOS เพื่อป้องกันการรีสตาร์ตซ้ำ (#623)
+- **perf** หยุดการแสดงผลแสงวิ่งรอบช่องพิมพ์เมื่อแท็บถูกซ่อน เลื่อนพ้นหน้าจอ หรือหน้าต่างไม่ได้โฟกัส และเคารพขีดจำกัดเฟรมเรตเพื่อลดการใช้งาน GPU (#625)
+
 ### v2.21.0-beta.8
 
 **ฟีเจอร์ใหม่**
@@ -342,6 +357,9 @@ sh ./install.sh
 - **i18n** แก้ไขให้พจนานุกรมกำหนดเอง (`custom-i18n.json`) มีผลกับข้อความต้อนรับและคำแนะนำบนหน้าแรก (#614)
 - **windows** แก้ไขปัญหาการตรวจจับโปรเซสเมื่อชื่อผู้ใช้ Windows มีอักขระที่ไม่ใช่ ASCII หรือวงเล็บ (#606, #615)
 - **privacy** เพิ่มการปิดบังข้อมูลส่วนหัวการยืนยันตัวตนแบบ Basic และคีย์ลับการเข้าถึง (#570, #571)
+
+<details>
+<summary>v2.21.0-beta.7 / v2.20.0</summary>
 
 ### v2.21.0-beta.7
 
@@ -367,9 +385,6 @@ sh ./install.sh
 
 **การแก้ไข**
 - **native** รองรับ Antigravity 2.40.0 แก้ปัญหาหน้าจอปลั๊กอินไม่แสดงและค้างอยู่ที่การรอหน้าต่าง Antigravity หลังอัปเดต (#573, PR #591)
-
-<details>
-<summary>v2.21.0-beta.5 / v2.20.0</summary>
 
 ### v2.21.0-beta.5
 
