@@ -1,26 +1,71 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createAccountsStore } from '../lib/accounts.mjs';
 import { createCustomCssTheme, listCustomCssThemes, saveThemeCss } from '../lib/custom-css-themes.mjs';
 import { getWebdavMessages, SUPPORTED_LANGUAGES } from '../lib/locales/index.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS, exportSettingsPayload, NON_PORTABLE_SETTING_KEYS, WEBDAV_DEFAULTS } from '../lib/settings.mjs';
-import { SNAPSHOT_MAX_BYTES } from '../lib/webdav-client.mjs';
+import { SNAPSHOT_MAX_BYTES, USAGE_ARCHIVE_MAX_BYTES } from '../lib/webdav-client.mjs';
 import { createWebdavKeyring } from '../lib/webdav-keyring.mjs';
-import { decodeWebdavSnapshot, encodeWebdavSnapshot, portableSettings, scanWebdavText } from '../lib/webdav-snapshot.mjs';
+import { decodeWebdavSnapshot, decodeWebdavUsageArchive, encodeWebdavSnapshot, encodeWebdavUsageArchive, portableSettings, scanWebdavText } from '../lib/webdav-snapshot.mjs';
 import { createWebdavSync } from '../lib/webdav-sync.mjs';
+import { buildPeerSnapshot, createUsageSyncCoordinator, preparePeerRequests } from '../lib/usage-sync.mjs';
 
 const origin = 'http://localhost:8080';
 const nextOrigin = 'https://next.example';
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const store = (path, value) => writeFileSync(path, JSON.stringify(value));
 
-function fixture(t, { prefs = {}, accountWrite } = {}) {
+function seedConversationDb(baseDir, convId, { requestId, model = 'Gemini 4 Flash', inTok, cacheTok, outTok, sec, error = '', retryError = '' }) {
+  const varint = value => {
+    const bytes = [];
+    let n = BigInt(value);
+    do {
+      let b = Number(n & 127n);
+      n >>= 7n;
+      if (n) b |= 128;
+      bytes.push(b);
+    } while (n);
+    return Buffer.from(bytes);
+  };
+  const integer = (n, value) => Buffer.concat([varint(n * 8), varint(value)]);
+  const bytesField = (n, value) => {
+    const buf = Buffer.from(value);
+    return Buffer.concat([varint(n * 8 + 2), varint(buf.length), buf]);
+  };
+  const concat = (...parts) => Buffer.concat(parts);
+  const convDir = join(baseDir, 'conversations');
+  mkdirSync(convDir, { recursive: true });
+  const db = new DatabaseSync(join(convDir, `${convId}.db`));
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE IF NOT EXISTS steps(idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);');
+    const reqMeta = concat(bytesField(1, 'request_id'), bytesField(2, requestId));
+    const retryMeta = retryError ? bytesField(17, bytesField(3, retryError)) : Buffer.alloc(0);
+    const chat = concat(
+      bytesField(4, concat(integer(2, inTok), integer(3, outTok), integer(5, cacheTok))),
+      bytesField(11, integer(1, 1)),
+      bytesField(12, integer(1, 2)),
+      retryMeta,
+      bytesField(20, reqMeta),
+      bytesField(21, model)
+    );
+    const gen = concat(bytesField(1, chat), integer(2, 1), bytesField(4, convId), ...(error ? [bytesField(5, error)] : []));
+    db.prepare('INSERT OR REPLACE INTO gen_metadata(idx, data) VALUES (0, ?)').run(gen);
+    const stepMeta = concat(bytesField(1, integer(1, sec)), bytesField(8, integer(1, sec + 3)));
+    db.prepare('INSERT OR REPLACE INTO steps(idx, step_type, metadata) VALUES (1, 2, ?)').run(stepMeta);
+  } finally {
+    db.close();
+  }
+}
+
+function fixture(t, { prefs = {}, accountWrite, usage = false } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-webdav-test-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const appDataDir = join(dataDir, 'app-data');
   const settings = createSettingsStore(dataDir);
   settings.set({ updateChannel: 'beta', webdavEnabled: true, webdavUrl: origin, webdavUsername: 'webdav-user', ...prefs });
   const accounts = createAccountsStore(dataDir, { vault: {} });
@@ -37,34 +82,72 @@ function fixture(t, { prefs = {}, accountWrite } = {}) {
     if (op === 'delete' && !failures.has('silent-delete')) passwords.delete(address);
   };
   const puts = new Map();
+  const timestamps = new Map();
+  let serverTime = Date.now();
+  let networkFailure = false;
   const network = [];
   const fetchImpl = async (url, init) => {
     network.push([url.href, init.method]);
+    if (networkFailure) throw Object.assign(new Error('network unavailable'), { code: 'ECONNRESET' });
     if (init.method === 'MKCOL') return new Response(null, { status: 405 });
     const basename = url.pathname.split('/').at(-1);
+    const usageFile = basename.startsWith('agy-usage-v1-');
     if (init.method === 'PUT') {
-      assert.equal(init.headers['If-None-Match'], '*');
-      if (puts.has(basename)) return new Response(null, { status: 412 });
+      if (usageFile) assert.equal(init.headers['If-None-Match'], undefined);
+      else {
+        assert.equal(init.headers['If-None-Match'], '*');
+        if (puts.has(basename)) return new Response(null, { status: 412 });
+      }
       puts.set(basename, init.body);
-      return new Response(null, { status: 201 });
+      timestamps.set(basename, serverTime);
+      return new Response(null, { status: usageFile ? 204 : 201 });
+    }
+    if (init.method === 'DELETE') {
+      const existed = puts.delete(basename);
+      timestamps.delete(basename);
+      return new Response(null, { status: existed ? 204 : 404 });
     }
     if (init.method === 'GET') return new Response(puts.get(basename) || '', { status: puts.has(basename) ? 200 : 404 });
-    const rows = [...puts].map(([file, body]) => `<d:response><d:href>${url.pathname}${file}</d:href><d:propstat><d:prop><d:getcontentlength>${body.length}</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`);
+    const rows = [...puts].map(([file, body]) => `<d:response><d:href>${url.pathname}${file}</d:href><d:propstat><d:prop><d:getcontentlength>${body.length}</d:getcontentlength><d:getlastmodified>${new Date(timestamps.get(file) ?? 0).toUTCString()}</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`);
     return new Response(`<d:multistatus xmlns:d="DAV:">${rows.join('')}</d:multistatus>`, { status: 207 });
   };
   let time = 100;
-  const service = createWebdavSync({ dataDir, settings, accounts, keyring, device: 'Office PC', fetchImpl, now: () => time });
-  const publish = content => {
+  let usageNow = Date.now();
+  let usageSyncedCount = 0;
+  const usageSync = createUsageSyncCoordinator({
+    dataDir,
+    appDataDirGetter: () => appDataDir,
+    settingsGetter: () => settings.get(),
+    env: {},
+    home: dataDir
+  });
+  const service = createWebdavSync({
+    dataDir, settings, accounts, keyring, device: 'Office PC', fetchImpl, now: () => time,
+    usageSync,
+    getUsageExportContext: () => ({ activeEmail: 'user@example.com', knownAccountCount: 1, now: usageNow }),
+    onUsageSynced: () => { usageSyncedCount += 1; }
+  });
+  const publish = (content, timestamp = serverTime) => {
     const { bytes, fingerprint } = encodeWebdavSnapshot(content);
     const file = `agy-v1-${fingerprint}-other.json.gz`;
     puts.set(file, bytes);
+    timestamps.set(file, timestamp);
     return file;
   };
   const preview = async (file, owner) => {
     await service.dispatch('list');
     return service.dispatch('preview', { file }, owner);
   };
-  return { dataDir, settings, accounts, service, calls, failures, passwords, puts, network, publish, preview, advance: ms => { time += ms; } };
+  return {
+    dataDir, appDataDir, settings, accounts, service, calls, failures, passwords, puts, timestamps, network,
+    publish, preview, advance: ms => { time += ms; }, usageSync,
+    setUsageNow: value => { usageNow = value; },
+    getUsageNow: () => usageNow,
+    setServerTime: value => { serverTime = value; },
+    failNetwork: () => { networkFailure = true; },
+    restoreNetwork: () => { networkFailure = false; },
+    usageSynced: () => usageSyncedCount
+  };
 }
 
 const remoteSettings = { settings: { compact: false } };
@@ -449,4 +532,372 @@ test('sidebarPinnedProject round-trips through WebDAV portable settings and stri
   await service.dispatch('apply', { file: legacyFile, previewToken: legacy.previewToken, mode: 'merge' });
   assert.equal(settings.get().compact, false);
   assert.equal(settings.get().sidebarPinnedProject, true);
+});
+
+test('usage, automatic sync and retention settings validate and never migrate through WebDAV', async t => {
+  const { service, settings } = fixture(t);
+  assert.equal(DEFAULT_SETTINGS.webdavSyncUsage, false);
+  assert.equal(DEFAULT_SETTINGS.webdavAutoSync, 'off');
+  assert.equal(DEFAULT_SETTINGS.webdavMaxSnapshots, 20);
+  await service.configure({ webdavSyncUsage: true, webdavAutoSync: 'startup', webdavMaxSnapshots: 0 });
+  assert.equal(settings.get().webdavSyncUsage, true);
+  assert.equal(settings.get().webdavAutoSync, 'startup');
+  assert.equal(settings.get().webdavMaxSnapshots, 0);
+  await service.configure({ webdavAutoSync: 'daily', webdavMaxSnapshots: 500 });
+  assert.equal(settings.get().webdavAutoSync, 'daily');
+  assert.equal(settings.get().webdavMaxSnapshots, 500);
+  await service.configure({ webdavSyncUsage: false, webdavAutoSync: 'off' });
+  assert.equal(settings.get().webdavSyncUsage, false);
+  assert.equal(settings.get().webdavAutoSync, 'off');
+
+  for (const patch of [
+    { webdavSyncUsage: 'true' }, { webdavSyncUsage: 1 },
+    { webdavAutoSync: 'weekly' }, { webdavAutoSync: true },
+    { webdavMaxSnapshots: -1 }, { webdavMaxSnapshots: 501 },
+    { webdavMaxSnapshots: 1.5 }, { webdavMaxSnapshots: '20' }
+  ]) await reject(service.configure(patch), 'webdavEndpoint');
+  assert.equal(settings.get().webdavMaxSnapshots, 500);
+  assert.equal(settings.get().webdavAutoSync, 'off');
+
+  const raw = { ...DEFAULT_SETTINGS, webdavSyncUsage: true, webdavAutoSync: 'daily', webdavMaxSnapshots: 500 };
+  for (const key of ['webdavSyncUsage', 'webdavAutoSync', 'webdavMaxSnapshots']) {
+    assert(NON_PORTABLE_SETTING_KEYS.has(key), key);
+    assert(!Object.hasOwn(portableSettings(raw), key), key);
+    assert(!Object.hasOwn(exportSettingsPayload(raw).settings, key), key);
+    assert.throws(() => portableSettings({ [key]: raw[key] }, { strict: true }), { code: 'webdavSnapshot' });
+  }
+});
+
+test('usage archives gzip round-trip and reject mismatched devices and oversized input', () => {
+  const now = Date.now();
+  const snapshot = buildPeerSnapshot({
+    deviceId: 'office-pc', deviceName: 'Office PC', kind: 'webdav',
+    requests: [{ id: 'req-archive', timestampMs: now - 1000, model: 'Gemini 4 Flash', inputTokens: 10 }], now
+  });
+  const archive = encodeWebdavUsageArchive(snapshot);
+  assert.deepEqual(decodeWebdavUsageArchive(archive.bytes, 'office-pc'), snapshot);
+  assert.deepEqual(JSON.parse(gunzipSync(archive.bytes)), snapshot);
+  assert.throws(() => decodeWebdavUsageArchive(archive.bytes, 'other-pc'), { code: 'webdavSnapshot' });
+  assert.throws(() => decodeWebdavUsageArchive(gzipSync('not json'), 'office-pc'), { code: 'webdavSnapshot' });
+  assert.throws(() => decodeWebdavUsageArchive(Buffer.alloc(USAGE_ARCHIVE_MAX_BYTES + 1), 'office-pc'), { code: 'webdavLimit' });
+});
+
+test('snapshot retention removes the oldest remote files, preserves a new upload and invalidates previews', async t => {
+  const { service, settings, puts, publish, preview } = fixture(t, { prefs: { webdavMaxSnapshots: 2 } });
+  const oldest = publish({ settings: { compact: false } }, 1000);
+  const middle = publish({ settings: { compact: true } }, 2000);
+  settings.set({ compact: false });
+  const { previewToken } = await preview(oldest);
+  const uploaded = await service.dispatch('upload');
+  assert.deepEqual(uploaded, { duplicate: false, pruned: 1 });
+  assert.equal(puts.has(oldest), false);
+  assert.equal(puts.has(middle), true);
+  assert.equal([...puts.keys()].filter(file => file.startsWith('agy-v1-')).length, 2);
+  await reject(service.dispatch('apply', { file: oldest, mode: 'merge', previewToken }), 'webdavStale');
+
+  const newest = publish({ settings: { compact: true, language: 'fr' } }, Date.now() + 86_400_000);
+  const before = [...puts.keys()];
+  const noOp = await service.prune({ keep: 0 });
+  assert.equal(noOp.pruned, 0);
+  assert.deepEqual([...puts.keys()], before);
+  assert.deepEqual(noOp.snapshots.map(row => row.file).sort(), [...before].sort());
+  for (const keep of [-1, 501, 1.5]) await reject(service.prune({ keep }), 'webdavSnapshot');
+  assert.deepEqual([...puts.keys()], before);
+
+  const doomed = await preview(newest);
+  const pruned = await service.prune({ keep: 2 });
+  assert.equal(pruned.pruned, 1);
+  assert.equal(pruned.remaining, 2);
+  assert.equal(pruned.snapshots.length, 2);
+  assert(pruned.snapshots.every(row => puts.has(row.file)));
+  assert(!pruned.snapshots.some(row => row.file === oldest));
+  await reject(service.dispatch('apply', { file: newest, mode: 'merge', previewToken: doomed.previewToken }), 'webdavStale');
+
+  const deletedReview = await preview(pruned.snapshots[0].file);
+  const deleted = await service.dispatch('delete', { file: pruned.snapshots[0].file });
+  assert.equal(deleted.deleted, true);
+  assert(Array.isArray(deleted.snapshots), 'delete must return the latest remaining snapshots');
+  assert.equal(deleted.snapshots.length, 1);
+  assert.equal(deleted.snapshots[0].file, pruned.snapshots[1].file);
+  assert.equal(puts.has(pruned.snapshots[0].file), false);
+  await reject(service.dispatch('apply', { file: pruned.snapshots[0].file, mode: 'merge', previewToken: deletedReview.previewToken }), 'webdavStale');
+});
+
+test('usage archives sync both ways without no-op transfers and keep merged peers accurate', async t => {
+  const { service, settings, dataDir, appDataDir, puts, timestamps, network, usageSync, getUsageNow } = fixture(t, {
+    prefs: { webdavSyncUsage: true, syncEnabled: false }
+  });
+  const now = getUsageNow();
+  seedConversationDb(appDataDir, 'conv-local', { requestId: 'req-shared', model: 'Gemini 4 Flash', inTok: 100, cacheTok: 20, outTok: 30, sec: Math.floor(now / 1000) - 10 });
+  const usagePuts = () => network.filter(([, method]) => method === 'PUT');
+  const usageGets = () => network.filter(([url, method]) => method === 'GET' && url.includes('/usage/agy-usage-v1-'));
+  const first = await service.syncUsage();
+  assert.equal(first.uploaded, true);
+  assert.equal(first.downloaded, 0);
+  assert.equal(first.localRequestCount, 1);
+  assert.equal(first.peers, 0);
+  assert.equal(usagePuts().length, 1);
+
+  const unchanged = await service.syncUsage();
+  assert.equal(unchanged.uploaded, false);
+  assert.equal(unchanged.downloaded, 0);
+  assert.equal(usagePuts().length, 1);
+  seedConversationDb(appDataDir, 'conv-local-2', { requestId: 'req-local-new', model: 'Gemini 4 Flash', inTok: 200, cacheTok: 0, outTok: 40, sec: Math.floor(now / 1000) - 5 });
+  assert.equal((await service.syncUsage()).uploaded, true);
+  assert.equal(usagePuts().length, 2);
+  assert.equal((await service.syncUsage({ force: true })).uploaded, true);
+  assert.equal(usagePuts().length, 3);
+
+  const publishUsage = (deviceId, requests, timestamp = now) => {
+    const snapshot = buildPeerSnapshot({
+      deviceId, deviceName: `Remote ${deviceId}`, kind: 'webdav',
+      requests: preparePeerRequests(requests, { deviceId, deviceName: `Remote ${deviceId}`, now }), now
+    });
+    const file = `agy-usage-v1-${deviceId}.json.gz`;
+    puts.set(file, encodeWebdavUsageArchive(snapshot).bytes);
+    timestamps.set(file, timestamp);
+    return file;
+  };
+  const peerA = publishUsage('peer-a', [
+    { id: 'req-shared', timestampMs: now - 1000, model: 'Gemini 4 Flash', inputTokens: 9999 },
+    { id: 'req-peer-a', timestampMs: now - 7000, model: 'Gemini 4 Flash', inputTokens: 50 }
+  ]);
+  const peerB = publishUsage('peer-b', [{ id: 'req-peer-b', timestampMs: now - 12000, model: 'Gemini 4 Flash', inputTokens: 75 }]);
+  const pulled = await service.syncUsage();
+  assert.equal(pulled.downloaded, 2);
+  assert.equal(pulled.peers, 2);
+  assert.equal(pulled.syncState.lastUsagePeers, 2);
+  assert.equal(usageGets().length, 2);
+  const dashboard = usageSync.mergedDashboard();
+  assert.deepEqual(dashboard.requests.map(row => row.id), ['req-local-new', 'req-peer-a', 'req-shared', 'req-peer-b']);
+  assert.equal(dashboard.requests.find(row => row.id === 'req-shared').deviceId, dashboard.localDevice.deviceId);
+  assert.deepEqual(dashboard.devices.map(row => row.deviceId).sort(), [dashboard.localDevice.deviceId, 'peer-a', 'peer-b'].sort());
+
+  const secondPull = await service.syncUsage();
+  assert.equal(secondPull.uploaded, false);
+  assert.equal(secondPull.downloaded, 0);
+  assert.equal(secondPull.peers, 2);
+  assert.equal(secondPull.syncState.lastUsagePeers, 2);
+  assert.equal(usageGets().length, 2);
+  assert.equal(usageSync.mergedDashboard().devices.length, 3);
+
+  const combined = await service.syncNow();
+  assert.equal(combined.upload.duplicate, false);
+  assert.equal(combined.usage.peers, 2);
+  assert.equal(combined.syncState.lastUsagePeers, 2);
+  assert.equal((await service.syncNow()).upload.duplicate, true);
+  puts.delete(peerB);
+  timestamps.delete(peerB);
+  const removed = await service.syncUsage();
+  assert.equal(removed.peers, 1);
+  assert.equal(removed.syncState.lastUsagePeers, 1);
+  assert.equal(puts.has(peerA), true);
+  assert.equal(existsSync(join(dataDir, 'sync-peers', 'webdav-peer-b.json')), false);
+  assert.equal(usageSync.mergedDashboard().devices.length, 2);
+  assert.equal(settings.get().compact, DEFAULT_SETTINGS.compact);
+});
+
+test('WebDAV usage exports honor privacy mode', async t => {
+  const { service, appDataDir, puts, getUsageNow, settings } = fixture(t, { prefs: { webdavSyncUsage: true, syncPrivacyMode: true } });
+  const now = getUsageNow();
+  seedConversationDb(appDataDir, 'conv-private', {
+    requestId: 'req-private', model: 'Gemini 4 Flash', inTok: 10, cacheTok: 0, outTok: 5,
+    sec: Math.floor(now / 1000) - 10, error: 'private failure text', retryError: 'private retry text'
+  });
+  await service.syncUsage();
+  const file = [...puts.keys()].find(name => name.startsWith('agy-usage-v1-'));
+  const snapshot = decodeWebdavUsageArchive(puts.get(file));
+  assert.equal(snapshot.privacyMode, true);
+  assert.match(snapshot.requests[0].conversationId, /^anon-[0-9a-f]{16}$/);
+  assert.equal(snapshot.requests[0].error, '');
+  assert.deepEqual(snapshot.requests[0].retryErrors, []);
+  assert(!JSON.stringify(snapshot).includes('private failure text'));
+  assert(!JSON.stringify(snapshot).includes('private retry text'));
+  assert.equal(settings.get().syncPrivacyMode, true);
+});
+
+const waitForAutoSync = async predicate => {
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    const value = await predicate();
+    if (value) return value;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.fail('timed out waiting for automatic WebDAV sync');
+};
+
+test('automatic sync is silent when off, stable or unconfigured and startup never overwrites local settings', async t => {
+  for (const prefs of [{ webdavAutoSync: 'off' }, { webdavAutoSync: 'startup', updateChannel: 'stable' }, { webdavAutoSync: 'daily', webdavUrl: '' }]) {
+    const { service, network } = fixture(t, { prefs });
+    service.startAutoSync({ startupDelayMs: 0, checkIntervalMs: 1, dailyIntervalMs: 1 });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(network, []);
+    service.stopAutoSync();
+  }
+
+  const { service, settings, puts, publish, network } = fixture(t, { prefs: { webdavAutoSync: 'startup', webdavSyncUsage: true } });
+  const remote = publish({ settings: { compact: true } });
+  const remoteBytes = puts.get(remote);
+  settings.set({ compact: false });
+  service.startAutoSync({ startupDelayMs: 0, checkIntervalMs: 5 });
+  t.after(() => service.stopAutoSync());
+  await waitForAutoSync(async () => {
+    const status = await service.dispatch('status');
+    return status.syncState?.lastSyncTrigger === 'startup' ? status : null;
+  });
+  const status = await service.dispatch('status');
+  assert.equal(status.syncState.lastSyncTrigger, 'startup');
+  assert.equal(status.syncState.lastConfigUploadAt !== null, true);
+  assert.equal(status.syncState.lastUsageSyncAt !== null, true);
+  assert.equal(settings.get().compact, false);
+  assert.deepEqual(puts.get(remote), remoteBytes);
+  assert([...puts.keys()].some(file => file.startsWith('agy-usage-v1-')));
+  assert([...puts.keys()].some(file => file.startsWith('agy-v1-')));
+  service.stopAutoSync();
+  const requestCount = network.length;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(network.length, requestCount);
+});
+
+test('daily automatic sync waits 24 hours, reschedules and silently records failures', async t => {
+  const { service, settings, advance, failNetwork } = fixture(t, { prefs: { webdavAutoSync: 'daily', webdavSyncUsage: true } });
+  service.startAutoSync({ startupDelayMs: 0, checkIntervalMs: 5, dailyIntervalMs: 86_400_000 });
+  t.after(() => service.stopAutoSync());
+  const first = await waitForAutoSync(async () => {
+    const status = await service.dispatch('status');
+    return status.syncState?.lastSyncTrigger === 'daily' ? status : null;
+  });
+  assert.equal(first.syncState.lastError, null);
+  advance(86_399_999);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal((await service.dispatch('status')).syncState.lastSyncAt, first.syncState.lastSyncAt);
+  advance(1);
+  const second = await waitForAutoSync(async () => {
+    const status = await service.dispatch('status');
+    return status.syncState?.lastSyncAt !== first.syncState.lastSyncAt ? status : null;
+  });
+  assert.equal(second.syncState.lastSyncTrigger, 'daily');
+
+  settings.set({ webdavAutoSync: 'startup' });
+  service.rescheduleAutoSync();
+  const restarted = await waitForAutoSync(async () => {
+    const status = await service.dispatch('status');
+    return status.syncState?.lastSyncTrigger === 'startup' ? status : null;
+  });
+  assert.equal(restarted.syncState.lastSyncTrigger, 'startup');
+
+  const afterRestart = (await service.dispatch('status')).syncState.lastSyncAt;
+  failNetwork();
+  service.rescheduleAutoSync();
+  const failed = await waitForAutoSync(async () => {
+    const status = await service.dispatch('status');
+    return status.syncState?.lastError ? status : null;
+  });
+  assert.equal(failed.syncState.lastError, 'webdavNetwork');
+  assert.equal(failed.syncState.lastSyncAt, afterRestart);
+  service.stopAutoSync();
+});
+
+test('usage sync isolates corrupt remote peer archives and re-downloads peers without timestamp/size metadata', async t => {
+  const { service, puts, usageSync, getUsageNow } = fixture(t, { prefs: { webdavSyncUsage: true } });
+  const now = getUsageNow();
+  const healthyId = 'device-healthy-0001';
+  const corruptId = 'device-corrupt-0002';
+  const healthyArchive = encodeWebdavUsageArchive({
+    format: 'agy-powertools-usage-sync',
+    schemaVersion: 1,
+    kind: 'webdav',
+    deviceId: healthyId,
+    deviceName: 'Healthy',
+    privacyMode: false,
+    updatedAtMs: now - 1000,
+    contentSig: 'sig-healthy-1',
+    requests: [{
+      id: 'req-h1', conversationId: 'conv-h1', model: 'Gemini 4 Flash',
+      inTok: 12, cacheTok: 0, outTok: 6, ts: now - 5000, source: 'antigravity',
+      deviceId: healthyId, deviceName: 'Healthy'
+    }]
+  });
+  puts.set(`agy-usage-v1-${healthyId}.json.gz`, healthyArchive.bytes);
+  puts.set(`agy-usage-v1-${corruptId}.json.gz`, Buffer.from('not-valid-gzip'));
+
+  const res = await service.syncUsage();
+  assert.equal(res.downloaded, 1);
+  assert.equal(res.peers, 2);
+  const status = await usageSync.status();
+  assert.ok(status.peers.some(p => p.deviceId === healthyId));
+});
+
+test('startup auto-sync does not re-trigger when unrelated WebDAV settings change', async t => {
+  const { service, network } = fixture(t, { prefs: { webdavAutoSync: 'startup', webdavSyncUsage: false } });
+  service.startAutoSync({ startupDelayMs: 0, checkIntervalMs: 5 });
+  t.after(() => service.stopAutoSync());
+  await waitForAutoSync(async () => {
+    const status = await service.dispatch('status');
+    return status.syncState?.lastSyncTrigger === 'startup' ? status : null;
+  });
+  const countAfterStartup = network.length;
+  await service.configure({ webdavMaxSnapshots: 10 });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(network.length, countAfterStartup);
+});
+
+test('WebDAV usage sync exports and merges quota cycle history (plan quota history) across devices', async t => {
+  const { service, puts, getUsageNow, dataDir } = fixture(t, { prefs: { webdavSyncUsage: true } });
+  const now = getUsageNow();
+  const { createQuotaTracker } = await import('../lib/quota.mjs');
+  const { hashAccountKey } = await import('../lib/quota-cycle-history.mjs');
+  const accountKey = hashAccountKey('user@example.com');
+  const remoteCycle = {
+    accountKey,
+    poolKey: 'gemini-pro',
+    bucketId: 'gemini-pro-weekly',
+    window: 'weekly',
+    resetTimeMs: now - 3600_000,
+    cycleStartMs: now - 7 * 86400_000,
+    capturedAtMs: now - 1000,
+    usedFraction: 0.42,
+    flags: [],
+    observedRequests: 24,
+    observedUsd: 18.5,
+    observedTokens: 500_000,
+    quality: { usd: 'ok', tokens: 'ok' },
+    estimate100Usd: 44.05,
+    estimate100Tokens: 1_190_476
+  };
+  const remoteId = 'device-cycle-peer-01';
+  const archive = encodeWebdavUsageArchive({
+    format: 'agy-powertools-usage-sync',
+    schemaVersion: 1,
+    kind: 'webdav',
+    deviceId: remoteId,
+    deviceName: 'MacBook',
+    privacyMode: false,
+    updatedAtMs: now - 500,
+    contentSig: 'sig-cycle-1',
+    requests: [],
+    quotaCycles: [remoteCycle]
+  });
+  puts.set(`agy-usage-v1-${remoteId}.json.gz`, archive.bytes);
+
+  const tracker = createQuotaTracker(dataDir);
+  const { createUsageSyncCoordinator } = await import('../lib/usage-sync.mjs');
+  const { createSettingsStore } = await import('../lib/settings.mjs');
+  const syncWithQuota = createUsageSyncCoordinator({
+    dataDir,
+    settingsGetter: () => createSettingsStore(dataDir).get(),
+    quotaTracker: tracker
+  });
+  await syncWithQuota.importWebdavPeers([decodeWebdavUsageArchive(archive.bytes, remoteId)], {
+    activeDeviceIds: new Set([remoteId]),
+    now
+  });
+  const exported = syncWithQuota.exportWebdavSnapshot({ now });
+  assert.equal(exported.snapshot.quotaCycles?.length, 1);
+  assert.equal(exported.snapshot.quotaCycles[0].poolKey, 'gemini-pro');
+  assert.equal(exported.snapshot.quotaCycles[0].estimate100Usd, 44.05);
+
+  const reloaded = createQuotaTracker(dataDir);
+  assert.equal(reloaded.exportCycleHistory().length, 1);
+  assert.equal(reloaded.exportCycleHistory()[0].bucketId, 'gemini-pro-weekly');
 });

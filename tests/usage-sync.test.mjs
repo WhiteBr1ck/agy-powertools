@@ -1681,3 +1681,88 @@ function statSafeExists(target) {
     return false;
   }
 }
+
+test('WebDAV usage activation and independent peer mode never scan folder sync or SSH', async t => {
+  const { isWebdavUsageSyncActive } = await import('../lib/usage-sync.mjs');
+  const active = { enabled: true, updateChannel: 'beta', webdavEnabled: true, webdavSyncUsage: true };
+  assert.equal(isWebdavUsageSyncActive(active), true);
+  assert.equal(isWebdavUsageSyncActive({ ...active, syncEnabled: false }), true);
+  for (const patch of [
+    { enabled: false }, { updateChannel: 'stable' }, { webdavEnabled: false }, { webdavSyncUsage: false },
+    { enabled: undefined }, { updateChannel: undefined }, { webdavEnabled: undefined }, { webdavSyncUsage: undefined }
+  ]) assert.equal(isWebdavUsageSyncActive({ ...active, ...patch }), false, JSON.stringify(patch));
+  assert.equal(isWebdavUsageSyncActive(null), false);
+
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-webdav-only-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'plugin-data');
+  const syncDir = join(root, 'shared');
+  const localPeersDir = join(dataDir, 'sync-peers');
+  const appDataDir = join(root, 'app-data');
+  mkdirSync(syncDir, { recursive: true });
+  mkdirSync(localPeersDir, { recursive: true });
+  mkdirSync(appDataDir, { recursive: true });
+  const now = Date.now();
+  const request = id => ({ id, timestampMs: now - 1000, model: 'Gemini 4 Flash', inputTokens: 10, cacheReadTokens: 0, outputTokens: 2, status: 'success' });
+  writePeerSnapshot(localPeersDir, 'webdav-remote-webdav.json', buildPeerSnapshot({
+    deviceId: 'remote-webdav', deviceName: 'Remote WebDAV', kind: 'webdav', requests: [request('req-webdav')], now
+  }));
+  writePeerSnapshot(localPeersDir, 'device-local-folder.json', buildPeerSnapshot({
+    deviceId: 'local-folder', deviceName: 'Folder Peer', requests: [request('req-folder-local')], now
+  }));
+  writePeerSnapshot(localPeersDir, 'ssh-nas-deadbeef.json', buildPeerSnapshot({
+    deviceId: 'ssh-nas-deadbeef', deviceName: 'SSH Peer', kind: 'ssh', requests: [request('req-ssh-local')], now
+  }));
+  writePeerSnapshot(syncDir, 'device-shared-folder.json', buildPeerSnapshot({
+    deviceId: 'shared-folder', deviceName: 'Shared Folder Peer', requests: [request('req-shared-folder')], now
+  }));
+
+  let sshCalls = 0;
+  let hostnameCalls = 0;
+  const settings = { ...active, syncEnabled: false, syncDir, syncSshHosts: 'nas' };
+  const coordinator = createUsageSyncCoordinator({
+    dataDir, appDataDirGetter: () => appDataDir, settingsGetter: () => settings, env: {}, home: root,
+    hostnameFn: () => { hostnameCalls += 1; return 'WEBDAV-ONLY-HOST'; },
+    discoverSshHosts: () => { sshCalls += 1; return ['nas']; },
+    remoteBridge: {
+      resolveConnection: () => { sshCalls += 1; return { host: 'nas' }; },
+      dashboard: async () => { sshCalls += 1; return { requests: [] }; }
+    }
+  });
+  const status = await coordinator.status();
+  assert.equal(status.enabled, false);
+  assert.deepEqual(status.peers.map(peer => peer.deviceId), ['remote-webdav']);
+  assert.deepEqual(status.discoveredSshHosts, []);
+  assert.deepEqual((await coordinator.refreshPeers()).peers.map(peer => peer.deviceId), ['remote-webdav']);
+  const dashboard = coordinator.mergedDashboard();
+  assert.deepEqual(dashboard.requests.map(row => row.id), ['req-webdav']);
+  assert.deepEqual(dashboard.devices.map(row => row.deviceId).sort(), [dashboard.localDevice.deviceId, 'remote-webdav'].sort());
+  assert.equal(dashboard.syncStatus.enabled, false);
+  assert.deepEqual(dashboard.syncStatus.peers.map(peer => peer.deviceId), ['remote-webdav']);
+  assert.equal((await coordinator.syncNow()).skipped, true);
+  await coordinator.flushPendingSync();
+  assert.equal(sshCalls, 0);
+  assert(hostnameCalls > 0, 'active WebDAV mode resolves the local device identity');
+  assert.deepEqual(readdirSync(syncDir), ['device-shared-folder.json']);
+  assert.equal(statSafeExists(join(localPeersDir, 'device-local-folder.json')), true);
+  assert.equal(statSafeExists(join(localPeersDir, 'ssh-nas-deadbeef.json')), true);
+
+  const disabledDataDir = join(root, 'disabled-data');
+  let disabledHostnameCalls = 0;
+  let disabledSshCalls = 0;
+  const disabled = createUsageSyncCoordinator({
+    dataDir: disabledDataDir, appDataDirGetter: () => appDataDir,
+    settingsGetter: () => ({ enabled: true, updateChannel: 'beta', webdavEnabled: false, webdavSyncUsage: true, syncEnabled: false }),
+    env: {}, home: root,
+    hostnameFn: () => { disabledHostnameCalls += 1; return 'DISABLED-HOST'; },
+    discoverSshHosts: () => { disabledSshCalls += 1; return ['nas']; }
+  });
+  const disabledDashboard = disabled.mergedDashboard();
+  assert.equal(disabledDashboard.syncStatus, null);
+  assert.deepEqual(disabledDashboard.devices, []);
+  assert.deepEqual(await disabled.refreshPeers(), { peers: [], requests: [] });
+  assert.equal((await disabled.status()).enabled, false);
+  assert.equal((await disabled.syncNow()).skipped, true);
+  assert.equal(disabledSshCalls, 0);
+  assert.equal(statSafeExists(join(disabledDataDir, 'device.json')), false);
+});
