@@ -52,6 +52,23 @@ function createFakeVault(initial = {}, hashOf = v => `H_${String(v)}`) {
   };
 }
 
+test('ordinary observations cannot overwrite a newer identity or backdated switch receipt', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-timeline-order-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tracker = createQuotaTracker(dir);
+  tracker.recordAccount('a@example.com', 1000);
+  tracker.recordAccount('b@example.com', 900);
+  assert.deepEqual(tracker.timeline(), [{ email: 'a@example.com', sinceMs: 0 }]);
+  tracker.recordAccount('b@example.com', 3000, { switchSinceMs: 2000 });
+  tracker.recordAccount('a@example.com', 2500);
+  assert.equal(tracker.emailAt(1999), 'a@example.com');
+  assert.equal(tracker.emailAt(2000), 'b@example.com');
+  assert.equal(tracker.emailAt(3000), 'b@example.com');
+  tracker.recordAccount('a@example.com', 3001);
+  assert.equal(tracker.emailAt(3001), 'a@example.com');
+  assert.equal(tracker.timeline().length, 3);
+});
+
 test('accountBucketStatus, countdowns, and selectAutoSwitchCandidate work accurately without middle dots', () => {
   const now = 1_700_000_000_000;
   const rawOk = { bucketId: 'g-5h', window: '5h', remainingFraction: 0.72, resetTimeMs: now + 3600_000 };
@@ -1236,6 +1253,64 @@ test('quota tracker backfills multi-account timeline from existing quota-samples
     } finally {
       rmSync(singleDir, { recursive: true, force: true });
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('quota tracker bounds an empty timeline when offline snapshots already prove multiple accounts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-snapshot-identity-'));
+  try {
+    const base = 1_795_300_000_000;
+    const groups = [{
+      displayName: 'Gemini Models',
+      buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.5, resetTimeMs: base + 5 * 3600_000 }]
+    }];
+    writeFileSync(join(dir, 'quota-snapshots.json'), JSON.stringify({
+      'alice@example.com': { email: 'alice@example.com', observedAt: base, groups },
+      'bob@example.com': { email: 'bob@example.com', observedAt: base + 60_000, groups }
+    }));
+
+    const tracker = createQuotaTracker(dir);
+    assert.deepEqual(tracker.timeline(), []);
+    const recordedAt = base + 3600_000;
+    // knownAccountCount stays 1 on purpose: the persisted snapshots alone must bound the timeline,
+    // otherwise every pre-existing request would be credited to the first observed account.
+    tracker.recordAccount('alice@example.com', recordedAt, { knownAccountCount: 1 });
+    assert.deepEqual(tracker.timeline(), [{ email: 'alice@example.com', sinceMs: recordedAt }]);
+    assert.equal(tracker.emailAt(base - 1000), '');
+    assert.equal(tracker.emailAt(recordedAt + 1000), 'alice@example.com');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('quota tracker attributes a request that spans an account switch to the account that started it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-spanning-request-'));
+  try {
+    const tracker = createQuotaTracker(dir);
+    const base = 1_795_500_000_000;
+    const switchAt = base + 10 * 60_000;
+    const capturedAtMs = switchAt + 10 * 60_000;
+    const rates = [{ model: 'gemini-4-neon', input: 2, output: 12, cache: 0.2 }];
+    // First account claims the whole history; the switch at switchAt introduces the second one.
+    tracker.recordAccount('alice@example.com', base - 3600_000);
+    tracker.recordAccount('bob@example.com', switchAt);
+    const groups = [{
+      displayName: 'Gemini Models',
+      buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.8, resetTimeMs: switchAt + 5 * 3600_000 }]
+    }];
+    // Started under Alice, billed under Bob: attribution must follow timestampMs, like native-host.
+    const spanning = {
+      id: 'spanning', model: 'Gemini 4 Neon (High)', timestampMs: switchAt - 60_000, durationMs: 120_000,
+      inputTokens: 1_000_000, cacheReadTokens: 0, outputTokens: 10_000
+    };
+    const bobRes = tracker.observe(groups, [spanning], rates, capturedAtMs, 'bob@example.com');
+    assert.equal(bobRes.estimates[0].observedRequests, 0);
+    const aliceRes = tracker.observe(groups, [spanning], rates, capturedAtMs, 'alice@example.com');
+    assert.equal(aliceRes.estimates[0].observedRequests, 1);
+    assert.equal(tracker.emailAt(spanning.timestampMs), 'alice@example.com');
+    assert.equal(tracker.emailAt(spanning.timestampMs + spanning.durationMs), 'bob@example.com');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -6168,6 +6243,69 @@ test('Issue #405: native deferred switches quarantine the restored slot only whe
         assert.equal(store.syncActive({ email: b.email }).canRecordQuota, true);
       });
     }
+  }
+});
+
+test('confirmed deferred switches report confirmedSinceMs from the relaunch receipt so quota attribution starts at the restore', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acct-confirmed-since-'));
+  const statePath = join(dir, 'accounts.json');
+  const ackPath = join(dir, 'relaunch-ack.json');
+  let clock = 1_797_000_000_000;
+  const a = { id: 'acct-a', email: 'alpha@example.com', exists: true, hash: 'aaaaaaaaaaaa', refreshHash: '111111111111' };
+  const b = { id: 'acct-b', email: 'beta@example.com', exists: true, hash: 'bbbbbbbbbbbb', refreshHash: '222222222222' };
+  const slots = new Map([a, b].map(info => [info.id, info]));
+  let active = a;
+  let launch;
+  const windowsVault = {
+    supported: true,
+    backend: 'win32-credman',
+    targetFor: id => id,
+    inspectSaved: id => slots.get(id),
+    inspectActive: () => active,
+    saveActiveTo(id) { slots.set(id, { ...active }); return { ok: true, ...active }; },
+    restoreToActive() { assert.fail('Host must defer restoration to the relaunch worker'); }
+  };
+  try {
+    writeFileSync(statePath, JSON.stringify({
+      activeId: a.id,
+      accounts: [a, b].map(info => ({ id: info.id, email: info.email, credHash: info.hash, refreshHash: info.refreshHash, hasCredential: true }))
+    }));
+    const store = createAccountsStore(dir, {
+      vault: windowsVault, platform: 'win32', userDataDir: dir, now: () => clock, lsAddress: 'old-session',
+      relaunch(opts) {
+        launch = opts;
+        return { scheduled: true };
+      }
+    });
+
+    // Deferred switch confirmed by the relaunch receipt: attribution starts when the credential was applied.
+    const switchedAt = clock;
+    assert.equal(store.switchAccount(b.id).switchPending, true);
+    const appliedAt = switchedAt + 3000;
+    writeFileSync(ackPath, JSON.stringify({ state: 'launched', ok: true, appliedSwitchId: launch.credentialSwitch.switchId, at: appliedAt }));
+    active = b;
+    clock = switchedAt + 30_000;
+    const confirmed = store.syncActive({ email: b.email });
+    assert.equal(confirmed.canRecordQuota, true);
+    assert.equal(confirmed.confirmedQuotaEmail, b.email);
+    assert.equal(confirmed.confirmedSinceMs, appliedAt);
+
+    // Receipt without a usable timestamp falls back to the pending switch start.
+    const restartedAt = clock;
+    assert.equal(store.switchAccount(a.id).switchPending, true);
+    writeFileSync(ackPath, JSON.stringify({ state: 'launched', ok: true, appliedSwitchId: launch.credentialSwitch.switchId }));
+    active = a;
+    clock = restartedAt + 30_000;
+    const fallback = store.syncActive({ email: a.email });
+    assert.equal(fallback.canRecordQuota, true);
+    assert.equal(fallback.confirmedSinceMs, restartedAt);
+
+    // A settled account without a pending switch reports no boundary at all.
+    const settled = store.syncActive({ email: a.email });
+    assert.equal(settled.canRecordQuota, true);
+    assert.equal(settled.confirmedSinceMs, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
