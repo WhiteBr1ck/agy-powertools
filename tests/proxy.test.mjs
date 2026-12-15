@@ -26,9 +26,68 @@ import {
   normalizeProxyUrl,
   probeProxyConnectivity,
   proxySpecFromSettings,
+  resolveChildProxyEnv,
   resolveEffectiveProxyConfig,
-  shouldBypassProxy
+  shouldBypassProxy,
+  stripManagedProxyEnv
 } from '../lib/proxy.mjs';
+
+test('external subagent proxy opt-out removes only launcher values and uses system or default routing', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-subagent-proxy-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  mkdirSync(dir, { recursive: true });
+  const proxyUrl = 'http://managed.example:8080';
+  const proxyBypass = `${DEFAULT_PROXY_BYPASS},.managed.example`;
+  const settings = { proxyEnabled: true, proxyUrl, proxyBypass, proxyExternalSubagents: false };
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify(settings));
+
+  const inherited = {
+    HTTP_PROXY: proxyUrl, http_proxy: proxyUrl,
+    HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl,
+    ALL_PROXY: proxyUrl, all_proxy: proxyUrl,
+    NO_PROXY: proxyBypass, no_proxy: proxyBypass,
+    AGY_POWERTOOLS_PROXY_SPEC: proxySpecFromSettings(settings).specKey,
+    GODEBUG: 'http2client=0'
+  };
+  const unrelated = { GODEBUG: 'http2client=0' };
+  const systemUrl = 'socks5h://system.example:1080';
+  let systemReads = 0;
+  const readSystemProxies = async () => {
+    systemReads++;
+    return [{ url: systemUrl }];
+  };
+  const options = { home, proxySettings: settings, readSystemProxies };
+
+  assert.deepEqual(await resolveChildProxyEnv(inherited, {
+    ...options, proxySettings: { ...settings, proxyExternalSubagents: true }
+  }), inherited);
+  const unmarked = { ...inherited };
+  delete unmarked.AGY_POWERTOOLS_PROXY_SPEC;
+  assert.deepEqual(stripManagedProxyEnv(unmarked, settings), unrelated);
+  assert.deepEqual(await resolveChildProxyEnv(inherited, options), {
+    ...unrelated, ALL_PROXY: systemUrl, NO_PROXY: DEFAULT_PROXY_BYPASS
+  });
+
+  const custom = { https_proxy: 'http://custom.example:8080', no_proxy: '.custom.example' };
+  const pending = { ...settings, proxyUrl: custom.https_proxy, proxyBypass: custom.no_proxy };
+  assert.deepEqual(await resolveChildProxyEnv({ ...inherited, ...custom }, {
+    ...options, proxySettings: pending
+  }), { ...unrelated, ...custom });
+  assert.deepEqual(await resolveChildProxyEnv({ ...inherited, no_proxy: custom.no_proxy }, options), {
+    ...unrelated, ALL_PROXY: systemUrl, no_proxy: custom.no_proxy
+  });
+  assert.deepEqual(await resolveChildProxyEnv({ ...inherited, NO_PROXY: '' }, options), {
+    ...unrelated, ALL_PROXY: systemUrl, NO_PROXY: ''
+  });
+  assert.equal(systemReads, 1);
+  assert.deepEqual(await resolveChildProxyEnv(inherited, {
+    ...options, readSystemProxies: async () => []
+  }), unrelated);
+  assert.deepEqual(stripManagedProxyEnv(inherited, { proxyEnabled: false }), unrelated);
+  assert.equal(inherited.HTTPS_PROXY, proxyUrl);
+  assert.equal(resolveEffectiveProxyConfig({ home, env: {} }).proxyUrl, proxyUrl);
+});
 
 test('proxy settings cache detects same-size rewrites with restored mtime and honors environment fallback', async t => {
   const home = mkdtempSync(join(tmpdir(), 'agy-proxy-settings-'));
@@ -1217,6 +1276,85 @@ test('proxy URL normalization preserves password-only auth, maskProxyUrl always 
   } finally {
     await new Promise(resolve => fakeHttpProxy.close(resolve));
     await new Promise(resolve => fakeSocksProxy.close(resolve));
+  }
+});
+
+test('proxied TLS handshake timeout raises ETIMEDOUT and evicts the stale cached TLS session', async () => {
+  const targetHost = 'tls-timeout.test';
+  const { key, cert } = createSelfSignedCert([targetHost]);
+  const httpsServer = await listenHttps({ key, cert }, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  // After the warm-up request the proxy accepts CONNECT but never relays ServerHello,
+  // which reproduces a hung TLS handshake through a flaky proxy.
+  let blackHole = false;
+  const heldSockets = new Set();
+  const httpProxy = await listenTcp(clientSocket => {
+    let buf = Buffer.alloc(0);
+    const onData = chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      const endIdx = buf.indexOf('\r\n\r\n');
+      if (endIdx === -1) return;
+      clientSocket.off('data', onData);
+      if (blackHole) {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        heldSockets.add(clientSocket);
+        clientSocket.once('close', () => heldSockets.delete(clientSocket));
+        return;
+      }
+      const upstream = net.connect({ host: '127.0.0.1', port: httpsServer.port }, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        const rest = buf.subarray(endIdx + 4);
+        if (rest.length) upstream.write(rest);
+        clientSocket.pipe(upstream);
+        upstream.pipe(clientSocket);
+      });
+      upstream.on('error', () => clientSocket.destroy());
+      clientSocket.once('close', () => upstream.destroy());
+    };
+    clientSocket.on('data', onData);
+    clientSocket.on('error', () => {});
+  });
+
+  try {
+    destroyProxyPools();
+    const proxyUrl = `http://127.0.0.1:${httpProxy.port}`;
+    const targetUrl = `https://${targetHost}:${httpsServer.port}/ping`;
+    const tlsOptions = { ca: [Buffer.from(cert)] };
+
+    const warm = await httpsRequestThroughProxy(targetUrl, proxyUrl, {
+      tlsOptions,
+      timeoutMs: 5000,
+      connectTimeoutMs: 2000
+    });
+    assert.deepEqual(await warm.json(), { ok: true });
+    assert.equal(getProxyPoolStats().tlsSessions, 1, 'A successful handshake must cache a resumable TLS session');
+
+    // Drop the pooled socket so the next request must perform a fresh handshake with the cached ticket.
+    const warmClosed = once(warm.body.socket, 'close');
+    warm.body.socket.destroy();
+    await warmClosed;
+
+    blackHole = true;
+    const startedAt = Date.now();
+    await assert.rejects(
+      () => httpsRequestThroughProxy(targetUrl, proxyUrl, { tlsOptions, timeoutMs: 5000, connectTimeoutMs: 150 }),
+      err => {
+        assert.equal(err.code, 'ETIMEDOUT');
+        assert.equal(err.beforeRequest, true);
+        assert.match(err.message, /TLS 握手超时/);
+        return true;
+      }
+    );
+    assert.ok(Date.now() - startedAt < 3000, 'The handshake timeout must honor connectTimeoutMs instead of hanging');
+    assert.equal(getProxyPoolStats().tlsSessions, 0, 'A failed handshake must evict the cached TLS session');
+  } finally {
+    for (const socket of heldSockets) socket.destroy();
+    destroyProxyPools();
+    await httpProxy.close();
+    await httpsServer.close();
   }
 });
 

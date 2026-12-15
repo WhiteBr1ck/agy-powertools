@@ -4,7 +4,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createExternalAgentService } from '../lib/external-agent.mjs';
-import { estimateContextTokens, isContextOverflow } from '../lib/external-compaction.mjs';
+import {
+  estimateContextTokens,
+  estimateMessageTokens,
+  IMAGE_TOKEN_ESTIMATE,
+  isContextOverflow,
+  pruneImageAttachments,
+  stripImageData
+} from '../lib/external-compaction.mjs';
 
 const id = 'ext_compactiontest1234';
 const target = 'fixture::gpt-6-test';
@@ -603,6 +610,83 @@ test('compaction remembers expanded budget across chunks and packs consecutive s
   assert.ok(uniqueRanges.has('Messages [1,15)'), `Expected packed small groups [1,15), got: ${[...uniqueRanges].join(', ')}`);
 });
 
+test('image attachments are charged a fixed multimodal budget and never leak base64 into estimates, hashes or summarization prompts', async t => {
+  // A 1MB base64 blob would otherwise be counted as ~200k text tokens.
+  const base64 = Buffer.alloc(768 * 1024, 0x41).toString('base64');
+  assert.ok(base64.length > 1_000_000, 'fixture must be large enough to prove base64 is excluded');
+
+  const imageMsg = {
+    role: 'tool',
+    name: 'read_file',
+    toolCallId: 'call_img',
+    content: JSON.stringify({ ok: true, path: 'shot.png', isImage: true, mimeType: 'image/png', bytes: 42 }),
+    images: [{ mimeType: 'image/png', data: base64, path: 'shot.png', bytes: 42 }]
+  };
+  const textOnlyMsg = { ...imageMsg };
+  delete textOnlyMsg.images;
+
+  const textEstimate = estimateMessageTokens(textOnlyMsg);
+  const imageEstimate = estimateMessageTokens(imageMsg);
+  assert.equal(imageEstimate, textEstimate + IMAGE_TOKEN_ESTIMATE);
+  assert.ok(imageEstimate < 2_000, `image message must stay cheap, got ${imageEstimate}`);
+
+  // Metadata-only attachments (already pruned) pay no image budget, only their tiny labels.
+  const metadataOnly = { ...imageMsg, images: [{ mimeType: 'image/png', path: 'shot.png', bytes: 42 }] };
+  const metadataEstimate = estimateMessageTokens(metadataOnly);
+  assert.ok(metadataEstimate < textEstimate + 100, `pruned metadata must stay near text cost, got ${metadataEstimate}`);
+  assert.ok(imageEstimate - metadataEstimate > IMAGE_TOKEN_ESTIMATE * 0.9);
+
+  // stripImageData keeps metadata and drops payload; pruneImageAttachments bounds growth.
+  const stripped = stripImageData([imageMsg]);
+  assert.deepEqual(stripped[0].images, [{ mimeType: 'image/png', path: 'shot.png', bytes: 42 }]);
+  assert.doesNotMatch(JSON.stringify(stripped), new RegExp(base64.slice(0, 32)));
+
+  const many = Array.from({ length: 6 }, (_, i) => ({
+    role: 'tool',
+    name: 'read_file',
+    toolCallId: `call_${i}`,
+    content: JSON.stringify({ ok: true, path: `shot-${i}.png`, isImage: true }),
+    images: [{ mimeType: 'image/png', data: `data-${i}`, path: `shot-${i}.png`, bytes: 10 }]
+  }));
+  assert.equal(pruneImageAttachments(many, 2), 4);
+  assert.deepEqual(many.map(m => (m.images?.[0]?.data ? 'live' : 'meta')), ['meta', 'meta', 'meta', 'meta', 'live', 'live']);
+
+  // End-to-end: compaction summary prompts never contain the raw base64 payload.
+  // The image group is one of the last two groups, so it stays pinned/live while
+  // the older text groups are eligible for compaction summarization.
+  const messages = [
+    user('First task'),
+    ...group([call('old-large', 'old')], 'x'.repeat(40_000)),
+    ...group([call('recent-1', 'r1')], 'Recent evidence'),
+    { role: 'assistant', content: '', toolCalls: [call('call_img', 'shot.png')] },
+    imageMsg,
+    ...group([call('recent-2', 'r2')], 'More recent evidence')
+  ];
+  const summaryPrompts = [];
+  let wireBodies = [];
+  const f = fixture(t, {
+    messages,
+    summarizeFn: async req => {
+      summaryPrompts.push(req.prompt);
+      return { text: 'Goal: reviewed screenshots. Next: verify.', usage: { inputTokens: 40, outputTokens: 10 } };
+    },
+    fetcher: async (_url, init) => {
+      wireBodies.push(init.body);
+      return Response.json(answer('openai'));
+    }
+  });
+  const result = await f.run({ contextWindow: 6_000, maxSteps: 1 });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(summaryPrompts.length > 0, 'compaction must have summarized history');
+  const needle = base64.slice(0, 32);
+  for (const prompt of summaryPrompts) {
+    assert.equal(prompt.includes(needle), false, 'summarization prompt must not contain raw base64');
+  }
+  // The live main request still carries the image as an image_url block.
+  assert.ok(wireBodies.length > 0);
+  assert.match(wireBodies[wireBodies.length - 1], /data:image\/png;base64,/);
+});
+
 test('estimate-only window falls back cleanly on non-cancellation proactive compaction failure while still propagating cancellation', async () => {
   const { createContextProjection } = await import('../lib/external-compaction.mjs');
   const messages = [
@@ -665,6 +749,7 @@ test('compaction chunk retries transient HTTP 503 and socket hang up, then keeps
     ...group([call('old-b', 'b')], 'B'.repeat(9000)),
     ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2'),
     { role: 'assistant', content: 'Wrap up' }];
+  const progress = [];
   let summaryRequests = 0;
   let transientResponses = 0;
   const f = fixture(t, { messages, fetcher: async (_url, init) => {
@@ -685,12 +770,13 @@ test('compaction chunk retries transient HTTP 503 and socket hang up, then keeps
     const note = prompt.includes('A'.repeat(50)) ? 'note-alpha' : 'note-beta';
     return Response.json({ choices: [{ message: { content: note } }] });
   } });
-  const result = await f.run({ contextWindow: 4000, maxSteps: 1 });
+  const result = await f.run({ contextWindow: 4000, maxSteps: 1, onProgress: p => progress.push(p) });
   assert.equal(result.ok, true, result.error);
   assert.equal(transientResponses, 2);
   // Both chunks still reach the summary, so the retried request replaced no prior notes.
   assert.match(f.read().workingContext.summary, /note-alpha/);
   assert.match(f.read().workingContext.summary, /note-beta/);
+  assert.ok(progress.some(p => p.phase === 'compacting' && /transient error, retrying \(2\/3\)/.test(p.detail || '')));
 });
 
 test('compaction summarizes with a lighter reasoning effort while the main turn keeps the requested one', async t => {

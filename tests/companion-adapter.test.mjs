@@ -24,7 +24,8 @@ import {
   buildCompanionAdapterEnv,
   clampCompanionPermission,
   clearCompanionAdapterCaches,
-  probeCompanionAdapter
+  probeCompanionAdapter,
+  runCompanionAdapterExec
 } from '../lib/companion-adapter-bridge.mjs';
 import {
   createExternalAgentService,
@@ -349,6 +350,31 @@ test('bridge env scrubbing and permission clamping prevent privilege escalation'
     () => clampCompanionPermission('read-only', 'read-only', ['workspace-exec', 'full-access']),
     err => err?.code === 'unsupported-permission'
   );
+});
+
+test('companion adapter subprocess sees the managed, system, or default network environment', async () => {
+  const url = 'http://managed.example:8080';
+  const bypass = 'localhost,127.0.0.1,::1';
+  const env = { HTTP_PROXY: url, no_proxy: bypass, AGY_POWERTOOLS_PROXY_SPEC: `${url}|${bypass}|auto` };
+  const observed = [];
+  const stop = new Error('spawn captured');
+  const run = (inherit, system = []) => runCompanionAdapterExec({
+    adapter: { id: 'cursor-cli', entryPath: 'adapter.mjs' },
+    prompt: 'test',
+    env,
+    proxySettings: { proxyExternalSubagents: inherit },
+    readSystemProxies: async () => system,
+    spawnFn: (_command, _args, { env: childEnv }) => { observed.push(childEnv); throw stop; }
+  });
+  await assert.rejects(run(true), /spawn captured/);
+  await assert.rejects(run(false, [{ url: 'http://system.example:8080' }]), /spawn captured/);
+  await assert.rejects(run(false), /spawn captured/);
+  const defaults = { ELECTRON_RUN_AS_NODE: '1', NO_COLOR: '1' };
+  assert.deepEqual(observed, [
+    { ...defaults, HTTP_PROXY: url, no_proxy: bypass },
+    { ...defaults, HTTP_PROXY: 'http://system.example:8080', HTTPS_PROXY: 'http://system.example:8080', NO_PROXY: bypass },
+    defaults
+  ]);
 });
 
 test('real companion adapter end-to-end: zero auto-exec until trusted, probe, ask, worker, resume, abort, MCP', async () => {

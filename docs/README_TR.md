@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -139,6 +139,12 @@ Powertools, aynı yerel ayarları ve kullanım verilerini paylaşan **Kararlı**
 2. **Güncelleme kanalı** seçeneğini **Beta** veya **Kararlı** olarak değiştirin, ardından yüklemek için **Güncellemeleri denetle** düğmesine tıklayın.
 3. Beta'dan Kararlı kanala dönmek **zorunlu sürüm düşürme yapmaz**. Daha yeni bir Kararlı sürüm yayınlanana kadar eklenti mevcut derlemede kalır. Kanal değişikliği ayarları, kayıtlı hesapları ve yerel kullanım geçmişini korur.
 
+### v2.21 Beta sürümündeki yenilikler
+
+- **İstem Kitaplığı** varsayılan olarak açıktır. Yazım kutusunun `+` menüsünden istem ekleyebilir veya seçili metne sağ tıklayıp kaydedebilirsiniz.
+- **Proje sıralama ve ışık önizlemesi**: Kenar çubuğu projelerini baştaki sayılara göre doğal sırayla düzenleme (tek tıkla artan/azalan geçişi ve otomatik yerleştirme) ile ayarlarda yazım kutusu ışık çerçevesi için canlı önizleme.
+- **Harici alt ajan geliştirmeleri**: İsteğe bağlı izole Git worktree ile fark, birleştirme ve temizleme araçları; Direct-API çalışanları için yerel görsel ekleri ve salt okunur yerel beceri klasörleri; çalışan görevleri isteğe bağlı durdurma.
+
 ### v2.20.0 Kararlı Sürümdeki Yenilikler
 
 `v2.20.0-beta.x` sürümündeki aşağıdaki özellikler artık `v2.20.0` Kararlı sürümde yer almaktadır (yeni deneysel özellikler önce `v2.21.0-beta.x` kanalında yayınlanacaktır):
@@ -245,7 +251,8 @@ Tüm seçenekler **Powertools -> Ayarlar** altındaki 6 kategorili sekmede canl�
 | Ayar | Varsayılan | Açıklama |
 | --- | --- | --- |
 | Harici kullanım kaynaklarını birleştir | CLI açık / diğerleri kapalı | `agy` CLI kullanımını birleştirir; Beta bağımsız CLI anahtarı, yerel T3 Code ACP ve güvenlik ön denetimi modelleri ekler |
-| Maliyet temeli / Token birimi / Para birimi | Standart / `K/M/B` / `USD` | Standart/promosyon tarifeleri, kompakt/Çince birimler ve canlı kurlu 16 para birimi seçin |
+| Token birimi / Para birimi | `K/M/B` / `USD` | Herkese açık standart API tarifeleriyle maliyet tahmini, kısaltılmış veya Çince birimler ve güncel kurlarla 16 para birimi |
+| İstem Kitaplığı | Açık | Yazım kutusunun `+` menüsünde “İstem Ekle”yi seçin. Seçili metne sağ tıklayıp “İstem Olarak Kaydet”i seçin |
 | Bağlam halkası / Hız ve istatistikler | Açık | Anlamsal, soluk veya yalnızca simge stilleriyle bağlam dökümü ve hız göstergesi |
 | Yazım kutusu kota göstergesi | Kapalı | Bağlam halkasının yanında `Otomatik`, `5s`, `Haftalık` veya eş merkezli `5s + Haftalık` kota gösterir |
 | Görev ilerlemesi / Genel Bakış kotası | Açık / Kapalı | 3D küre (ayrıca kapatılabilir), 20 noktalı ilerleme çubuğu, adım listesi ve hesap/Codex kotaları |
@@ -312,28 +319,54 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)** (geliştirici: [`@Arcueid77`](https://github.com/Arcueid77), [Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)): Küçültülen Antigravity pencerelerini sistem tepsisine gizleyip istendiğinde geri yükleyen isteğe bağlı Windows x64 tepsi yardımcısı.
 - **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)** (geliştirici: [`@buguoshixc`](https://github.com/buguoshixc), [Releases](https://github.com/buguoshixc/agent-commander/releases)): Yerel ACP/CLI kodlama ajanlarını (DSH, Qoder Desktop/CLI, OpenCode, Gemini CLI) Powertools alt ajanlarına ve resmi MCP aracına bağlar.
 
-**Tamamlayıcı uzantı geliştirme**: [Tamamlayıcı Eklenti Geliştirme Rehberi](COMPANION_PLUGINS.md) belgesine bakın. Yeni uzantılar `agy-powertools-mods-<slug>` dizin ve kimlik adlandırma kuralına uymalı, Powertools dosyalarını değiştirmeden `~/.gemini/config/plugins/` altına yan yana kurulmalı, enjekte edilen DOM köklerini `data-agy-ext-root` ile işaretlemeli ve paylaşılan tema CSS değişkenleri ile sağlayıcı üst verilerini salt okunur kipte okumalıdır. Ayarlar dizininde yer almak için kaydınızı `plugins/registry.json` dosyasına ekleyen bir pull request açın.
+**Tamamlayıcı uzantı geliştirme**: [Tamamlayıcı Eklenti Geliştirme Rehberi](COMPANION_PLUGINS.md) belgesine bakın.
 
 ---
 
 ## Sürüm Notları
 
-### v2.20.6
+### v2.21.0-beta.10
+
+**Düzeltmeler**
+- **native** Antigravity 2.41.0 ve 2.41.1 desteği eklendi; güncelleme sonrasında araç ipuçları ve kenar çubuğu sohbet listesi bozulduğu için eklenti arayüzünün yüklenmemesi sorunu giderildi (#648, #660, PR #651, PR #653)
+- **stability** Uyumluluk hatası sonrasında arayüz betiğinin arka planda tekrar tekrar enjekte edilmesi durdurularak bellek artışı ve istemci çökmesi önlendi (#661, PR #662)
+
+### v2.21.0-beta.9
 
 **Yeni özellikler**
+- **quota** Hesaplar ve kota sayfasına katlanabilir plan kotası geçmişi çubuk grafiği eklendi; kapalıyken önceki dönem tahminini, açıldığında haftalık veya 5 saatlik maliyet ve token tahminlerini gösterir (#620)
+
+**Düzeltmeler**
+- **macos** macOS üzerinde otomatik yeniden başlatma veya hesap değiştirme sırasında hata ayıklama portu ve proxy başlatma parametrelerinin kaybolup tekrar eden yeniden başlatmalara yol açması giderildi (#623)
+- **perf** Sekme gizlendiğinde, görünüm dışına kaydırıldığında veya pencere odağı kaybolduğunda giriş alanı ışık animasyonu duraklatılır ve kare hızı sınırına uyularak GPU kullanımı azaltılır (#625)
+
+### v2.21.0-beta.8
+
+**Yeni özellikler**
+- **usage** Kettu tarafından barındırılan Antigravity oturumlarını otomatik bulur ve kullanımı hesaplara göre ayırır (#612)
 - **update** `~/.gemini` bir dotfiles Git deposu olduğunda ortam değişkeni ile eklenti güncellemesine izin verir (#607, #616)
 
 **Düzeltmeler**
 - **ui** Yanıtlardaki tek tilde karakterlerinin (ör. sayı aralıkları) yanlışlıkla üstü çizili görünmesini önler, standart çift tilde üstü çizili biçimini korur (#618)
 - **perf** Boşta kalındığında kullanım önbelleği ve kota örnekleme dosyalarının tekrar tekrar baştan yazılmasını önler (#617)
+- **usage** Yeni Orca sürümlerindeki birden fazla oturum klasörünü tek kaynakta birleştirir ve geçmiş oturumları hesaplarına bağlar (#608, #609)
 - **composer** Yerel metin, kod ve günlük dosyaları yapıştırıldığında yerleşik sürükle bırak gibi yol referansına dönüştürür (#597)
+- **drafts** Gönderim doğrulamasını esnetir ve gönderilmiş mesajların yeniden doldurulmasını durdurarak hatalı uyarıları ve yinelenen taslakları azaltır (#606)
 - **translation** Düşünce çevirisinde kaynak metni izole eder ve saptırılmış çıktıları eleyerek önbelleğin bozulmasını önler (#604, #610)
 - **subagents** GPT-6.3 Astra için persistent düşünme düzeyini seçilebilir yapar ve hafif akıl yürütme algılamasına ekler (#605, #613)
 - **i18n** Özel sözlüğün (`custom-i18n.json`) ana ekran karşılama metni ve önerilerinde de çalışmasını sağlar (#614)
 - **windows** Windows kullanıcı adı ASCII dışı karakter veya parantez içerdiğinde işlem algılamanın başarısız olmasını düzeltir (#606, #615)
 - **privacy** Basic kimlik doğrulama başlıklarını ve gizli erişim anahtarlarını maskeler (#570, #571)
 
-### v2.20.5
+<details>
+<summary>v2.21.0-beta.7 / v2.20.0</summary>
+
+### v2.21.0-beta.7
+
+**Yeni özellikler**
+- **translation** Google, Microsoft veya özel bir yapay zekâ modeli seçin. Yalnızca ücretsiz otomatik çeviri Google ile Microsoft arasında geçiş yapar (#444)
+- **subagents** Her özel sağlayıcının yerleşik web aramasını ayrı ayrı kapatın (#595)
+- **plugins** Pi CLI yardımcı eklentisi topluluk listesine eklendi (#493)
 
 **Düzeltmeler**
 - **accounts** Hesap listesi okunamadığında kayıtlı hesaplar ve notlar korunur (#581, #600)
@@ -345,24 +378,29 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **usage** Yeni Orca oturumları istatistiklere eklendi, geçmiş model adları ve kullanım ayrıntıları düzeltildi (#583, #598, #599)
 - **translation** Önbellek temizlendikten sonra bekleyen çeviriler yeniden kaydedilmez (#578)
 - **ui** Alt çubuktaki sayılar kaymaz, kenar çubuğu tema rengini ve istatistikler yerel menünün yazı boyutunu kullanır (#569, #596, #601)
+- **drafts** Eski taslaklar yenilerinin üzerine yazılmaz ve silindikten sonra geri gelmez. Uzun metinlerde son kayıt korunur, gönderim belirsizse elle kurtarılabilir (#580)
+- **prompts** Okunamayan istem kitaplıkları korunur, yazarken yanlışlıkla onaylama önlenir ve içe aktarılan gerçek sayı gösterilir (#577)
 
-### v2.20.4
+### v2.21.0-beta.6
 
 **Düzeltmeler**
 - **native** Antigravity 2.40.0 desteği eklendi. Güncellemeden sonra eklenti arayüzünün görünmeyip Antigravity penceresini beklerken takılı kalması düzeltildi (#573, PR #591)
 
-<details>
-<summary>v2.20.3 / v2.20.0</summary>
+### v2.21.0-beta.5
 
-### v2.20.3
+**Yeni özellikler**
+- **accounts** Hesap eklerken tarayıcı oturum açmayı kendisi tamamlayamazsa, adres çubuğundaki localhost geri dönüş bağlantısını yapıştırarak devam edebilirsiniz
+- **accounts** Bu bilgisayardaki hesaplar bir dosyaya aktarılıp başka bir bilgisayarda içe aktarılabilir; her iki yönde de hesap seçilebilir. İçe aktarılan hesaplar ilk geçişte doğrulanır, geçersizse önceki hesaba dönülür (Windows)
+- **accounts** Hesap ekleme penceresi yeniden tasarlandı; seçilen dosyadaki hesaplar artık listeleniyor
+- **subagents** Çalışan harici bir alt ajana onu durdurmadan ek talimat gönderebilirsiniz; alt ajanlar karar gerektiğinde üst sohbete soru sorabilir (PR #555)
+- **ui** Hızlı panele ve tam sayfaya Antigravity'yi yeniden başlatma düğmesi eklendi (PR #558)
+- **plugins** Topluluk eklentileri listesine Agent Team ve Follow-up Suggestion Cards eklendi (PR #557, PR #563)
 
 **Düzeltmeler**
+- **composer** Bir sohbete dönüldüğünde gönderilmiş mesajların giriş alanına geri gelmesi düzeltildi (#516, #564, #565, PR #550)
 - **codex** Microsoft Store Codex algılaması zaman aşımına uğradığında kurulu değil olarak gösterilmesi düzeltildi (#568)
 - **update** Uygulama içi güncellemenin her seferinde "güncelleme sürüyor" hatasıyla başarısız olması düzeltildi (#475)
-
-### v2.20.2
-
-**Düzeltmeler**
+- **accounts** Çoklu hesap geçişini açarken çıkan onay, kullanım sınırlarını aşmak için hesap değiştirmenin Google Hizmet Şartlarını ihlal edebileceğini artık açıkça belirtiyor (#567)
 - **macos** macOS'a kurulumdan sonra tüm MCP araç çağrılarının engellenmesi düzeltildi (#554, PR #562)
 - **ui** Ses modu düğmesini gizleme seçeneği açıkken düğmenin görünmeye devam etmesi düzeltildi (#559, PR #560)
 - **subagents** Alt ajan kenar çubuğundaki giriş alanına odaklanınca çıkan kare mavi çerçeve kaldırıldı (#553)
@@ -372,22 +410,66 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **quota** Çok sayıda örnek olduğunda haftalık kotanın %100 tahmininin çok düşük çıkması düzeltildi (#548)
 - **subagents** Harici alt ajanlar bağlam sıkıştırma ve hatalı araç çağrılarında yeniden denemeleri sınırlıyor; MCP ana makinesi beklenmedik şekilde kapansa da üst sohbet uyarılmaya devam ediyor (PR #543, PR #556)
 
-### v2.20.1
+### v2.21.0-beta.4
+
+**Yeni özellikler**
+- **composer** Niyet tahmini açıkken ön plandaki veya arka plandaki her sohbet yanıtı bittiğinde öneri hazırlanıp önbelleğe alınır ve sohbete dönünce tıklamadan gösterilir (#536)
 
 **Düzeltmeler**
-- **settings** Başlangıçta ayar dosyası okunamadığında kayıtlı ayarlar artık varsayılanlara sıfırlanmıyor ve ortalama hız en yüksek hızdan yüksek görünmüyor (#534)
-- **translate** Özel yapay zekâ çevirisi artık adım ve komut özetlerini talimat gibi yanıtlamıyor, boş düşünce çevirilerini başarılı saymıyor ve geç yüklenen düşünce bloklarını ve yan soruları (`/btw`) da çeviriyor (#523, #524, #525, #508)
-- **perf** Yeni sohbet başlıklarının otomatik çevirisi açıkken arka planda ara sıra görülen yüksek CPU kullanımı düzeltildi (#491)
-- **update** Yarıda kalan uygulama içi güncellemeler kendiliğinden toparlanır ve güncellemeden sonra yeni sürümün gerçekten çalıştığı doğrulanır (#477)
+- **subagents** Harici alt ajan bittikten sonra ilk uyandırma denemesi başarısız olduğunda ana sohbete bildirim gelmemesi düzeltildi; gerçek hata korunur (#540)
+- **sidebar** Antigravity 2.39 projeye göre gruplarken oluşturma tarihli başlıklarda proje adı artık tekrarlanmıyor (#537)
 - **edit** Mesajı yerinde düzenlerken Enter ve Esc tuşlarının bazen çalışmaması ve giriş kutusunun eski mesajda kalması düzeltildi (PR #538)
-- **sidebar** Antigravity 2.39 projeye göre gruplarken başlıklarda proje adının tekrarlanması ve izleme listesi alt menüsünün erken kapanması düzeltildi (#537, PR #484)
-- **ui** Ana hat noktalarının kayan ipuçları ile arayüz seçenekleri kapatıldıktan sonra kalan halka ve başlık değişiklikleri düzeltildi (#530, PR #533, PR #502)
-- **i18n** Antigravity 2.39 sistem bağlam menüleri çevrildi ve Geleneksel Çince ana ekranda kalan Basitleştirilmiş Çince metinler tamamlandı (PR #486, #497)
-- **subagents** Harici alt ajan bittikten sonra ana sohbete bildirim gelmemesi, ana süreç çöktükten sonra çalışıyor olarak kalan işler ve geçerli sohbetle sınırlı olmayan devam izinleri düzeltildi; DeepSeek V4 1M bağlam penceresi tanınır (#540, #496, #479, PR #483)
-- **progress** Genel bakıştaki paralel araç zamanlaması ve yinelenen rozetler düzeltildi (PR #513)
+
+### v2.21.0-beta.3
+
+**Yeni özellikler**
+- **usage** Açtığınız Antigravity Cloud oturumlarındaki istekler Cloud kaynağıyla kullanım istatistiklerine eklenir, ayrıca filtrelenebilir ve geçerli hesabın kota tahminine dahil edilir (#517)
+- **pricing** Fiyatlar sayfasında her modelin fiyatı veya çarpanı düzenlenebilir; değişiklikler fiyatlar yeniden çekildiğinde ve yeniden başlatmadan sonra korunur, satır bazında varsayılana döndürülebilir. Carbon, kota tahmininde varsayılan olarak resmi API fiyatının 3 katını kullanır (#520, PR #529)
+- **ui** Kod için ayrı yazı tipi ayarı eklendi; boş bırakılırsa arayüz yazı tipi kullanılır (PR #519)
+- **files** Sohbetteki dosya bağlantılarından ve dosya ağacından dosyayı klasöründe göstermek için isteğe bağlı değiştirici tuş + tıklama kısayolu eklendi, varsayılan olarak kapalı (PR #526)
+- **composer** Giriş kutusundaki tahminlerin `[Tab]` ipucuna tıklayarak öneri eklenebilir (PR #535)
+- **composer** Giriş kutusu taslakları sürekli kaydedilir; gönderilmemiş metin yeniden başlatma, güncelleme ve çökmelerden sonra kaybolmaz (#516)
+- **providers** Özel sağlayıcı olarak OpenCode Go kullanıldığında istekler ek ayar gerekmeden otomatik olarak aynı oturumda kalır (#527)
+- **plugins** NOOA Context yardımcı eklentisi seçkin dizine eklendi (PR #532)
+
+**Düzeltmeler**
+- **settings** Başlangıçta ayar dosyası okunamadığında kayıtlı ayarlar artık varsayılanlara sıfırlanmıyor (#534)
+- **stats** Ortalama hızın en yüksek hızdan yüksek görünebilmesi düzeltildi (#534)
+- **translate** Özel yapay zekâ çevirisi artık adım ve komut özetlerini talimat gibi yanıtlamıyor, boş düşünce çevirilerini başarılı saymıyor ve geç yüklenen düşünce bloklarını da çeviriyor (#523, #524, #525)
+- **ui** Sohbet ana hattı sürekli gösterilirken ana hat noktalarının ipuçlarının kayması düzeltildi (#530, PR #533)
 - **wsl** WSL2 altında appendWindowsPath false olduğunda tekrar tekrar yeniden başlatma istenmesi düzeltildi (#518)
-- **macos** Yolunda ASCII dışı karakter veya boşluk bulunan dosyaların kopyalanması düzeltildi (#507)
-- **accounts** Hesap değiştirme başarısız olduğunda somut neden gösterilir; Antigravity 2.39 başlangıç bağlantısı veya kota yenileme hataları kendiliğinden toparlanır (PR #482, #478)
+
+### v2.21.0-beta.2
+
+**Yeni özellikler**
+- **sidebar** Kenar çubuğu projeleri için ada göre doğal sıralama eklendi (sayısal önekler sayı değerine göre, eklenti projeleri her zaman sonda); kenar çubuğu menüsünde ve ayarlarda tek tıkla artan/azalan değiştirme ile yeni veya yeniden adlandırılan projeleri otomatik yerleştirme (#490)
+- **subagents** Harici alt ajanların ana çalışma kopyasını ezmeden paralel düzenleme yapabilmesi için isteğe bağlı izole Git worktree modu ile diff, birleştirme ve temizleme araçları eklendi (#465, PR #498)
+- **subagents** Direct-API çalışanları için yerel görsel ekleri ve salt okunur yerel beceri dizinleri desteklendi; çalışan görevleri istendiğinde durdurma aracı eklendi (PR #501, PR #509, PR #510)
+- **ui** Ayarlardaki çalışma ışığı çerçevesine renk, hız ve kalınlık değişimlerini anında gösteren canlı önizleme eklendi (PR #489)
+- **quota** Orca harici kaynak hesap e-postası otomatik algılanır, kaynak başına kota eşleştirme anahtarı ve %100 sıfırlama döngüsü düzeltmesi eklendi (PR #503)
+
+**Düzeltmeler**
+- **perf** Otomatik yeni sohbet başlığı çevirisi açıkken oluşan arka plan yüksek CPU döngüsü giderildi (#491, PR #506) ve Antigravity 2.39 başlangıç bağlantısı hızlandırıldı (PR #505)
+- **subagents** Ana süreç beklenmedik biçimde kapandığında çalışıyor durumunda takılı kalan harici alt ajanlar artık durdurulup temizlenebilir (#496, #515, PR #504); Direct-API varsayılan adım sınırı kaldırılıp art arda tekrarlanan hatalarda otomatik durdurma eklendi (#499); alınan modellerin bağlam ve çıktı sınırları korunur ve Anthropic varsayılan çıktı sınırı 16.384'e çıkarıldı (#512, #514)
+- **progress** Genel bakışta paralel araç süre ölçümü, etkin araç takibi ve yinelenen rozetler düzeltildi (PR #513)
+- **proxy** Proxy TLS el sıkışma zaman aşımı artırıldı ve geçici bağlantı kopmalarında otomatik yeniden deneme eklendi (PR #500)
+- **i18n** Yan sorularda (`/btw`) düşünme blokları ve adım özetleri çeviri kapsamına alındı (#508, PR #511) ve Geleneksel Çince ana ekran etiketleri tamamlandı (#497)
+- **ui** Arayüz anahtarları kapatıldığında kalan halka, genel bakış sabitleme ve başlık değişiklikleri temizlendi (PR #502); macOS'ta boşluk veya ASCII dışı karakter içeren dosya yollarını kopyalama sorunu giderildi (#507)
+
+### v2.21.0-beta.1
+
+**Yeni özellikler**
+- **prompts** Yazım kutusunun yerleşik `+` menüsüne “İstem Ekle” seçeneği eklendi. İki sütunlu küçük panelde istem arayabilir, gruplandırabilir, önizleyebilir, ekleyebilir, düzenleyebilir, silebilir ve JSON biçiminde içe veya dışa aktarabilirsiniz. Seçili metne sağ tıklayarak “İstem Olarak Kaydet”i de seçebilirsiniz (PR #460 temel alınmıştır)
+- **sidebar** Kenar çubuğundaki izleme grubu, her öğeyi tek satırda gösterebilir. Başlık rengi, bölüm aralıkları ve açılıp kapanma davranışı Antigravity 2.39’un yerleşik kenar çubuğuyla uyumlu hale getirildi (#480)
+- **proxy** Bağımsız proxy ayarlarında harici alt ajanların eklentinin proxy’sini kullanıp kullanmayacağını seçebilirsiniz (#481)
+
+**Düzeltmeler**
+- **quota** Bazı isteklerin fiyatı eksik olsa da haftalık kota maliyet tahmini görünür kalır ve kullanım geç kaydedildiğinde yeniden güncellenir. Gemini 3.5 / 3.7 Flash için herkese açık standart tarifeler eklendi ve süresi dolan lansman tarifesi seçeneği kaldırıldı
+- **i18n** Antigravity 2.39’un yerleşik sistem bağlam menüleri 13 dile çevrildi (PR #486). Kenar çubuğundaki izleme alt menüsünde tıklama sorunları ve farklı dillerin bir arada görünmesi düzeltildi (PR #484)
+- **subagents** Takip sorularındaki izin değişiklikleri, harici alt ajanın etkin oturumuna uygulanır. Yerleşik otomatik uyandırma yeniden çalışır (#479). DeepSeek V4’ün bir milyon tokenlık bağlamı tanınır ve önceden yapılan bağlam sıkıştırması başarısız olduğunda oturum takılmaz (PR #483)
+- **ui** Niyet tahmini yüklenirken gösterilen bildirim, yeni bir satır eklemeden yazım kutusunun içinde görünür (#480)
+- **update** Yarım kalan uygulama içi güncellemelerden kurtarma ve çalışma durumu denetimi iyileştirildi (#477). Antigravity 2.39 başlatma hatalarından sonra kurtarma ve önbellekteki kota verilerinin korunması iyileştirildi (#478). Hesap değiştirme başarısız olduğunda bildirimde bunun nedeni gösterilir (PR #482)
+- **sidecar** Pencere gizlendiğinde arka plan denetimleri duraklatılır ve bağlantı noktasına erişilemediğinde yeniden deneme aralığı uzatılır (PR #485)
 
 ### v2.20.0
 

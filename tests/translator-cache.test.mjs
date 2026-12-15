@@ -8,6 +8,32 @@ import { createThinkingTranslator } from '../lib/translator.mjs';
 const aiConfig = { provider: 'openai', baseUrl: 'https://example.invalid/v1', model: 'test', apiKey: 'dummy' };
 const source = 'Checking the current task.';
 
+test('single-provider translation never crosses providers after a failure or a cached auto result', async context => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-tr-isolation-'));
+  context.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const hosts = [];
+  let online = true;
+  const translator = createThinkingTranslator({ dataDir, fetcher: async (url, init) => {
+    const host = new URL(url).hostname;
+    hosts.push(host);
+    if (online && host === 'edge.microsoft.com') return Response.json(JSON.parse(init.body).map(() => '检查当前任务。'));
+    throw new Error('offline');
+  } });
+  assert.equal((await translator.translate({ text: source, engine: 'auto' })).transport, 'edge');
+  online = false;
+  for (const engine of ['google', 'free', undefined, 'microsoft']) {
+    for (const method of ['translate', 'translateBatch']) {
+      hosts.length = 0;
+      await assert.rejects(translator[method]({ engine, text: source, items: [source, 'Preparing the test suite.'] }));
+      assert.ok(hosts.length);
+      for (const host of hosts) {
+        if (engine === 'microsoft') assert.equal(host, 'edge.microsoft.com');
+        else assert.ok(['translate-pa.googleapis.com', 'translate.googleapis.com'].includes(host), host);
+      }
+    }
+  }
+});
+
 function fixture(t, engine, pauseAt = 1) {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-tr-purge-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));

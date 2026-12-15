@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
+import { createServer } from 'node:http';
 import vm from 'node:vm';
 
 import {
@@ -69,6 +70,114 @@ function makeJsonResponse(data, { status = 200, headers = { 'content-type': 'app
     async text() { return raw; }
   };
 }
+
+test('OpenCode Go sends an opaque session ID on text generation across supported protocols', async () => {
+  const cases = [
+    ['openai', '/inference/go/openai/v1', '/chat/completions', { choices: [{ message: { content: 'OK' } }] }],
+    ['openai-responses', '/inference/go/openai/v1', '/responses', { output_text: 'OK' }],
+    ['anthropic', '/inference/go/anthropic/v1', '/messages', { content: [{ type: 'text', text: 'OK' }] }],
+    ['gemini', '/inference/go/google/v1beta', '/models/test:generateContent', { candidates: [{ content: { parts: [{ text: 'OK' }] } }] }],
+    ['openai', '/zen/go/v1', '/chat/completions', { choices: [{ message: { content: 'OK' } }] }]
+  ];
+  for (const [protocol, path, suffix, response] of cases) {
+    const baseUrl = `https://opencode.ai${path}`;
+    const connection = await testConnection({
+      protocol, baseUrl, model: 'test', apiKey: 'test-key',
+      fetcher: async (url, init) => {
+        assert.equal(url, `${baseUrl}${suffix}`);
+        const headers = new Headers(init.headers);
+        assert.match(headers.get('x-opencode-session'), /^ses_[a-f0-9]{32}$/);
+        assert.equal(headers.get('user-agent'), 'agy-powertools');
+        const authHeader = { anthropic: 'x-api-key', gemini: 'x-goog-api-key' }[protocol];
+        assert.equal(headers.get(authHeader || 'authorization'), authHeader ? 'test-key' : 'Bearer test-key');
+        return makeJsonResponse(response);
+      }
+    });
+    assert.equal(connection.ok, true, connection.error);
+  }
+});
+
+test('OpenCode Go separates conversations and preserves the session across stream and temperature retries', async () => {
+  const sessionIds = [];
+  const request = {
+    protocol: 'openai', baseUrl: 'https://opencode.ai/inference/go/openai/v1', model: 'kimi-k3', apiKey: 'test-key',
+    conversationId: 'private-conversation-id', prompt: 'First turn',
+    fetcher: async (_url, init) => {
+      sessionIds.push(new Headers(init.headers).get('x-opencode-session'));
+      if (JSON.parse(init.body).temperature !== undefined) {
+        return makeJsonResponse({ error: { message: 'Unsupported parameter: temperature' } }, { status: 400 });
+      }
+      return makeJsonResponse({ choices: [{ message: { content: 'OK' } }] });
+    }
+  };
+  assert.equal(await completeText({ ...request, temperature: 0.25 }), 'OK');
+  assert.equal(await streamText({ ...request, prompt: 'Second turn' }), 'OK');
+  await completeText({ ...request, conversationId: 'other-conversation' });
+  await completeText({ ...request, conversationId: '', openCodeSessionId: `ses_${'a'.repeat(32)}\r\nX-Injected: bad` });
+  await completeText({ ...request, conversationId: '' });
+  assert.equal(sessionIds.length, 6);
+  assert.ok(sessionIds.every(id => /^ses_[a-f0-9]{32}$/.test(id)));
+  assert.deepEqual(sessionIds.slice(0, 3), Array(3).fill(sessionIds[0]));
+  assert.equal(new Set(sessionIds).size, 4);
+});
+
+test('OpenCode Go session IDs stay on HTTPS generation endpoints through redirects', async () => {
+  const baseUrl = 'https://opencode.ai/inference/go/openai/v1';
+  const validId = `ses_${'a'.repeat(32)}`;
+  const calls = [];
+  const request = {
+    protocol: 'openai', baseUrl, model: 'kimi-k3', apiKey: 'test-key', prompt: 'Test', openCodeSessionId: validId,
+    fetcher: async (url, init) => {
+      const headers = new Headers(init.headers);
+      calls.push([url, init.method, headers.get('x-opencode-session'), headers.get('authorization')]);
+      if (url === `${baseUrl}/chat/completions`) {
+        return makeJsonResponse({}, { status: 307, headers: { location: '/zen/go/v1/chat/completions' } });
+      }
+      if (url === 'https://opencode.ai/zen/go/v1/chat/completions') {
+        return makeJsonResponse({}, { status: 307, headers: { location: 'https://opencode.ai.example.net/v1/chat/completions' } });
+      }
+      return makeJsonResponse({ choices: [{ message: { content: 'OK' } }], data: [{ id: 'kimi-k3' }] });
+    }
+  };
+  assert.equal(await completeText(request), 'OK');
+  assert.deepEqual(calls, [
+    [`${baseUrl}/chat/completions`, 'POST', validId, 'Bearer test-key'],
+    ['https://opencode.ai/zen/go/v1/chat/completions', 'POST', validId, 'Bearer test-key'],
+    ['https://opencode.ai.example.net/v1/chat/completions', 'POST', null, null]
+  ]);
+
+  for (const url of [
+    'https://opencode.ai.example.net/inference/go/openai/v1', 'http://opencode.ai/inference/go/openai/v1',
+    'https://opencode.ai:8443/inference/go/openai/v1', 'https://opencode.ai/inference/openai/v1',
+    'https://opencode.ai/inference/go-other/openai/v1'
+  ]) {
+    assert.equal(await completeText({ ...request, baseUrl: url }), 'OK');
+    assert.equal(calls.at(-1)[2], null, url);
+  }
+
+  assert.deepEqual((await listModels(request)).models, ['kimi-k3']);
+  assert.deepEqual(calls.at(-1), [`${baseUrl}/models`, 'GET', null, 'Bearer test-key']);
+
+  for (const [status, location] of [
+    [307, '/inference/openai/v1/chat/completions'],
+    [307, '/inference/go/openai/v1/decisions'],
+    [307, '/inference/go/openai/v1/embeddings'],
+    [303, '/zen/go/v1/chat/completions']
+  ]) {
+    assert.equal(await completeText({
+      ...request,
+      fetcher: async (url, init) => {
+        if (url === `${baseUrl}/chat/completions`) {
+          assert.equal(new Headers(init.headers).get('x-opencode-session'), validId);
+          return makeJsonResponse({}, { status, headers: { location } });
+        }
+        assert.equal(url, `https://opencode.ai${location}`);
+        assert.equal(new Headers(init.headers).has('x-opencode-session'), false);
+        return makeJsonResponse({ choices: [{ message: { content: 'OK' } }] });
+      }
+    }), 'OK');
+  }
+});
 
 test('temperature negative cache is scoped, expires, clears and requires a successful retry', async t => {
   const base = { provider: 'openai', baseUrl: 'https://relay.example.com/v1', model: 'o3-mini', apiKey: 'test-key', prompt: 'Run', temperature: 0.3 };
@@ -842,6 +951,49 @@ test('completeText passes strictProxy: true to createProxyFetcher and fails clos
   }
 });
 
+test('Direct API completions opt out of the managed proxy while honoring custom and system routes', async t => {
+  const completion = route => ({ choices: [{ message: { content: route }, finish_reason: 'stop' }] });
+  const routes = [];
+  const listenProxy = async route => {
+    const server = createServer((req, res) => {
+      routes.push([route, req.url]);
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(completion(route)));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  const [managed, custom, system] = await Promise.all(['managed', 'custom', 'system'].map(listenProxy));
+  const home = mkdtempSync(join(tmpdir(), 'agy-api-proxy-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  mkdirSync(dir, { recursive: true });
+  const proxySettings = { proxyEnabled: true, proxyUrl: managed, proxyExternalSubagents: false };
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify(proxySettings));
+  const inherited = { HTTP_PROXY: managed, AGY_POWERTOOLS_PROXY_SPEC: `${managed}|localhost,127.0.0.1,::1|auto` };
+  const baseUrl = 'http://api.example.invalid/v1';
+  const base = { protocol: 'openai', model: 'gpt-4o-mini', apiKey: 'test-key', home, baseUrl, env: inherited };
+  const direct = t.mock.method(globalThis, 'fetch', async () => makeJsonResponse(completion('default')));
+  const answer = opts => completeText({ ...base, prompt: 'test', ...opts });
+  const turn = async opts => {
+    const result = await completeAgentTurn({
+      ...base, stream: false, messages: [{ role: 'user', content: 'test' }], ...opts
+    });
+    assert.equal(result.ok, true, result.error);
+    return result.text;
+  };
+  assert.equal(await answer({}), 'managed');
+  assert.equal(await turn({ proxySettings: { ...proxySettings, proxyExternalSubagents: true } }), 'managed');
+  assert.equal(await answer({ proxySettings, env: { ...inherited, http_proxy: custom } }), 'custom');
+  assert.equal(await turn({ proxySettings, readSystemProxies: async () => [{ url: system }] }), 'system');
+  assert.equal(await turn({ proxySettings, readSystemProxies: async () => [] }), 'default');
+  assert.deepEqual(routes.map(([route]) => route), ['managed', 'managed', 'custom', 'system']);
+  assert.ok(routes.every(([, url]) => url === `${baseUrl}/chat/completions`));
+  assert.equal(direct.mock.callCount(), 1);
+});
+
 test('streamText streams OpenAI, OpenAI Responses, Anthropic, Gemini SSE (filtering thinking/reasoning), UTF-8 splits, and AbortSignal', async () => {
   // 1. OpenAI SSE with multi-byte UTF-8 split across chunks
   const utf8Event = Buffer.from(
@@ -1208,6 +1360,22 @@ test('provider model metadata survives reload and is scoped to model IDs and end
   }
 });
 
+test('provider web search defaults on for legacy records and preserves an explicit false across edits', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-provider-search-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const storeFile = join(dir, 'ai-providers.json');
+  const legacy = { id: 'relay', name: 'Relay', protocol: 'anthropic', apiKey: 'test-key', models: ['model'] };
+  writeFileSync(storeFile, JSON.stringify({ version: 1, providers: [legacy] }));
+  const store = createAiProvidersStore(dir);
+  assert.equal(store.list()[0].enableProviderWebSearch, true);
+
+  assert.equal(store.upsert({ ...legacy, enableProviderWebSearch: false }).provider.enableProviderWebSearch, false);
+  assert.equal(store.upsert({ ...legacy, name: 'Renamed relay' }).provider.enableProviderWebSearch, false);
+  assert.equal(store.upsert({ ...legacy, enableProviderWebSearch: 'false' }).code, 'invalid-provider-web-search');
+  assert.equal(JSON.parse(readFileSync(storeFile, 'utf8')).providers[0].enableProviderWebSearch, false);
+  assert.equal(createAiProvidersStore(dir).resolveModel('relay::model').provider.enableProviderWebSearch, false);
+});
+
 test('createAiProvidersStore.resolveModelAsync resolves API-key providers, rejects chatgpt-siwc, and strips legacy SIWC records on load', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-providers-async-'));
   try {
@@ -1263,7 +1431,7 @@ test('createAiProvidersStore.resolveModelAsync resolves API-key providers, rejec
 // ============================================================================
 
 test('mapTargetLang maps all 13 Powertools languages accurately for Google and Edge', () => {
-  assert.deepEqual(TRANSLATE_ENGINES, ['free', 'ai']);
+  assert.deepEqual(TRANSLATE_ENGINES, ['auto', 'google', 'microsoft', 'ai']);
   assert.deepEqual(mapTargetLang('zh-CN'), { lang: 'zh-CN', google: 'zh-CN', edge: 'zh-Hans', label: 'Simplified Chinese' });
   assert.deepEqual(mapTargetLang('zh-TW'), { lang: 'zh-TW', google: 'zh-TW', edge: 'zh-Hant', label: 'Traditional Chinese' });
   assert.deepEqual(mapTargetLang('pt-BR'), { lang: 'pt-BR', google: 'pt', edge: 'pt', label: 'Brazilian Portuguese' });
@@ -1522,7 +1690,7 @@ test('createThinkingTranslator handles free fallback chain, sticky winning trans
     const res1 = await translator.translate({
       text: input,
       targetLang: 'zh-CN',
-      engine: 'free',
+      engine: 'auto',
       onDelta: chunk => deltas.push(chunk)
     });
 
@@ -1542,7 +1710,7 @@ test('createThinkingTranslator handles free fallback chain, sticky winning trans
     }
 
     const callCountBeforeHit = calledUrls.length;
-    const resHit = await translator.translate({ text: input, targetLang: 'zh-CN', engine: 'free' });
+    const resHit = await translator.translate({ text: input, targetLang: 'zh-CN', engine: 'auto' });
     assert.equal(resHit.cached, true);
     assert.equal(resHit.text, res1.text);
     assert.equal(calledUrls.length, callCountBeforeHit);
@@ -1553,7 +1721,7 @@ test('createThinkingTranslator handles free fallback chain, sticky winning trans
       fetcher: fallbackFetcher,
       now: () => fakeNow
     });
-    const resReloaded = await reloaded.translate({ text: input, targetLang: 'zh-CN', engine: 'free' });
+    const resReloaded = await reloaded.translate({ text: input, targetLang: 'zh-CN', engine: 'auto' });
     assert.equal(resReloaded.cached, true);
     assert.equal(resReloaded.text, res1.text);
 
@@ -1564,7 +1732,7 @@ test('createThinkingTranslator handles free fallback chain, sticky winning trans
       now: () => fakeNow
     });
     assert.equal(expiredReload.cacheSize(), 0);
-    const resAfterExpiry = await reloaded.translate({ text: input, targetLang: 'zh-CN', engine: 'free' });
+    const resAfterExpiry = await reloaded.translate({ text: input, targetLang: 'zh-CN', engine: 'auto' });
     assert.equal(resAfterExpiry.cached, false);
 
     // AI streaming engine test with Anthropic protocol
@@ -1739,7 +1907,7 @@ test('translateBatch handles dedup, Google HTML / Edge batch fallback, token fal
         'Updating `config.json` safely'
       ],
       targetLang: 'zh-CN',
-      engine: 'free'
+      engine: 'auto'
     });
 
     assert.equal(batchRes.ok, true);
@@ -1755,7 +1923,7 @@ test('translateBatch handles dedup, Google HTML / Edge batch fallback, token fal
     const cachedRes = await translator.translateBatch({
       items: ['Inspecting parser state', 'Updating `config.json` safely'],
       targetLang: 'zh-CN',
-      engine: 'free'
+      engine: 'auto'
     });
     assert.equal(calls.length, prevCalls);
     assert.equal(cachedRes.results[0].cached, true);
@@ -2032,7 +2200,7 @@ test('translateGoogleHtmlBatch / translateMicrosoftEdgeBatch propagate TIMEOUT i
   const timeoutRes = await translator.translateBatch({
     items: ['Checking timeout fallback', 'Verifying edge rescue'],
     targetLang: 'zh-CN',
-    engine: 'free'
+    engine: 'auto'
   });
   assert.equal(timeoutRes.ok, true);
   assert.equal(timeoutRes.transport, 'edge');
@@ -2274,7 +2442,7 @@ test('multi-paragraph batching uses the configured timeout and switches transpor
     }
   });
   const paragraphs = Array.from({ length: 5 }, (_, i) => `Paragraph ${i} has enough content.`);
-  const result = await translator.translate({ text: paragraphs.join('\n\n'), targetLang: 'zh-CN', engine: 'free' });
+  const result = await translator.translate({ text: paragraphs.join('\n\n'), targetLang: 'zh-CN', engine: 'auto' });
   assert.deepEqual(order, ['html:1', 'html:2', 'gtx', 'edge:1', 'edge:1', 'edge:2']);
   assert.equal(result.text, paragraphs.map((p, i) => `${i === 0 ? '[HTML]' : '[EDGE]'} ${p}`).join('\n\n'));
 });
@@ -3733,6 +3901,7 @@ test('completeAgentTurn falls back automatically on HTTP 400/422/501 or payload 
 test('native-host Beta AI RPCs manage providers, model discovery, tests, translateThinking, predictIntent, and deletion cleanup', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-beta-rpc-'));
   const dataDir = join(dir, 'data');
+  const appDataDir = join(dir, 'antigravity');
   mkdirSync(dataDir, { recursive: true });
   const portFile = join(dir, 'DevToolsActivePort');
   writeFileSync(portFile, '12351\n/devtools/browser/test\n');
@@ -3744,20 +3913,25 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     url: 'https://127.0.0.1:5018/c/conv-beta',
     webSocketDebuggerUrl: 'ws://127.0.0.1:12351/devtools/page/beta-rpc-win'
   };
-  globalThis.fetch = async () => ({ ok: true, json: async () => [target] });
+  const secondTarget = { ...target, id: 'beta-rpc-other', webSocketDebuggerUrl: `${target.webSocketDebuggerUrl}-other` };
+  globalThis.fetch = async () => ({ ok: true, json: async () => [target, secondTarget] });
 
   const listCalls = [];
   const testCalls = [];
   const translateCalls = [];
   const predictCalls = [];
+  const deferredPredictions = new Map();
+  const predictionStarted = new Map(['background-a', 'background-b', 'queued-keep'].map(id => [id, Promise.withResolvers()]));
+  let deferPredictions = false;
   const catalogModel = 'deepseek-relay-1m';
-  let capturedClient = null;
+  const clientsByUrl = new Map();
   let stop;
 
   try {
     stop = startNativeIntegration({
       portFile,
       dataDir,
+      env: { ...process.env, ANTIGRAVITY_APP_DATA_DIR: appDataDir },
       wsl: false,
       onStatus() {},
       parseSessionData: () => ({}),
@@ -3801,11 +3975,17 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       intentPredictor: {
         async predict(args) {
           predictCalls.push(args);
+          if (deferPredictions) {
+            const { promise, resolve } = Promise.withResolvers();
+            deferredPredictions.set(args.conversationId, resolve);
+            predictionStarted.get(args.conversationId)?.resolve();
+            return promise;
+          }
           return { ok: true, suggestion: 'Run the test suite next', cached: false };
         },
         clear() {}
       },
-      connect: async () => {
+      connect: async url => {
         const listeners = new Set();
         const replies = [];
         const deltas = [];
@@ -3836,25 +4016,27 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
             return {};
           }
         };
-        capturedClient = client;
+        clientsByUrl.set(url, client);
         return client;
       }
     });
 
     await stop.ready;
-    await capturedClient.emit({
+    const capturedClient = clientsByUrl.get(target.webSocketDebuggerUrl);
+    const otherClient = clientsByUrl.get(secondTarget.webSocketDebuggerUrl);
+    await Promise.all([capturedClient, otherClient].map(client => client.emit({
       method: 'Runtime.executionContextCreated',
       params: { context: { id: 11, origin: 'https://127.0.0.1:5018', auxData: { isDefault: true, frameId: 'main-frame' } } }
-    });
+    })));
 
     let seq = 0;
-    const rpc = async body => {
+    const rpc = async (body, client = capturedClient) => {
       const id = ++seq;
-      await capturedClient.emit({
+      await client.emit({
         method: 'Runtime.bindingCalled',
         params: { name: '__agyPowertoolsHost', executionContextId: 11, payload: JSON.stringify({ id, ...body }) }
       });
-      return capturedClient.replies.find(r => r.id === id)?.payload;
+      return client.replies.find(r => r.id === id)?.payload;
     };
 
     // 1. Initially empty provider list
@@ -4035,12 +4217,14 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     const trRes = await rpc({
       method: 'beta.translateThinking',
       reqId: 'tr-1',
+      conversationId: 'conv-beta',
       text: 'Check provider store wiring.'
     });
     assert.equal(trRes.ok, true);
     assert.equal(trRes.text, '翻译结果');
     assert.equal(translateCalls.length, 1);
     assert.equal(translateCalls[0].targetLang, 'ja');
+    assert.equal(translateCalls[0].conversationId, 'conv-beta');
     assert.deepEqual(capturedClient.deltas, [['tr-1', '翻译'], ['tr-1', '结果', 'append']]);
     assert.deepEqual(translateCalls[0].aiConfig, {
       provider: 'anthropic',
@@ -4071,6 +4255,61 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       reasoningEffort: 'low',
       apiKey: 'sk-resp-live'
     });
+
+    const writeTurn = (conversationId, stepIndex) => {
+      const logs = join(appDataDir, 'brain', conversationId, '.system_generated', 'logs');
+      mkdirSync(logs, { recursive: true });
+      writeFileSync(join(logs, 'transcript.jsonl'), [
+        { step_index: stepIndex, type: 'USER_INPUT', content: `Prompt ${stepIndex}` },
+        { step_index: stepIndex + 1, type: 'PLANNER_RESPONSE', content: `Reply ${stepIndex}` }
+      ].map(record => JSON.stringify(record)).join('\n') + '\n');
+    };
+    const complete = (conversationId, client = capturedClient) => rpc({ method: 'beta.predictIntent', completed: true, conversationId, language: 'en' }, client);
+    const completedState = (conversationId, action = 'lookup', client = capturedClient) => rpc({ method: 'beta.completedIntentState', action, conversationId, language: 'en' }, client);
+    for (const id of ['background-a', 'background-b', 'queued-drop', 'queued-keep']) writeTurn(id, 2);
+
+    deferPredictions = true;
+    const a = complete('background-a');
+    const sameTurnInOtherWindow = complete('background-a', otherClient);
+    const switchWhilePending = completedState('background-a', 'lookup', otherClient);
+    const b = complete('background-b');
+    const dropped = complete('queued-drop');
+    const queued = complete('queued-keep');
+    await Promise.all(['background-a', 'background-b'].map(id => predictionStarted.get(id).promise));
+    assert.deepEqual([...deferredPredictions.keys()].sort(), ['background-a', 'background-b']);
+    assert.equal(predictCalls.length, 3, 'at most two additional model calls may start');
+
+    await completedState('queued-drop', 'running', otherClient);
+    assert.equal((await dropped).skipped, true);
+    deferredPredictions.get('background-a')({ ok: true, suggestion: 'Follow-up A' });
+    const first = await a;
+    assert.equal(first.suggestion, 'Follow-up A');
+    assert.equal(first.stepIndex, 2);
+    assert.deepEqual(await sameTurnInOtherWindow, first);
+    assert.equal((await switchWhilePending).suggestion, 'Follow-up A');
+    assert.deepEqual(predictCalls.find(call => call.conversationId === 'background-a').turns, [
+      { user: 'Prompt 2', assistant: 'Reply 2', stepIndex: 2 }
+    ]);
+    await predictionStarted.get('queued-keep').promise;
+    assert.equal(deferredPredictions.has('queued-drop'), false);
+    deferredPredictions.get('queued-keep')({ ok: true, suggestion: 'Follow-up D' });
+    deferredPredictions.get('background-b')({ ok: true, suggestion: 'Follow-up B' });
+    await Promise.all([b, queued]);
+    deferPredictions = false;
+
+    assert.equal((await completedState('background-a', 'lookup', otherClient)).cached, true);
+    assert.deepEqual(await complete('background-a', otherClient), first);
+    assert.equal(predictCalls.length, 4);
+    await completedState('background-a', 'sent', otherClient);
+    assert.equal((await completedState('background-a')).suggestion, '');
+    assert.equal((await complete('background-a')).suggestion, '', 'a stale completion cannot regenerate the sent turn');
+    writeTurn('background-a', 7);
+    const next = await complete('background-a');
+    assert.equal(next.stepIndex, 7);
+    assert.notEqual(next.turnId, first.turnId);
+    writeTurn('background-a', 10);
+    assert.equal((await completedState('background-a')).suggestion, '', 'lookup must validate the most recent user step');
+    assert.equal(predictCalls.length, 5);
 
     // 6. beta.providerDelete uses providerId (never top-level numeric request.id), removes provider, and clears only matching settings
     const delNoId = await rpc({ method: 'beta.providerDelete' });
@@ -6088,6 +6327,116 @@ test('Issue #228: 4-protocol reasoningEffort mapping omits fields on empty/defau
   assert.equal(textRes, 'ok');
   assert.deepEqual(capturedTextBody.generationConfig.thinkingConfig, { thinkingBudget: 8192 });
   assert.deepEqual(resolveProtocolReasoningParams('openai', 'gpt-5', 'medium'), { reasoning_effort: 'medium' });
+});
+
+test('read_file image attachments encode natively across all 4 protocols, keeping OpenAI tool batches contiguous', () => {
+  const endpoints = {
+    openai: { protocol: 'openai', baseUrl: 'https://api.openai.com/v1' },
+    'openai-responses': { protocol: 'openai-responses', baseUrl: 'https://api.openai.com/v1' },
+    anthropic: { protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
+    gemini: { protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' }
+  };
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAFklEQVR4nGP4z8Dwn4GBgYGBgYGBAQAaHgP9U0kAAAAASUVORK5CYII=';
+  const jpeg = '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAACAAEBAREA/8QAFAABAQAAAAAAAAAAAAAAAAAAAAv/2gAIAQEAAD8AtwA/9k=';
+
+  // One assistant turn with TWO tool calls: the batch must remain contiguous.
+  const toolMessages = [
+    { role: 'user', content: 'Look at the screenshots.' },
+    {
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        { id: 'call_a', name: 'read_file', arguments: { path: 'shot.png' } },
+        { id: 'call_b', name: 'read_file', arguments: { path: 'photo.jpg' } }
+      ]
+    },
+    { role: 'tool', toolCallId: 'call_a', name: 'read_file', content: JSON.stringify({ ok: true, path: 'shot.png', isImage: true }), images: [{ mimeType: 'image/png', data: png, path: 'shot.png' }] },
+    { role: 'tool', toolCallId: 'call_b', name: 'read_file', content: JSON.stringify({ ok: true, path: 'photo.jpg', isImage: true }), images: [{ mimeType: 'image/jpeg', data: jpeg, path: 'photo.jpg' }] }
+  ];
+  const build = (protocol, messages) => JSON.parse(buildAgentTurnRequest({
+    endpoint: endpoints[protocol],
+    model: protocol === 'anthropic' ? 'claude-opus-4-5' : (protocol === 'gemini' ? 'gemini-2.5-pro' : 'gpt-6-test'),
+    messages,
+    stream: false
+  }).init.body);
+
+  // ---- openai: contiguous tool messages, ONE buffered follow-up user message at the end.
+  const openai = build('openai', toolMessages);
+  assert.deepEqual(openai.messages.map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'user']);
+  assert.deepEqual(openai.messages.slice(2, 4).map(m => m.tool_call_id), ['call_a', 'call_b']);
+  const openaiFollowUp = openai.messages[4];
+  assert.equal(openaiFollowUp.content[0].type, 'text');
+  assert.match(openaiFollowUp.content[0].text, /shot\.png/);
+  assert.deepEqual(openaiFollowUp.content.slice(1), [
+    { type: 'image_url', image_url: { url: `data:image/png;base64,${png}` } },
+    { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${jpeg}` } }
+  ]);
+  // No base64 leaked into tool message text content.
+  assert.doesNotMatch(openai.messages[2].content, /iVBORw0KGg/);
+
+  // A mid-list user message must still flush the pending tool images first.
+  const openaiMidFlush = build('openai', [...toolMessages.slice(0, 4), { role: 'user', content: 'Next question' }]);
+  assert.deepEqual(openaiMidFlush.messages.map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'user', 'user']);
+  assert.match(openaiMidFlush.messages[4].content[0].text, /Attached image/);
+  assert.equal(openaiMidFlush.messages[5].content, 'Next question');
+
+  // role:'user' images become text + image_url blocks.
+  const openaiUser = build('openai', [{ role: 'user', content: 'Compare', images: [{ mimeType: 'image/png', data: png }] }]);
+  assert.equal(openaiUser.messages[0].content[0].type, 'text');
+  assert.equal(openaiUser.messages[0].content[0].text, 'Compare');
+  assert.equal(openaiUser.messages[0].content[1].image_url.url, `data:image/png;base64,${png}`);
+
+  // ---- openai-responses: contiguous function_call_output items, ONE user input_image follow-up.
+  const responses = build('openai-responses', toolMessages);
+  assert.deepEqual(responses.input.map(i => i.type || i.role), ['user', 'function_call', 'function_call', 'function_call_output', 'function_call_output', 'user']);
+  assert.deepEqual(responses.input.slice(3, 5).map(i => i.call_id), ['call_a', 'call_b']);
+  const responsesFollowUp = responses.input[5];
+  assert.equal(responsesFollowUp.content[0].type, 'input_text');
+  assert.deepEqual(responsesFollowUp.content.slice(1).map(b => b.type), ['input_image', 'input_image']);
+  assert.equal(responsesFollowUp.content[1].image_url, `data:image/png;base64,${png}`);
+  assert.equal(responsesFollowUp.content[2].image_url, `data:image/jpeg;base64,${jpeg}`);
+
+  const responsesUser = build('openai-responses', [{ role: 'user', content: 'Compare', images: [{ mimeType: 'image/jpeg', data: jpeg }] }]);
+  assert.equal(responsesUser.input[0].content[0].type, 'input_text');
+  assert.equal(responsesUser.input[0].content[1].type, 'input_image');
+  assert.equal(responsesUser.input[0].content[1].image_url, `data:image/jpeg;base64,${jpeg}`);
+
+  // ---- anthropic: image blocks natively inside the tool_result content array.
+  const anthropic = build('anthropic', toolMessages);
+  const toolResultBlocks = anthropic.messages.flatMap(m => (Array.isArray(m.content) ? m.content : [])).filter(b => b.type === 'tool_result');
+  assert.deepEqual(toolResultBlocks.map(b => b.tool_use_id), ['call_a', 'call_b']);
+  assert.equal(toolResultBlocks[0].content[0].type, 'text');
+  assert.deepEqual(toolResultBlocks[0].content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } });
+  assert.deepEqual(toolResultBlocks[1].content[1], { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: jpeg } });
+
+  const anthropicUser = build('anthropic', [{ role: 'user', content: 'Compare', images: [{ mimeType: 'image/png', data: png }] }]);
+  const anthropicUserBlocks = anthropicUser.messages[0].content;
+  assert.deepEqual(anthropicUserBlocks.map(b => b.type), ['text', 'image']);
+  assert.deepEqual(anthropicUserBlocks[1].source, { type: 'base64', media_type: 'image/png', data: png });
+
+  // ---- gemini: inlineData parts in the SAME user turn as the functionResponse parts.
+  const gemini = build('gemini', toolMessages);
+  const geminiToolTurn = gemini.contents.find(c => c.parts.some(p => p.functionResponse));
+  assert.equal(geminiToolTurn.role, 'user');
+  assert.deepEqual(geminiToolTurn.parts.map(p => (p.functionResponse ? 'functionResponse' : (p.inlineData ? 'inlineData' : 'text'))), [
+    'functionResponse', 'functionResponse', 'inlineData', 'inlineData'
+  ]);
+  assert.deepEqual(geminiToolTurn.parts[2].inlineData, { mimeType: 'image/png', data: png });
+  assert.deepEqual(geminiToolTurn.parts[3].inlineData, { mimeType: 'image/jpeg', data: jpeg });
+
+  const geminiUser = build('gemini', [{ role: 'user', content: 'Compare', images: [{ mimeType: 'image/png', data: png }] }]);
+  assert.deepEqual(geminiUser.contents[0].parts.map(p => (p.inlineData ? 'inlineData' : 'text')), ['text', 'inlineData']);
+  assert.equal(geminiUser.contents[0].parts[0].text, 'Compare');
+
+  // Metadata-only attachments (persisted sessions) never emit empty image blocks.
+  for (const protocol of Object.keys(endpoints)) {
+    const stripped = build(protocol, [
+      { role: 'user', content: 'Look' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'call_a', name: 'read_file', arguments: { path: 'shot.png' } }] },
+      { role: 'tool', toolCallId: 'call_a', name: 'read_file', content: JSON.stringify({ ok: true, isImage: true }), images: [{ mimeType: 'image/png', path: 'shot.png', bytes: 42 }] }
+    ]);
+    assert.doesNotMatch(JSON.stringify(stripped), /base64/);
+  }
 });
 
 test('Issue #292: upgraded Prompt Enhancer system prompt enforces anti-hallucination, identifier preservation, no-execution, and custom instructions layering', () => {
