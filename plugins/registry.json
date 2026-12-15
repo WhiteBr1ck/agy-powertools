@@ -163,7 +163,7 @@
       },
       "riskNote": {
         "zh-CN": "社区独立维护。注册 1 个无侧栏 Sidecar（无 MCP/Hook），仅经本机回环 DevToolsActivePort（禁重定向并校验 WS 与来源）注入安全 DOM；仅读写私有 JSON 及点击复制写剪贴板，不碰 app.asar 或钥匙串，零外网。",
-        "en": "Community-maintained. Runs 1 headless Sidecar (no MCP/Hooks), uses loopback-only CDP (no redirects, verified WS/origin) for safe DOM mount, writes only private JSON and clipboard on copy; never touches app.asar or keyrings, zero network."
+        "en": "Community-maintained. Runs 1 headless Sidecar (no MCP/Hooks), uses loopback-only CDP (no redirects, verified WS/origin) for safe DOM mount, writes only private JSON and clipboard on copy; never touches app.asar or keyrings, no external network access."
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
