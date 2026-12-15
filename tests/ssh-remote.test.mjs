@@ -311,6 +311,13 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
       'remote-app-conv': 'app',
       'remote-cli-conv': 'cli'
     });
+    for (const appDir of [remoteGeminiAppDir, remoteGeminiCliDir]) {
+      const cache = join(appDir, 'plugin_data', 'agy-powertools', 'db-events-cache.sqlite');
+      const db = new DatabaseSync(cache, { readOnly: true });
+      try {
+        assert.equal(db.prepare('SELECT count(*) AS n FROM cached_events').get().n, 1);
+      } finally { db.close(); }
+    }
     const desktopOnly = await cliBridge.dashboard('homelab', { includeCli: false });
     assert.deepEqual(desktopOnly.requests.map(r => [r.conversationId, r.source]), [['remote-app-conv', 'app']]);
     assert.equal((await cliBridge.dashboard('homelab')).totalRequests, 2);
@@ -351,6 +358,10 @@ test('remote worker reports missing SQLite and still reads transcript statistics
   try {
     const conversationId = 'conv-transcript';
     seedConversationFixture(dir, conversationId, 'Inspect fallback statistics');
+    const cacheDir = join(dir, 'plugin_data', 'agy-powertools');
+    mkdirSync(cacheDir, { recursive: true });
+    const legacy = join(cacheDir, 'usage-history-cache.json');
+    writeFileSync(legacy, JSON.stringify([{ id: 'historic', conversationId: 'past', source: 'app', timestampMs: Date.now(), retryErrors: [] }]));
     const workerPath = join(dir, 'worker.cjs');
     writeFileSync(workerPath, buildRemoteWorkerCode());
     const output = execFileSync(process.execPath, [
@@ -359,11 +370,17 @@ test('remote worker reports missing SQLite and still reads transcript statistics
       workerPath
     ], {
       env: { ...process.env, ANTIGRAVITY_APP_DATA_DIR: dir },
-      input: JSON.stringify({ id: 1, method: 'state', params: { conversationId } }) + '\n',
+      input: JSON.stringify({ id: 1, method: 'state', params: { conversationId } }) + '\n' +
+        JSON.stringify({ id: 2, method: 'dashboard', params: { includeCli: false } }) + '\n',
       encoding: 'utf8'
     });
     const prefix = '__AGY_PT__:';
-    const [ready, reply] = output.trim().split('\n').map(line => JSON.parse(line.slice(prefix.length)));
+    const [ready, ...responses] = output.trim().split('\n').map(line => JSON.parse(line.slice(prefix.length)));
+    const reply = responses.find(r => r.id === 1);
+    const dashboard = responses.find(r => r.id === 2);
+    assert.equal(dashboard.result.requests[0]?.id, 'historic');
+    assert.ok(existsSync(legacy));
+    assert.equal(existsSync(join(cacheDir, 'usage-history-cache.sqlite')), false);
     assert.equal(ready.type, 'ready');
     assert.equal(ready.sqlite, false);
     assert.equal(reply.type, 'res');

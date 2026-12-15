@@ -198,6 +198,8 @@ sh ./install.sh
 
 Reinstalling keeps saved settings and does not force-close Antigravity. Restart Antigravity after finishing your task; **Powertools** will appear in the left sidebar. On macOS, opening the original app automatically relaunches once with the debug flag when needed, or you can create a direct-launch app at `~/Applications/Antigravity (Powertools).app` from Settings (if pinned to the Dock, the original signed app opens as a separate Dock tile due to macOS bundle ID matching; remove the launcher anytime from **Settings -> System** or by moving it to the Trash).
 
+On first launch after an upgrade, the Powertools sidecar migrates legacy usage caches for enabled sources to `db-events-cache.sqlite` and `usage-history-cache.sqlite` without opening the dashboard. It removes each old JSON file only after its replacement commits. If migration is interrupted or the directory is read-only, a later launch or refresh retries the migration. The original conversation databases stay unchanged.
+
 ### Updates and uninstall
 
 - **In-app updates**: Open **Powertools -> Settings -> About -> Check for updates** and click **Install update**. Packages are SHA-256 verified and roll back automatically if startup fails.
