@@ -26,6 +26,7 @@ import {
   scheduleRelaunchWithDebugPort,
   verifyRelaunchStarted,
   isRemoteSshEnvironment,
+  hasMacDesktopAncestor,
   MAC_DIRECT_LAUNCHER_BUNDLE_ID,
   MAC_DIRECT_LAUNCHER_NAME,
   resolveLocalFilePath,
@@ -909,6 +910,30 @@ test('isRemoteSshEnvironment detects headless SSH remote hosts without false pos
   assert.equal(isRemoteSshEnvironment({ platform: 'win32', env: { SSH_CONNECTION: '1.2.3.4 22' } }), false);
   const html = renderAuxPaneHtml({ version: '2.12.8', language: 'zh-CN' });
   assert.ok(html.includes('当前处于 SSH 远端模式'));
+});
+
+test('macOS desktop ancestry distinguishes inherited SSH variables from remote hosts', () => {
+  for (const variable of ['SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY']) {
+    const env = { [variable]: 'present' };
+    assert.equal(isRemoteSshEnvironment({ platform: 'darwin', env, desktopAncestor: () => true }), false);
+    assert.equal(isRemoteSshEnvironment({ platform: 'darwin', env, desktopAncestor: () => false }), true);
+    assert.equal(isRemoteSshEnvironment({ platform: 'darwin', env: { ...env, ANTIGRAVITY_VSCODE_HOST: '1' }, desktopAncestor: () => true }), true);
+    assert.equal(isRemoteSshEnvironment({ platform: 'linux', env, desktopAncestor: () => true }), true);
+  }
+  assert.equal(isRemoteSshEnvironment({ platform: 'darwin', env: {}, desktopAncestor: () => { throw Error('unexpected lookup'); } }), false);
+  assert.equal(isRemoteSshEnvironment({ platform: 'darwin', env: { SSH_CLIENT: '1' }, wsl: true, desktopAncestor: () => true }), false);
+});
+
+test('macOS desktop ancestor lookup follows parents and fails closed', () => {
+  const processes = { 10: '9 /some/helper', 9: '1 /Applications/Antigravity.app/Contents/MacOS/Antigravity' };
+  const runPs = (command, args) => ({ status: 0, stdout: processes[args[1]] || '' });
+  assert.equal(hasMacDesktopAncestor({ parentPid: 10, runPs }), true);
+  assert.equal(hasMacDesktopAncestor({ parentPid: 11, runPs }), false);
+  assert.equal(hasMacDesktopAncestor({ parentPid: 10, runPs: () => ({ status: 0, stdout: '10 /other' }) }), false);
+  assert.equal(hasMacDesktopAncestor({ parentPid: 10, runPs: () => ({ status: 0, stdout: '1 /tmp/FakeAntigravity.app/Contents/MacOS/Antigravity' }) }), false);
+  const stdout = '1 /Applications/Antigravity.app/Contents/MacOS/Antigravity';
+  assert.equal(hasMacDesktopAncestor({ parentPid: 10, runPs: () => ({ status: 1, stdout }) }), false);
+  assert.equal(hasMacDesktopAncestor({ parentPid: 10, runPs: () => ({ status: null, error: new Error('timeout'), stdout }) }), false);
 });
 
 test('scheduleRelaunchWithDebugPort reads saved proxy settings across platforms without creating shortcuts', () => {
