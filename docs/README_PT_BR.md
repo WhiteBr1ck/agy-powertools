@@ -204,6 +204,8 @@ sh ./install.sh
 
 A reinstalação mantém as configurações salvas e não fecha o Antigravity à força. Reinicie o Antigravity ao concluir sua tarefa; **Powertools** aparecerá na barra lateral esquerda. No macOS, abrir o aplicativo original reinicia automaticamente uma vez com a flag de depuração quando necessário, ou você pode criar um aplicativo de inicialização direta em `~/Applications/Antigravity (Powertools).app` nas Configurações (se fixado no Dock, o app original assinado abre como um ícone separado no Dock devido à correspondência de bundle ID do macOS; remova o inicializador quando quiser em **Configurações -> Sistema** ou movendo-o para o Lixo).
 
+Na primeira inicialização após uma atualização, o Powertools migra o cache de uso das fontes ativadas para `db-events-cache.sqlite` e `usage-history-cache.sqlite`. Após cada migração bem-sucedida, o arquivo JSON original fica salvo como cópia de segurança com o sufixo `*.json.migrated.bak` para sistemas sem SQLite. Se a migração for interrompida ou a pasta for somente leitura, o Powertools tenta novamente ao iniciar ou atualizar os dados. Os bancos de dados originais das conversas permanecem intactos.
+
 ### Atualizações e desinstalação
 
 - **Atualizações no aplicativo**: Abra **Powertools -> Configurações -> Sobre -> Verificar se há atualizações** e clique em **Instalar atualização**. Os pacotes são verificados com SHA-256 e revertidos automaticamente se a inicialização falhar.

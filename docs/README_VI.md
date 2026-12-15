@@ -204,6 +204,8 @@ sh ./install.sh
 
 Cài đặt lại giữ nguyên cấu hình đã lưu và không đóng cưỡng bức Antigravity. Sau khi xong việc, hãy khởi động lại Antigravity; mục **Powertools** sẽ xuất hiện ở thanh bên trái. Trên macOS, mở ứng dụng gốc sẽ tự khởi chạy lại một lần kèm cờ gỡ lỗi khi cần, hoặc bạn có thể tạo ứng dụng khởi chạy trực tiếp tại `~/Applications/Antigravity (Powertools).app` trong Cài đặt (nếu ghim lên Dock, ứng dụng gốc có chữ ký sẽ mở thành một biểu tượng Dock riêng do cơ chế khớp Bundle ID của macOS; bạn có thể xóa trình khởi chạy bất kỳ lúc nào trong **Cài đặt -> Hệ thống** hoặc kéo vào Thùng rác).
 
+Ở lần khởi động đầu tiên sau khi cập nhật, Powertools chuyển bộ nhớ đệm thống kê sử dụng của các nguồn đã bật sang `db-events-cache.sqlite` và `usage-history-cache.sqlite`. Sau khi chuyển thành công từng tệp, Powertools giữ lại tệp JSON gốc dưới dạng `*.json.migrated.bak` để các hệ thống không hỗ trợ SQLite có thể đọc được. Nếu quá trình bị gián đoạn hoặc thư mục ở chế độ chỉ đọc, Powertools sẽ thử lại khi khởi động hoặc làm mới dữ liệu. Cơ sở dữ liệu hội thoại gốc không thay đổi.
+
 ### Cập nhật và gỡ cài đặt
 
 - **Cập nhật trong ứng dụng**: Vào **Powertools -> Cài đặt -> Giới thiệu -> Kiểm tra cập nhật** rồi nhấn **Cài đặt bản cập nhật**. Gói cập nhật được kiểm tra SHA-256 và tự động hoàn tác nếu khởi động gặp lỗi.

@@ -204,6 +204,8 @@ sh ./install.sh
 
 Yeniden kurulum kayıtlı ayarları korur ve Antigravity'yi zorla kapatmaz. Görevinizi bitirdikten sonra Antigravity'yi yeniden başlatın; sol kenar çubuğunda **Powertools** görünecektir. macOS'ta özgün uygulamayı açmak gerektiğinde hata ayıklama bayrağıyla bir kez otomatik yeniden başlatma yapar veya Ayarlar'dan `~/Applications/Antigravity (Powertools).app` konumunda doğrudan başlatma uygulaması oluşturabilirsiniz (Dock'a sabitlenirse macOS paket kimliği eşleşmesi nedeniyle özgün imzalı uygulama ayrı bir Dock simgesi olarak açılır; başlatıcıyı istediğiniz zaman **Ayarlar -> Sistem** bölümünden veya Çöp Sepeti'ne taşıyarak kaldırabilirsiniz).
 
+Güncellemeden sonraki ilk açılışta Powertools, etkin kaynakların kullanım önbelleğini `db-events-cache.sqlite` ve `usage-history-cache.sqlite` dosyalarına taşır. Başarıyla taşınan her JSON dosyasının aslını SQLite desteği olmayan sistemler için `*.json.migrated.bak` adıyla yedekler. Aktarım kesilirse veya klasör salt okunursa bir sonraki açılışta ya da yenilemede yeniden dener. Özgün sohbet veritabanları değişmez.
+
 ### Güncelleme ve Kaldırma
 
 - **Uygulama içi güncellemeler**: **Powertools -> Ayarlar -> Hakkında -> Güncellemeleri denetle** yolunu açın ve **Güncellemeyi yükle** seçeneğine tıklayın. Paketler SHA-256 ile doğrulanır ve başlatma başarısız olursa otomatik olarak geri alınır.
