@@ -25,8 +25,12 @@ exit /b 0
 
 :run_runtime
 if defined PREFERRED if exist "%PREFERRED%" (
+  rem A GUI runtime can exit 0 without running JavaScript. Only the bootstrap
+  rem returns 73 after the supervisor has acknowledged the handoff.
+  set "AGY_UPDATE_PREFERRED=1"
   "%PREFERRED%" "%WORKER%" %1 %2 2>>"%LOG%"
-  if not errorlevel 1 exit /b 0
+  if errorlevel 73 if not errorlevel 74 exit /b 0
+  set "AGY_UPDATE_PREFERRED="
   if not exist "%PLAN%" exit /b 0
 )
 where node.exe >nul 2>&1

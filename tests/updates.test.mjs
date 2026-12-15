@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, parse, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { UPDATE_TIMEOUT_MS, atomicJson, installPlugin, maintenancePaths } from '../lib/lifecycle.mjs';
@@ -1181,7 +1181,7 @@ test('Windows update launches static cmd via Explorer with Node fallback and wai
   };
   const launch = (opts = {}) => launchWindowsUpdateWorker(scriptPath, planPath, home, {
     spawnProcess, timeoutMs: 260, env: {
-      ...process.env,
+      SystemRoot: process.env.SystemRoot,
       ELECTRON_RUN_AS_NODE: '1',
       AGY_UPDATE_FROM_CMD: '1',
       AGY_UPDATE_ALLOW_GIT_HOME: '1',
@@ -1223,6 +1223,18 @@ test('Windows update launches static cmd via Explorer with Node fallback and wai
   assert.match(calls[0].command, /explorer\.exe$/i);
 });
 
+function readySupervisor(pid, unref) {
+  const child = Object.assign(new EventEmitter(), {
+    pid, unref,
+    send(message, callback) {
+      assert.equal(message, 'start');
+      callback(null);
+    }
+  });
+  queueMicrotask(() => child.emit('message', 'ready'));
+  return child;
+}
+
 test('runUpdateWorkerCli enforces Node >= 22.13, detaches hidden supervisor on Windows, and recovers crashed workers', async t => {
   assert.equal(isSupportedUpdateNodeVersion('v18.20.4'), false);
   assert.equal(isSupportedUpdateNodeVersion('20.12.2'), false);
@@ -1245,7 +1257,7 @@ test('runUpdateWorkerCli enforces Node >= 22.13, detaches hidden supervisor on W
   // 2. AGY_UPDATE_FROM_CMD and AGY_UPDATE_DETACH_SELF detach a hidden --supervise child and exit 0 immediately
   for (const flag of ['AGY_UPDATE_FROM_CMD', 'AGY_UPDATE_DETACH_SELF']) {
     const unref = t.mock.fn();
-    const spawnProcess = t.mock.fn(() => ({ pid: 4321, once: () => {}, unref }));
+    const spawnProcess = t.mock.fn(() => readySupervisor(4321, unref));
     const exitProcess = t.mock.fn();
     const supervise = t.mock.fn();
     const code = await runUpdateWorkerCli(scriptPath, {
@@ -1257,8 +1269,8 @@ test('runUpdateWorkerCli enforces Node >= 22.13, detaches hidden supervisor on W
     assert.equal(spawnProcess.mock.callCount(), 1);
     assert.deepEqual(spawnProcess.mock.calls[0].arguments, [
       process.execPath,
-      [scriptPath, planPath, '--supervise'],
-      { cwd: tmpdir(), detached: true, stdio: 'ignore', windowsHide: true, env: { ELECTRON_RUN_AS_NODE: '1' } }
+      [scriptPath, planPath, '--supervise-ipc'],
+      { cwd: tmpdir(), detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true, env: { ELECTRON_RUN_AS_NODE: '1' } }
     ]);
     assert.equal(unref.mock.callCount(), 1);
     assert.deepEqual(exitProcess.mock.calls.map(c => c.arguments), [[0]]);
@@ -1642,13 +1654,13 @@ test('an installer that exits during verification leaves its enabled candidate r
 // aligned download attempt timeouts.
 // ---------------------------------------------------------------------------
 
-function linkOrCopyNodeExe(target) {
+function copyNodeExe(target) {
   mkdirSync(dirname(target), { recursive: true });
-  try { linkSync(process.execPath, target); } catch { copyFileSync(process.execPath, target); }
+  copyFileSync(process.execPath, target);
 }
 
 function runStaticWorkerCmd(cmdPath, planPath, env) {
-  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  const sysRoot = process.env.SystemRoot;
   return spawnSync(join(sysRoot, 'System32', 'cmd.exe'), ['/d', '/s', '/c', `""${cmdPath}" "${planPath}""`], {
     encoding: 'utf8',
     windowsHide: true,
@@ -1663,12 +1675,12 @@ function runStaticWorkerCmd(cmdPath, planPath, env) {
   });
 }
 
-function staticWorkerProbeScript(workerPath, { markerPath, attemptsPath, brokenRuntime }) {
+function staticWorkerProbeScript(workerPath, { markerPath, attemptsPath, brokenRuntime, brokenExit = 72 }) {
   writeFileSync(workerPath, `
     import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
     const runtime = process.execPath;
     appendFileSync(${JSON.stringify(attemptsPath)}, runtime + '\\n');
-    if (runtime.toLowerCase() === ${JSON.stringify(String(brokenRuntime).toLowerCase())}) process.exit(72);
+    if (runtime.toLowerCase() === ${JSON.stringify(String(brokenRuntime).toLowerCase())}) process.exit(${brokenExit});
     writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ runtime, fromCmd: process.env.AGY_UPDATE_FROM_CMD || '' }));
     rmSync(process.argv[2], { force: true });
   `);
@@ -1679,7 +1691,7 @@ function staticWorkerCmdFixture(t) {
   // code page, so this live test needs an ASCII-only workspace even when the profile is not.
   const isAscii = value => typeof value === 'string' && value.length > 0 && /^[\x20-\x7e]+$/.test(value);
   let root = '';
-  for (const base of [process.env.PUBLIC, process.env.ProgramData, 'C:\\Users\\Public']) {
+  for (const base of [tmpdir(), process.env.PUBLIC, process.env.ProgramData]) {
     if (!isAscii(base)) continue;
     try {
       root = mkdtempSync(join(base, 'agy-update-cmd-'));
@@ -1698,12 +1710,12 @@ function staticWorkerCmdFixture(t) {
   atomicJson(planPath, plan);
   const cmdPath = join(scriptsDir, 'run-update-worker.cmd');
   writeFileSync(cmdPath, readFileSync(new URL('../scripts/run-update-worker.cmd', import.meta.url), 'utf8'));
-  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  const sysRoot = process.env.SystemRoot;
   const fakePath = join(job, 'fake-path');
   const pathNode = join(fakePath, 'node.exe');
   const preferred = join(job, 'Program Files (x86)', 'Antigravity', 'Antigravity.exe');
-  linkOrCopyNodeExe(pathNode);
-  linkOrCopyNodeExe(preferred);
+  copyNodeExe(pathNode);
+  copyNodeExe(preferred);
   const markerPath = join(job, 'selected-runtime.json');
   const attemptsPath = join(job, 'runtime-attempts.txt');
   const runtimeFile = join(job, 'worker-runtime.txt');
@@ -1732,6 +1744,16 @@ test('run-update-worker.cmd prefers worker-runtime.txt over PATH node.exe for a 
   assert.equal(recorded.fromCmd, '1');
   assert.equal(recorded.runtime.toLowerCase(), fixture.preferred.toLowerCase());
   assert.deepEqual(fixture.attempts(), [fixture.preferred.toLowerCase()]);
+});
+
+test('run-update-worker.cmd retries a preferred GUI runtime exiting zero without a handoff', { skip: process.platform !== 'win32' }, t => {
+  const fixture = staticWorkerCmdFixture(t);
+  if (!fixture) return t.skip('No ASCII-only writable workspace is available for the static cmd handoff');
+  staticWorkerProbeScript(fixture.scriptPath, { ...fixture, brokenRuntime: fixture.preferred, brokenExit: 0 });
+  writeFileSync(fixture.runtimeFile, fixture.preferred + '\r\n');
+  const result = runStaticWorkerCmd(fixture.cmdPath, fixture.planPath, fixture.env);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.deepEqual(fixture.attempts(), [fixture.preferred.toLowerCase(), fixture.pathNode.toLowerCase()]);
 });
 
 test('run-update-worker.cmd falls through an unsupported or missing preferred runtime to PATH node.exe', { skip: process.platform !== 'win32' }, t => {
@@ -1779,7 +1801,7 @@ test('runUpdateWorkerCli detach honours plan.runtimeExecPath from a CJK director
   const calls = [];
   const spawnProcess = t.mock.fn((command, args, options) => {
     calls.push([command, args, options]);
-    return { pid: 4321, once: () => {}, unref };
+    return readySupervisor(4321, unref);
   });
   const exitProcess = t.mock.fn();
   const code = await runUpdateWorkerCli(scriptPath, {
@@ -1788,11 +1810,35 @@ test('runUpdateWorkerCli detach honours plan.runtimeExecPath from a CJK director
     execPath: process.execPath, spawnProcess, exitProcess, supervise: t.mock.fn(async () => 1)
   });
   assert.equal(code, 0);
-  assert.deepEqual(calls, [[runtimeExe, [scriptPath, fixture.planPath, '--supervise'], {
-    cwd: tmpdir(), detached: true, stdio: 'ignore', windowsHide: true, env: { ELECTRON_RUN_AS_NODE: '1' }
+  assert.deepEqual(calls, [[runtimeExe, [scriptPath, fixture.planPath, '--supervise-ipc'], {
+    cwd: tmpdir(), detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true, env: { ELECTRON_RUN_AS_NODE: '1' }
   }]]);
   assert.equal(unref.mock.callCount(), 1);
   assert.deepEqual(exitProcess.mock.calls.map(call => call.arguments), [[0]]);
+});
+
+test('a preferred runtime exiting before authorization falls back exactly once even with a PID', async t => {
+  const fixture = workerFixture(t);
+  const preferred = join(fixture.job, '旧版.exe');
+  writeFileSync(preferred, 'runtime');
+  detachPlan(fixture, { runtimeExecPath: preferred });
+  for (const exitCode of [0, 1, 72]) {
+    const calls = [];
+    const broken = Object.assign(new EventEmitter(), { pid: 123, send: t.mock.fn() });
+    const code = await runUpdateWorkerCli(resolve('scripts/update-worker.mjs'), {
+      planPath: fixture.planPath, platform: 'win32', env: { AGY_UPDATE_FROM_CMD: '1' },
+      exitProcess: t.mock.fn(), spawnProcess(command) {
+        calls.push(command);
+        if (command !== preferred) return readySupervisor(456, t.mock.fn());
+        queueMicrotask(() => broken.emit('exit', exitCode));
+        return broken;
+      }
+    });
+    broken.emit('message', 'ready');
+    assert.equal(code, 0);
+    assert.deepEqual(calls, [preferred, process.execPath]);
+    assert.equal(broken.send.mock.callCount(), 0);
+  }
 });
 
 test('runUpdateWorkerCli detach falls back to execPath when the plan runtime throws, exits without a pid, or is untrustworthy', async t => {
@@ -1808,7 +1854,7 @@ test('runUpdateWorkerCli detach falls back to execPath when the plan runtime thr
     const spawnProcess = t.mock.fn((command, args, options) => {
       calls.push([command, args, options]);
       if (command !== process.execPath) throw Error('blocked by security software');
-      return { pid: 777, once: () => {}, unref: t.mock.fn() };
+      return readySupervisor(777, t.mock.fn());
     });
     const exitProcess = t.mock.fn();
     const supervise = t.mock.fn(async () => 0);
@@ -1834,7 +1880,7 @@ test('runUpdateWorkerCli detach falls back to execPath when the plan runtime thr
   const noPidSpawn = t.mock.fn((command, args, options) => {
     noPidCalls.push([command, args, options]);
     if (command !== process.execPath) return { pid: 0, once: () => {} };
-    return { pid: 888, once: () => {}, unref: t.mock.fn() };
+    return readySupervisor(888, t.mock.fn());
   });
   const noPidExit = t.mock.fn();
   assert.equal(await runUpdateWorkerCli(scriptPath, {
@@ -1874,7 +1920,7 @@ test('runUpdateWorkerCli detach falls back to execPath when the plan runtime thr
     const commands = [];
     const spawnProcess = t.mock.fn(command => {
       commands.push(command);
-      return { pid: 999, once: () => {}, unref: t.mock.fn() };
+      return readySupervisor(999, t.mock.fn());
     });
     assert.equal(await runUpdateWorkerCli(scriptPath, {
       planPath: fixture.planPath, platform: 'win32', nodeVersion: '22.14.0',
@@ -1901,7 +1947,7 @@ function startUpdateWithLaunch(t, overrides = {}) {
 
 test('Windows startUpdate records the runtime path, runtime handoff file, and GUI env proxy in the plan', async t => {
   const env = { HTTPS_PROXY: 'http://127.0.0.1:7890', NO_PROXY: 'internal.example' };
-  const execPath = 'C:\\Program Files\\nodejs\\node.exe';
+  const execPath = join(parse(tmpdir()).root, 'nodejs', 'node.exe');
   const { started, plan } = startUpdateWithLaunch(t, { platform: 'win32', env, execPath });
   assert.equal((await started).status, 'preparing');
   assert.equal(plan().runtimeExecPath, execPath);
@@ -1911,7 +1957,7 @@ test('Windows startUpdate records the runtime path, runtime handoff file, and GU
 });
 
 test('Windows startUpdate keeps non-ASCII runtimes in the plan but never lets the static cmd select them', async t => {
-  const execPath = 'C:\\程序 文件\\Antigravity\\Antigravity.exe';
+  const execPath = join(tmpdir(), '程序 文件', 'Antigravity.exe');
   const { started, plan } = startUpdateWithLaunch(t, {
     platform: 'win32', env: { HTTPS_PROXY: 'http://127.0.0.1:7890' }, execPath
   });
@@ -1920,8 +1966,41 @@ test('Windows startUpdate keeps non-ASCII runtimes in the plan but never lets th
   assert.equal(existsSync(join(plan().job, 'worker-runtime.txt')), false);
 });
 
+test('Windows directly launches a Unicode runtime without PATH Node and completes the supervisor handshake', { skip: process.platform !== 'win32' }, async t => {
+  const fixture = workerFixture(t);
+  const execPath = join(fixture.job, '运行 环境', 'Antigravity.exe');
+  copyNodeExe(execPath);
+  detachPlan(fixture, { runtimeExecPath: execPath });
+  const script = join(fixture.job, 'worker.mjs');
+  writeFileSync(join(fixture.job, 'run-update-worker.cmd'), 'exit /b 1');
+  writeFileSync(script, `
+    import { runUpdateWorkerCli } from ${JSON.stringify(new URL('../lib/update-manager.mjs', import.meta.url).href)};
+    import { writeFileSync, rmSync } from 'node:fs';
+    process.exitCode = await runUpdateWorkerCli(process.argv[1], {
+      runJob: async () => { rmSync(process.argv[2]); writeFileSync(${JSON.stringify(join(fixture.job, 'done'))}, process.execPath); }
+    });
+  `);
+  const pid = await launchWindowsUpdateWorker(script, fixture.planPath, fixture.home, {
+    execPath, env: { SystemRoot: process.env.SystemRoot, PATH: fixture.job, TEMP: tmpdir() },
+    spawnProcess(command, args, options) {
+      assert.equal(command, execPath);
+      return spawn(command, args, options);
+    }
+  });
+  atomicJson(join(fixture.paths.data, 'update.lock'), { nonce: fixture.plan.lockNonce, pid });
+  atomicJson(join(fixture.job, 'worker-grant.json'), { nonce: fixture.plan.lockNonce, pid });
+  for (let i = 0; i < 100 && !existsSync(join(fixture.job, 'done')); i++) await new Promise(r => setTimeout(r, 30));
+  for (let i = 0; i < 100; i++) {
+    try { rmSync(execPath); break; } catch (error) {
+      if (error.code !== 'EPERM' && error.code !== 'EBUSY') throw error;
+      await new Promise(r => setTimeout(r, 30));
+    }
+  }
+  assert.equal(readFileSync(join(fixture.job, 'done'), 'utf8').toLowerCase(), execPath.toLowerCase());
+});
+
 test('Windows startUpdate omits envProxy when settings.json or the environment already resolves a proxy', async t => {
-  const execPath = 'C:\\Program Files\\nodejs\\node.exe';
+  const execPath = join(parse(tmpdir()).root, 'nodejs', 'node.exe');
   // 1. settings.json already enables a managed proxy, so the GUI env proxy must not be pinned
   const settingsFixture = automaticUpdateFixture(t);
   mkdirSync(settingsFixture.paths.data, { recursive: true });
@@ -1943,7 +2022,7 @@ test('Windows startUpdate omits envProxy when settings.json or the environment a
   assert.equal((await startUpdate({
     ...plainFixture.options,
     platform: 'win32',
-    env: { PATH: 'C:\\Windows' },
+    env: { PATH: tmpdir() },
     execPath,
     launch: async (_script, planPath) => { plainPlan = plainFixture.ready(planPath); return process.pid; }
   })).status, 'preparing');
@@ -1979,6 +2058,69 @@ async function listenProxy(t, tunnels, statusLine = 'HTTP/1.1 407 Proxy Authenti
   t.after(() => new Promise(done => proxy.close(done)));
   return proxy.address().port;
 }
+
+test('authenticated Windows proxy reaches CONNECT through inherited env without leaking to disk or CLI errors', async t => {
+  const auth = [];
+  const proxy = createServer();
+  proxy.on('connect', (req, socket) => {
+    auth.push(req.headers['proxy-authorization']);
+    socket.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n');
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => proxy.close(resolve)));
+  const proxyUrl = `http://privateUser:privatePass@127.0.0.1:${proxy.address().port}`;
+  const env = { HTTPS_PROXY: proxyUrl, NO_PROXY: 'internal.example' };
+  const execPath = join(parse(tmpdir()).root, 'node.exe');
+  const { fixture, started, plan } = startUpdateWithLaunch(t, { platform: 'win32', env, execPath });
+  await started;
+  const job = plan().job;
+  const planPath = join(job, 'plan.json');
+  const log = join(fixture.paths.data, 'update-worker.log');
+  const state = join(fixture.paths.data, 'update-state.json');
+  const script = join(job, 'bootstrap', 'scripts', 'update-worker.mjs');
+  assert.equal(plan().envProxy, undefined);
+  let inherited;
+  await launchWindowsUpdateWorker(script, planPath, fixture.home, {
+    env, execPath, spawnProcess(command, args, options) {
+      assert.equal(command, execPath);
+      inherited = options.env;
+      return new EventEmitter();
+    }
+  });
+  assert.equal(inherited.HTTPS_PROXY, proxyUrl);
+  assert.equal(inherited.NO_PROXY, env.NO_PROXY);
+  for (const file of [planPath, join(job, 'worker-runtime.txt'), state, log]) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /privateUser|privatePass/);
+  }
+  t.mock.method(console, 'error', message => writeFileSync(log, message));
+  t.mock.method(globalThis, 'fetch', async () => { throw Error(`failed via ${proxyUrl}`); });
+  const code = await runUpdateWorkerCli(script, {
+    platform: 'win32', planPath, env: { HTTPS_PROXY: inherited.HTTPS_PROXY, NO_PROXY: inherited.NO_PROXY },
+    awaitGrant: async () => {}, runJob: (plan, options) => runUpdateJob(plan, { ...options, retryDelayMs: 0 })
+  });
+  assert.equal(code, 1);
+  assert.ok(auth.length > 0);
+  assert.equal(auth[0], 'Basic ' + Buffer.from('privateUser:privatePass').toString('base64'));
+  for (const file of [state, log]) assert.doesNotMatch(readFileSync(file, 'utf8'), /privateUser|privatePass/);
+});
+
+test('worker redacts proxy URL userinfo before truncating state errors or logging stacks', async t => {
+  const { plan, paths, job } = updateJobPlan(t);
+  const log = join(paths.data, 'update-worker.log');
+  const state = join(paths.data, 'update-state.json');
+  const planPath = join(job, 'plan.json');
+  atomicJson(planPath, plan);
+  t.mock.method(console, 'error', message => writeFileSync(log, message));
+  const fetcher = async () => { throw Error(`failed via socks5h://privateUser:${'privatePass'.repeat(21)}@localhost`); };
+  assert.equal(await runUpdateWorkerCli('worker.mjs', {
+    planPath, awaitGrant: async () => {}, runJob: plan => runUpdateJob(plan, { fetcher, retryDelayMs: 0 })
+  }), 1);
+  for (const file of [state, log]) {
+    const text = readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /privateUser|privatePass/);
+    assert.match(text, /redacted/);
+  }
+});
 
 test('runUpdateJob applies the plan envProxy through a real CONNECT proxy while worker NO_PROXY and settings.json keep precedence', async t => {
   const { plan, paths } = updateJobPlan(t);
