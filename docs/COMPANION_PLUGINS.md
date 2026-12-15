@@ -141,8 +141,9 @@ Agy Powertools 鼓励社区围绕 Antigravity 2.0 生态开发轻量、可独立
 - `runtime` 在协议 v1 中固定为 `"node"`；`entry` 必须是插件目录内的相对 `.mjs` / `.cjs` / `.js` 文件（不允许绝对路径、`..` 或符号链接）。
 - **显式信任开关（默认不执行）**：Powertools 发现 `subagent-adapter.json` 后**不会**自动探测或运行适配器。用户必须在 **设置 -> 高级功能 -> 插件的插件** 中手动开启该插件卡片弹窗里的「启用为子智能体后端」开关（保存在本机 `trustedCompanionAdapters`，且不会随设置导出/导入或 WebDAV 跨设备同步）后，该适配器才会以 `mod:<id>::default` / `mod:<id>::<model>` 目标出现在子智能体模型选择器和 MCP 工具中。
 - **进程隔离与权限上限**：Powertools 以 `shell: false`、`ELECTRON_RUN_AS_NODE=1` 启动 Node 子进程，剔除 `ANTIGRAVITY_*` / `AGY_POWERTOOLS_*` / `AGY_SWITCH_*` / `NODE_OPTIONS` 等内部环境变量，并在执行前将请求的 `permission` 严格钳制在用户全局上限与适配器声明的 `capabilities.permissions` 交集之内。
+- **额度展示（可选）**：`capabilities.quota` 为可选布尔字段（默认 `false`）。声明为 `true` 的**已信任**适配器可以实现 `action: "quota"`（见下文），把剩余额度以 pill 形式渲染到右侧概览的「当前额度」卡片中。
 
-#### NDJSON Stdio 协议 (`probe` / `run`)
+#### NDJSON Stdio 协议 (`probe` / `run` / `quota`)
 
 Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一行 JSON 请求后立即关闭 `stdin`：
 
@@ -166,6 +167,13 @@ Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一�
        - 字段约定：`inputTokens` 须包含 `cachedInputTokens`（即总输入 Token，`cachedInputTokens <= inputTokens`），`done` 事件同样支持可选携带 `usage` 与 `lastUsage`。
      - `{"type":"done","text":"最终回答","sessionId":"cur_123","model":"claude-sonnet-4","resumeCommand":"cursor-agent --resume cur_123"}`
      - 异常时输出 `{"type":"error","code":"auth-required","message":"Please sign in first"}` 并以非 0 码退出。
+3. **`quota` 额度请求**（仅限 `capabilities.quota: true` 且已信任的适配器；4 秒超时，60 秒缓存，`stdout` 上限 `128 KiB`）。当「概览显示账号额度」开启时，Powertools 会主动调用，并在该适配器的子智能体任务完成后强制刷新：
+   - `stdin`: `{"protocolVersion":1,"action":"quota","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli"}`
+   - `stdout` 输出单行 JSON（`available` 不为 `true` 时视为不可用，整行忽略）：
+     ```json
+     {"available":true,"label":"CodeBuddy","pills":[{"id":"monthly","window":"monthly","label":"月","labelEn":"mo","remainingFraction":0.33,"usedCredits":240,"totalCredits":360,"resetsAt":1767225600,"detail":"已用 240 / 360 credits","tone":"warning"}]}
+     ```
+   - 字段说明：`label` 为卡片中的行名；`pills` 最多 4 个，每个 pill 会被规范化为 `{ id, window, label, labelEn, remainingFraction, usedCredits, totalCredits, resetsAt, detail, tone }`。`id` 与 `remainingFraction`（`0..1`，超出会被截断）为必填，缺失该 pill 即被丢弃；`window` 可取 `5h` / `weekly` / `monthly`（分别显示为 `5h`、`周`/`7d`、`月`/`mo`），其他值视为自定义窗口并用 `label` / `labelEn` 作为短标签；`resetsAt` 为 Unix 秒或 ISO 时间字符串；`detail` 会出现在 tooltip 中；`tone` 可取 `ok` / `warning` / `critical`，缺省按剩余比例推导。所有文本字段都会被截断并拒绝包含控制字符的内容。
 
 #### 最小可运行适配器骨架 (`adapter.mjs`)
 
@@ -328,8 +336,9 @@ Regular file only (`<= 32 KiB`), no symlinks, entry strictly contained inside yo
 - **Explicit opt-in trust (zero auto-execution)**: Powertools never probes or runs an adapter automatically on discovery. Users must explicitly enable **Enable as subagent backend** inside the plugin's popover under **Settings -> Advanced -> Plugins for Powertools**. Trust is stored locally in `trustedCompanionAdapters` and excluded from settings export/import and WebDAV sync.
 - **Target naming**: Once trusted, the adapter appears in the Subagents model picker and MCP tools as `mod:<id>::default` and `mod:<id>::<model>`.
 - **Subprocess isolation & permission clamping**: Powertools launches the adapter with `shell: false`, `ELECTRON_RUN_AS_NODE=1`, scrubs `ANTIGRAVITY_*` / `AGY_POWERTOOLS_*` / `AGY_SWITCH_*` / `NODE_OPTIONS` environment variables, and clamps every run's `permission` to the intersection of the user's configured ceiling and `capabilities.permissions`.
+- **Quota display (optional)**: `capabilities.quota` is an optional boolean field (default `false`). A **trusted** adapter that declares `true` may implement `action: "quota"` (see below) to render its remaining quota as pills in the **Quota** card of the right-hand Overview.
 
-#### NDJSON Stdio Contract (`probe` / `run`)
+#### NDJSON Stdio Contract (`probe` / `run` / `quota`)
 
 Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`, and closes `stdin`:
 
@@ -343,3 +352,10 @@ Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`
      - Top-level token fields on `usage` (or nested `usage: { ... }` on `usage` / `done`) represent **cumulative** token usage for the run.
      - Multi-step tool-calling adapters should also emit optional `lastUsage` (alias `contextUsage`) with the **latest single-step LLM call** usage so Powertools computes `contextWindow.usedTokens` and cache hit rate from the current prompt window rather than cumulative totals (when omitted, Powertools falls back to cumulative `usage.inputTokens`, or `totalTokens` if `inputTokens` is `0`).
      - `inputTokens` MUST include `cachedInputTokens` (total input tokens, with `cachedInputTokens <= inputTokens`) so `newInputTokens` and `cacheHitPercent` remain accurate.
+3. **`quota`** (only for trusted adapters with `capabilities.quota: true`; 4s timeout, cached 60s, `stdout` capped at `128 KiB`). Powertools calls it when **Show quota in Overview** is enabled and force-refreshes after a subagent task backed by this adapter completes:
+   - `stdin`: `{"protocolVersion":1,"action":"quota","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli"}`
+   - `stdout`: single JSON object (ignored entirely unless `available` is `true`):
+     ```json
+     {"available":true,"label":"CodeBuddy","pills":[{"id":"monthly","window":"monthly","label":"Month","labelEn":"mo","remainingFraction":0.33,"usedCredits":240,"totalCredits":360,"resetsAt":1767225600,"detail":"240 / 360 credits used","tone":"warning"}]}
+     ```
+   - Fields: `label` is the row name shown in the card; `pills` is capped at 4 and each pill is normalized to `{ id, window, label, labelEn, remainingFraction, usedCredits, totalCredits, resetsAt, detail, tone }`. `id` and `remainingFraction` (`0..1`, clamped) are required, otherwise the pill is dropped; `window` may be `5h` / `weekly` / `monthly` (rendered as `5h`, `周`/`7d`, and `月`/`mo`) or any custom value, in which case `label` / `labelEn` is used as the short caption; `resetsAt` is Unix seconds or an ISO timestamp; `detail` is surfaced in the tooltip; `tone` may be `ok` / `warning` / `critical` and defaults to a value derived from the remaining fraction. All text fields are truncated and any value containing control characters is rejected.
