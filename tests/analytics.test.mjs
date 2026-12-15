@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -1765,7 +1767,7 @@ test('SQLite analytics cache updates only dirty conversations incrementally with
   assert.equal(readSqliteArchiveCache(pluginDir).length, 26);
 });
 
-test('first startup after upgrade auto-migrates legacy JSON caches (including forked duplicate request IDs and empty profiles) to SQLite and removes legacy files', async t => {
+test('first startup after upgrade auto-migrates legacy JSON caches (including forked duplicate request IDs and empty profiles) to SQLite and backs up legacy files', async t => {
   const profile = mkdtempSync(join(tmpdir(), 'agy-upgrade-migrate-'));
   const emptyProfile = mkdtempSync(join(tmpdir(), 'agy-upgrade-empty-'));
   t.after(() => {
@@ -1805,7 +1807,7 @@ test('first startup after upgrade auto-migrates legacy JSON caches (including fo
     makeEvt('deleted-fork', 'shared-req-1')
   ]));
 
-  // First boot after upgrade migrates both legacy JSON files to SQLite and removes legacy JSON files
+  // First boot after upgrade migrates both legacy JSON files to SQLite and backs up legacy JSON files
   const migrated = usageDashboard(profile, options);
   await flushPendingAnalyticsWrites({ timeoutMs: 0 });
   assert.equal(migrated.totalRequests, 1); // deduplicated in dashboard output
@@ -1841,7 +1843,7 @@ test('first startup after upgrade auto-migrates legacy JSON caches (including fo
   assert.equal(usageDashboard(profile, options).totalRequests, 1);
   assert.deepEqual(readSqliteArchiveCache(pluginDir).map(r => r.conversationId).sort(), ['deleted-fork', 'fork-a', 'fork-b']);
 
-  // Empty conversations profile with leftover legacy db-events-cache.json cleans up legacy JSON on first scan
+  // Empty conversations profile with leftover legacy db-events-cache.json backs up legacy JSON on first scan
   const emptyPluginDir = join(emptyProfile, 'plugin_data', 'agy-powertools');
   mkdirSync(emptyPluginDir, { recursive: true });
   const emptyLegacyDbJson = join(emptyPluginDir, 'db-events-cache.json');
@@ -2247,6 +2249,128 @@ test('rebuilding a corrupt DB preserves a journal that became active during the 
   const writing = writeDbEventsSqliteAsync(db, 4, [['past.db', { stamp: 'test', events }]], null);
   await new Promise(resolve => setImmediate(resolve));
   writeFileSync(db + '-journal', 'in use');
-  assert.ok((await writing).wrote);
+  await assert.rejects(writing, /changed/);
+  assert.equal(readFileSync(db, 'utf8'), 'not sqlite');
   assert.equal(readFileSync(db + '-journal', 'utf8'), 'in use');
+});
+
+test('newer schemas are preserved during downgrade, even if the known tables are missing', t => {
+  const { db, archive, dir, event, scan } = cacheFixture(t);
+  const base = writeUsageArchiveSqliteSync(archive, [event], null).committedMap;
+  writeDbEventsSqliteSync(db, 4, [], null);
+  for (const path of [db, archive]) {
+    const conn = new DatabaseSync(path);
+    try {
+      conn.exec("UPDATE meta SET value = '99' WHERE key = 'version'; CREATE TABLE future(value TEXT);");
+      conn.exec(path === db ? 'DROP TABLE cached_events' : 'DROP TABLE archive_events');
+    } finally { conn.close(); }
+  }
+  const before = [db, archive].map(path => readFileSync(path));
+  const legacy = join(dir, 'usage-history-cache.json');
+  writeFileSync(legacy, JSON.stringify([event]));
+  assert.equal(readDbEventsSqlite(db, 4).status, 'unsupported');
+  assert.equal(readUsageArchiveSqlite(archive).status, 'unsupported');
+  assert.throws(() => writeUsageArchiveSqliteSync(archive, [], base, { fullReplace: true }), /changed/);
+  assert.throws(() => writeDbEventsSqliteSync(db, 4, [], null), /changed/);
+  assert.equal(scan({ force: true }).requests[0].id, event.id);
+  assert.deepEqual([db, archive].map(path => readFileSync(path)), before);
+  assert.ok(existsSync(legacy));
+});
+
+test('a runtime without SQLite reads migration backups without changing them or SQLite', t => {
+  const { profile, dir, archive, event, scan } = cacheFixture(t);
+  const legacy = join(dir, 'usage-history-cache.json');
+  const oldDb = join(dir, 'db-events-cache.json');
+  writeFileSync(legacy, JSON.stringify([event]));
+  writeFileSync(oldDb, JSON.stringify({ version: 4, files: {} }));
+  scan();
+  const backup = legacy + '.migrated.bak';
+  assert.ok(existsSync(oldDb + '.migrated.bak'));
+  const before = readFileSync(archive);
+  const script = `
+    import { usageDashboard } from ${JSON.stringify(new URL('../lib/analytics.mjs', import.meta.url).href)};
+    import { hasAnalyticsSqlite } from ${JSON.stringify(new URL('../lib/analytics-cache-store.mjs', import.meta.url).href)};
+    if (hasAnalyticsSqlite) process.exit(1);
+    console.log(JSON.stringify(usageDashboard(process.argv[1], { includeCli: false }).requests.map(r => r.id)));
+  `;
+  const output = execFileSync(process.execPath, ['--no-experimental-sqlite', '--input-type=module', '-e', script, profile]);
+  assert.deepEqual(JSON.parse(output), [event.id]);
+  assert.equal(readFileSync(backup, 'utf8'), JSON.stringify([event]));
+  assert.deepEqual(readFileSync(archive), before);
+});
+
+test('corrupt history without legacy JSON is backed up before recovery', t => {
+  const { archive, dir, scan } = cacheFixture(t);
+  writeFileSync(archive, 'unreadable archive');
+  assert.equal(readUsageArchiveSqlite(archive).status, 'corrupt');
+  scan();
+  const backups = readdirSync(dir).filter(name => name.endsWith('.corrupt.bak'));
+  assert.equal(backups.length, 1);
+  assert.equal(readFileSync(join(dir, backups[0]), 'utf8'), 'unreadable archive');
+  assert.deepEqual(readUsageArchiveSqlite(archive).records, []);
+  assert.ok(!existsSync(join(dir, 'usage-history-cache.json')));
+});
+
+// The child holds the same starting snapshot as the parent until the parent
+// commits. This forces the losing interleaving without relying on a timer.
+for (const mode of ['missing', 'older', 'corrupt', 'ok']) {
+  test(`two processes racing a synchronous ${mode} archive rebuild keep both histories`, { timeout: 15000 }, async t => {
+    const { archive, event, dir } = cacheFixture(t);
+    if (mode === 'corrupt') writeFileSync(archive, 'corrupt data');
+    if (mode === 'older' || mode === 'ok') {
+      writeUsageArchiveSqliteSync(archive, [event], null);
+      if (mode === 'older') {
+        const conn = new DatabaseSync(archive);
+        try { conn.exec("UPDATE meta SET value = '0' WHERE key = 'version'"); } finally { conn.close(); }
+      }
+    }
+    const source = `
+      import { readUsageArchiveSqlite, writeUsageArchiveSqliteSync } from ${JSON.stringify(new URL('../lib/analytics-cache-store.mjs', import.meta.url).href)};
+      const path = process.argv[1];
+      const start = readUsageArchiveSqlite(path);
+      process.send(start.status);
+      process.once('message', row => {
+        writeUsageArchiveSqliteSync(path, [row], start.committedMap, { fullReplace: true, mergeOnConflict: true });
+      });
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', source, archive], {
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc']
+    });
+    t.after(() => { if (child.exitCode == null) child.kill(); });
+    const closed = once(child, 'close');
+    assert.equal((await once(child, 'message'))[0], mode);
+    const start = readUsageArchiveSqlite(archive);
+    writeUsageArchiveSqliteSync(archive, [event], start.committedMap, { fullReplace: true });
+    child.send({ ...event, id: 'other' });
+    assert.equal((await closed)[0], 0);
+    assert.deepEqual(readUsageArchiveSqlite(archive).records.map(r => r.id).sort(), ['old', 'other']);
+    if (mode === 'corrupt') assert.equal(readdirSync(dir).filter(n => n.endsWith('.corrupt.bak')).length, 1);
+  });
+}
+
+test('corrupt repair rechecks file identity after yielding to a competing process', async t => {
+  const { archive, event } = cacheFixture(t);
+  writeFileSync(archive, 'corrupt');
+  const rows = Array.from({ length: 5001 }, (_, i) => ({ ...event, id: String(i) }));
+  const repair = writeUsageArchiveSqliteAsync(archive, rows, readUsageArchiveSqlite(archive).committedMap);
+  await new Promise(resolve => setImmediate(resolve));
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { writeUsageArchiveSqliteSync } from ${JSON.stringify(new URL('../lib/analytics-cache-store.mjs', import.meta.url).href)};
+    writeUsageArchiveSqliteSync(process.argv[1], [${JSON.stringify(event)}], null);
+  `, archive]);
+  await assert.rejects(repair, /changed/);
+  assert.deepEqual(readUsageArchiveSqlite(archive).records, [event]);
+});
+
+test('migration backup restores deleted sessions after corruption but stays dormant for valid SQLite', t => {
+  const { archive, dir, event, scan } = cacheFixture(t);
+  const legacy = join(dir, 'usage-history-cache.json');
+  writeFileSync(legacy, JSON.stringify([event]));
+  scan();
+  writeSqliteArchiveCache(dir, []);
+  assert.deepEqual(scan({ force: true }).requests, []);
+  writeFileSync(archive, 'damaged');
+  assert.deepEqual(scan({ force: true }).requests, [event]);
+  assert.deepEqual(readUsageArchiveSqlite(archive).records, [event]);
+  assert.equal(readFileSync(legacy + '.migrated.bak', 'utf8'), JSON.stringify([event]));
 });
