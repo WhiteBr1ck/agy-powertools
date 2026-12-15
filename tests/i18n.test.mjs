@@ -4442,7 +4442,12 @@ test('native zh-CN/zh-TW localization resolves Type/Requests conflicts, scopes a
   const btnWeekly = makeText('Weekly', tabButton);
   const btnLatest = makeText('Latest', tabButton);
 
-  const nodes = [typeVerbNode, typeNounNode, plainPlan, plainWeekly, plainLatest, btnPlan, btnWeekly, btnLatest];
+  const headingEl = makeEl('h3');
+  const headingWeekly = makeText('Weekly', headingEl);
+  const optionEl = makeEl('div', 'option');
+  const optionSystem = makeText('System', optionEl);
+
+  const nodes = [typeVerbNode, typeNounNode, plainPlan, plainWeekly, plainLatest, btnPlan, btnWeekly, btnLatest, headingWeekly, optionSystem];
   const doc = {
     nodeType: 9,
     body: makeEl('body'),
@@ -4465,13 +4470,22 @@ test('native zh-CN/zh-TW localization resolves Type/Requests conflicts, scopes a
   assert.equal(typeVerbNode.nodeValue, '键入');
   assert.equal(typeNounNode.nodeValue, '类型');
 
-  // Ambiguous bare words stay untouched in plain text, translate inside controls
+  // Ambiguous bare words stay untouched in plain text, translate inside controls/headings/options
   assert.equal(plainPlan.nodeValue, 'Plan');
   assert.equal(plainWeekly.nodeValue, 'Weekly');
   assert.equal(plainLatest.nodeValue, 'Latest');
   assert.equal(btnPlan.nodeValue, '套餐');
   assert.equal(btnWeekly.nodeValue, '周配额');
   assert.equal(btnLatest.nodeValue, '跳到最新');
+  assert.equal(headingWeekly.nodeValue, '周配额');
+  assert.equal(optionSystem.nodeValue, '跟随系统');
+
+  // Non-Chinese locales are NOT blocked by zhControlOnlyLabels in static DOM elements
+  context.__agyLocalePack = getLocalePack('fr');
+  context.__agyLocalization.apply('fr', true);
+  assert.equal(plainWeekly.nodeValue, getLocalePack('fr').entries.Weekly);
+  assert.equal(plainPlan.nodeValue, getLocalePack('fr').entries.Plan);
+  context.__agyLocalePack = null;
 
   context.__agyLocalization.apply('zh-TW', true);
   assert.equal(typeVerbNode.nodeValue, '鍵入');

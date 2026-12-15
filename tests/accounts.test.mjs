@@ -808,6 +808,7 @@ test('AccountSwitcher, Quotas, and Settings implement master switch risk warning
   assert.equal(popText.includes('刷新全部额度'), false);
   assert.equal(popText.includes('切换账号'), false);
   assert.equal(popText.includes('5H 限额'), false);
+  assert.equal(popText.includes('5 小时限额'), false);
   assert.equal(popText.includes('实时同步'), false);
   assert.equal(popText.includes('已重置'), false);
   assert.equal(listUi.find(swTree, 'agy-account-row-acct-3').props.disabled, true);
