@@ -1,0 +1,120 @@
+{
+  "manifestVersion": 2,
+  "id": "agy-powertools",
+  "name": "Agy Powertools",
+  "version": "0.1.0",
+  "description": "Orca 版 Agy Powertools：本地用量、上下文遥测与界面增强。",
+  "engines": {
+    "orca": ">=1.4.310"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "dashboard",
+        "title": "Powertools",
+        "icon": "gauge",
+        "entry": "panels/dashboard/index.html",
+        "ui": "html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "dashboard.summary",
+        "title": "Powertools：显示用量摘要"
+      },
+      {
+        "id": "ui.toggleCompact",
+        "title": "Powertools：切换紧凑界面"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "quota",
+        "text": "Token --",
+        "icon": "gauge",
+        "tooltip": "Agy Powertools：本地用量",
+        "command": "dashboard.summary"
+      },
+      {
+        "id": "ui",
+        "text": "界面",
+        "icon": "layers",
+        "tooltip": "Powertools 界面：注入器状态",
+        "command": "ui.toggleCompact"
+      }
+    ],
+    "themes": [
+      {
+        "id": "powertools-graphite",
+        "title": "Powertools 石墨（深色）",
+        "path": "themes/powertools-graphite.json"
+      },
+      {
+        "id": "powertools-paper",
+        "title": "Powertools 纸张（浅色）",
+        "path": "themes/powertools-paper.json"
+      }
+    ],
+    "terminalThemes": [
+      {
+        "id": "powertools-graphite",
+        "title": "Powertools 石墨（深色）",
+        "path": "terminal/powertools-graphite.json"
+      },
+      {
+        "id": "powertools-paper",
+        "title": "Powertools 纸张（浅色）",
+        "path": "terminal/powertools-paper.json"
+      }
+    ],
+    "settings": [
+      {
+        "key": "refreshSeconds",
+        "title": "刷新间隔（秒）",
+        "description": "状态栏与面板的自动刷新间隔。",
+        "type": "integer",
+        "default": 15,
+        "minimum": 5,
+        "maximum": 300
+      },
+      {
+        "key": "language",
+        "title": "语言",
+        "description": "面板语言；自动跟随 Orca。",
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "zh-CN", "en"],
+        "enumLabels": ["自动", "简体中文", "English"]
+      },
+      {
+        "key": "currency",
+        "title": "显示币种",
+        "description": "估算费用的显示币种。",
+        "type": "string",
+        "default": "USD",
+        "enum": ["USD", "CNY"],
+        "enumLabels": ["USD（$）", "CNY（¥）"]
+      },
+      {
+        "key": "usdToCny",
+        "title": "USD → CNY 汇率",
+        "description": "仅当币种为 CNY 时使用。",
+        "type": "number",
+        "default": 7.2,
+        "minimum": 0.01,
+        "maximum": 100
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

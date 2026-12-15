@@ -1,0 +1,299 @@
+/*
+ * Powertools UI tweaks, injected over local CDP.
+ * Every rule is gated by data-powertools-* attributes on <html>, so removing the
+ * injector leaves Orca exactly as it was.
+ *
+ * Configurable values arrive as CSS custom properties from ui-inject.mjs:
+ *   --pt-compact-font-size / --pt-compact-line-height / --pt-compact-gap /
+ *   --pt-compact-paragraph-gap
+ *   --pt-bubble-color / --pt-bubble-opacity / --pt-bubble-border / --pt-bubble-text
+ *   --pt-beam-a/b/c / --pt-beam-speed / --pt-beam-width
+ *   --pt-sidebar-a/b/c
+ */
+
+@property --pt-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+/* ---- compact transcript ------------------------------------------------- */
+
+html[data-powertools-compact="on"] .native-chat-appearance {
+  --chat-font-size: var(--pt-compact-font-size, 13px) !important;
+  --chat-line-height: var(--pt-compact-line-height, 1.3) !important;
+  --chat-prose-line-height: var(--pt-compact-line-height, 1.3) !important;
+}
+
+html[data-powertools-compact="on"]
+  .native-chat-appearance
+  :is(.native-chat-markdown, textarea, [contenteditable="true"]) {
+  font-weight: var(--pt-compact-font-weight, 400) !important;
+}
+
+html[data-powertools-compact="on"] .native-chat-appearance :is(code, pre) {
+  font-size: var(--pt-compact-code-font-size, 12px) !important;
+}
+
+html[data-powertools-compact="on"] [data-native-chat-transcript-column] {
+  gap: var(--pt-compact-gap, 4px) !important;
+}
+
+html[data-powertools-compact="on"] [data-native-chat-transcript-column] > * {
+  gap: var(--pt-compact-gap, 4px) !important;
+}
+
+html[data-powertools-compact="on"] .native-chat-transcript-inset {
+  padding-top: 14px !important;
+  padding-bottom: 20px !important;
+}
+
+html[data-powertools-compact="on"] [data-native-chat-message-author] {
+  margin-top: calc(var(--pt-compact-gap, 4px) * -0.5) !important;
+}
+
+html[data-powertools-compact="on"] .native-chat-markdown p {
+  margin-top: var(--pt-compact-paragraph-gap, 0.25em) !important;
+  margin-bottom: var(--pt-compact-paragraph-gap, 0.25em) !important;
+}
+
+html[data-powertools-compact="on"] .native-chat-markdown ul,
+html[data-powertools-compact="on"] .native-chat-markdown ol {
+  margin-top: var(--pt-compact-paragraph-gap, 0.2em) !important;
+  margin-bottom: var(--pt-compact-paragraph-gap, 0.2em) !important;
+}
+
+/* ---- user message bubble ------------------------------------------------ */
+
+html[data-powertools-bubble="on"]
+  [data-native-chat-message-author="user"]
+  [class*="bg-chat-user-surface"] {
+  max-width: 88% !important;
+  border-radius: 14px !important;
+  border-color: var(--pt-bubble-border, transparent) !important;
+  color: var(--pt-bubble-text, #ffffff) !important;
+  background: linear-gradient(
+    135deg,
+    color-mix(
+      in srgb,
+      var(--pt-bubble-color, #2563eb) var(--pt-bubble-opacity, 35%),
+      transparent
+    ),
+    color-mix(
+      in srgb,
+      var(--pt-bubble-color, #2563eb) calc(var(--pt-bubble-opacity, 35%) * 0.65),
+      transparent
+    )
+  ) !important;
+  box-shadow:
+    0 4px 18px color-mix(in srgb, var(--pt-bubble-color, #2563eb) 35%, transparent),
+    0 0 0 1px var(--pt-bubble-border, transparent) !important;
+}
+
+html[data-powertools-bubble="on"]
+  [data-native-chat-message-author="user"]
+  [class*="bg-chat-user-surface"]
+  * {
+  color: var(--pt-bubble-text, #ffffff) !important;
+}
+
+html[data-powertools-bubble="on"]
+  [data-native-chat-message-author="user"]
+  [class*="bg-chat-user-surface"]
+  a {
+  color: var(--pt-bubble-text, #ffffff) !important;
+  text-decoration: underline;
+}
+
+html[data-powertools-bubble="on"]
+  [data-native-chat-message-author="user"]
+  [class*="bg-chat-user-surface"]
+  :is(code, pre) {
+  color: var(--pt-bubble-text, #ffffff) !important;
+  background: rgb(255 255 255 / 16%) !important;
+  border-radius: 4px;
+}
+
+/* ---- composer beam while the person types -------------------------------- */
+
+html[data-powertools-composer="on"] .native-chat-composer-card {
+  position: relative;
+  /* The card sets [contain:paint], which clips the outer beam. Keep layout and
+     style containment, but let the outer ring paint. */
+  contain: layout style !important;
+  overflow: visible !important;
+}
+
+html[data-powertools-composer="on"][data-powertools-composer-typing="on"]
+  .native-chat-composer-card {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--pt-beam-a, #7c9cff) 45%, transparent),
+    0 0 20px color-mix(in srgb, var(--pt-beam-b, #c084fc) 22%, transparent) !important;
+}
+
+html[data-powertools-composer="on"][data-powertools-composer-typing="on"]
+  .native-chat-composer-card::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--pt-beam-width, 2px) * -1);
+  z-index: 1;
+  padding: var(--pt-beam-width, 2px);
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--pt-angle),
+    transparent 0deg,
+    var(--pt-beam-a, #7c9cff) 40deg,
+    var(--pt-beam-b, #c084fc) 80deg,
+    var(--pt-beam-c, #22d3ee) 120deg,
+    transparent 170deg 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--pt-beam-a, #7c9cff) 70%, transparent));
+  animation: pt-spin calc(3.5s / var(--pt-beam-speed, 1)) linear infinite;
+  pointer-events: none;
+}
+
+html[data-powertools-composer="on"][data-powertools-composer-typing="on"][data-powertools-composer-idle="on"][data-powertools-beam-idle-fade="on"]
+  .native-chat-composer-card::before {
+  opacity: 0.18;
+}
+
+@keyframes pt-spin {
+  to {
+    --pt-angle: 360deg;
+  }
+}
+
+/* ---- sidebar running-session beam --------------------------------------- */
+
+html[data-powertools-sidebar="on"] [data-sidebar-content-shell],
+html[data-powertools-sidebar="on"]
+  [data-testid="sortable-tab"][data-agent-activity-status],
+html[data-powertools-sidebar="on"]
+  [data-worktree-card-surface][data-worktree-card-active] {
+  position: relative;
+}
+
+/* The running session card in Orca's left sidebar is the active workspace card
+   ([data-worktree-card-active]); the chat tab is the other session surface. */
+html[data-powertools-sidebar="on"][data-powertools-sidebar-style="sweep"]
+  [data-testid="sortable-tab"][data-agent-activity-status="working"]::after,
+html[data-powertools-sidebar="on"][data-powertools-sidebar-style="sweep"]
+  body:has([data-agent-activity-status="working"])
+  [data-worktree-card-surface][data-worktree-card-active]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 1px;
+  border-radius: inherit;
+  background: linear-gradient(
+    112deg,
+    transparent 12%,
+    var(--pt-sidebar-a, #7c9cff) 44%,
+    var(--pt-sidebar-b, #c084fc) 56%,
+    transparent 88%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: pt-sweep 2.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Pulse inner: an inset ring and glow. */
+html[data-powertools-sidebar="on"][data-powertools-sidebar-style="pulse-inner"]
+  [data-testid="sortable-tab"][data-agent-activity-status="working"]::after,
+html[data-powertools-sidebar="on"][data-powertools-sidebar-style="pulse-inner"]
+  body:has([data-agent-activity-status="working"])
+  [data-worktree-card-surface][data-worktree-card-active]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 2px var(--pt-sidebar-a, #7c9cff),
+    inset 0 0 34px color-mix(in srgb, var(--pt-sidebar-b, #c084fc) 35%, transparent);
+  animation: pt-pulse 2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Pulse outside: an outer halo plus an inset ring for clipped cards. */
+html[data-powertools-sidebar="on"][data-powertools-sidebar-style="pulse-outside"]
+  [data-testid="sortable-tab"][data-agent-activity-status="working"]::after,
+html[data-powertools-sidebar="on"][data-powertools-sidebar-style="pulse-outside"]
+  body:has([data-agent-activity-status="working"])
+  [data-worktree-card-surface][data-worktree-card-active]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow:
+    0 0 0 2px var(--pt-sidebar-a, #7c9cff),
+    0 0 26px color-mix(in srgb, var(--pt-sidebar-b, #c084fc) 45%, transparent),
+    inset 0 0 0 1px var(--pt-sidebar-a, #7c9cff);
+  animation: pt-pulse 2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Waiting / attention uses amber, like the original plugin. */
+html[data-powertools-sidebar="on"]
+  [data-agent-activity-status="waiting"],
+html[data-powertools-sidebar="on"]
+  [data-agent-activity-status="attention"] {
+  --pt-sidebar-a: #f59e0b;
+  --pt-sidebar-b: #fbbf24;
+}
+
+html[data-powertools-sidebar="on"]
+  body:has([data-agent-activity-status="waiting"])
+  [data-worktree-card-surface][data-worktree-card-active]::after,
+html[data-powertools-sidebar="on"]
+  body:has([data-agent-activity-status="attention"])
+  [data-worktree-card-surface][data-worktree-card-active]::after {
+  background: linear-gradient(
+    112deg,
+    transparent 12%,
+    #f59e0b 44%,
+    #fbbf24 56%,
+    transparent 88%
+  );
+  box-shadow:
+    inset 0 0 0 2px #f59e0b,
+    inset 0 0 34px rgb(245 158 11 / 35%);
+}
+
+@keyframes pt-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(110%);
+  }
+}
+
+@keyframes pt-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-powertools-composer="on"][data-powertools-composer-typing="on"]
+    .native-chat-composer-card::before,
+  html[data-powertools-sidebar="on"]
+    [data-testid="sortable-tab"][data-agent-activity-status="working"]::after,
+  html[data-powertools-sidebar="on"]
+    body:has([data-agent-activity-status="working"])
+    [data-worktree-card-surface][data-worktree-card-active]::after {
+    animation: none;
+  }
+}
