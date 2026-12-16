@@ -2467,3 +2467,31 @@ test('Issue #534: an unreadable settings file never gets overwritten with defaul
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('sshBin setting defaults to empty, trims valid values, rejects invalid inputs, and is non-portable (#672)', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-sshbin-'));
+  try {
+    assert.equal(DEFAULT_SETTINGS.sshBin, '');
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has('sshBin'), true);
+    const store = createSettingsStore(directory);
+    assert.equal(store.get().sshBin, '');
+    store.set({ sshBin: '  ssh.exe  ' });
+    assert.equal(store.get().sshBin, 'ssh.exe');
+    store.set({ sshBin: 'C:\\Windows\\System32\\OpenSSH\\ssh.exe' });
+    assert.equal(store.get().sshBin, 'C:\\Windows\\System32\\OpenSSH\\ssh.exe');
+    for (const bad of ['-oProxyCommand=calc', 'bad\nbin', 'x'.repeat(513), 123, null]) {
+      assert.throws(() => store.set({ sshBin: bad }), /设置/);
+    }
+    const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.21.0' });
+    assert.equal(Object.hasOwn(exported.settings, 'sshBin'), false);
+    const imported = sanitizeImportedSettings({
+      format: SETTINGS_EXPORT_FORMAT,
+      schemaVersion: 1,
+      settings: { compact: false, sshBin: '/usr/bin/ssh' }
+    });
+    assert.equal(Object.hasOwn(imported.patch, 'sshBin'), false);
+    assert.ok(imported.skippedKeys.includes('sshBin'));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

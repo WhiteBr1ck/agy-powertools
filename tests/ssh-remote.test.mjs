@@ -10,6 +10,7 @@ import {
   validateSshDestination,
   parseSshWindowTitle,
   resolveSshWindowConfig,
+  resolveSshCommand,
   resolveRemotePosixPath,
   buildRemoteWorkerCode,
   buildShellBootstrap,
@@ -1540,3 +1541,133 @@ for (const [failure, pattern] of [['crash', /exit 42/], ['auth', /免密认证�
     await Promise.all(replies);
   });
 }
+
+test('resolveSshCommand prioritizes env over sshBin, converts WSL ssh.exe and configFile paths, supports hot reset, and hints on WSL failure (#672)', async () => {
+  const customMounts = 'C:\\134 /mnt/c 9p rw,dirsync,noatime,aname=drvfs;path=C:\\;symlinkroot=/mnt/ 0 0\n';
+  const winOpenSsh = '/mnt/c/Windows/System32/OpenSSH/ssh.exe';
+  const winCfgPosix = '/mnt/c/Users/dev/.ssh/custom_cfg';
+  const fakeExists = p => p === winOpenSsh || p === winCfgPosix;
+  const fakeRunSpawn = (cmd, args) => {
+    if (cmd === 'wslpath' && args[0] === '-u') {
+      if (args[1] === 'C:\\Windows\\System32\\OpenSSH\\ssh.exe') return { status: 0, stdout: `${winOpenSsh}\n` };
+      if (args[1] === 'C:\\Users\\dev\\.ssh\\custom_cfg') return { status: 0, stdout: `${winCfgPosix}\n` };
+    }
+    if (cmd === 'wslpath' && args[0] === '-w' && args[1] === winCfgPosix) {
+      return { status: 0, stdout: 'C:\\Users\\dev\\.ssh\\custom_cfg\n' };
+    }
+    return { status: 1, stdout: '' };
+  };
+
+  // Precedence: ANTIGRAVITY_SSH_BIN > customBin > platform default
+  assert.equal(resolveSshCommand({
+    platform: 'linux', wsl: true,
+    env: { ANTIGRAVITY_SSH_BIN: 'C:\\Windows\\System32\\OpenSSH\\ssh.exe' },
+    customBin: '/usr/bin/ssh', exists: fakeExists, runSpawn: fakeRunSpawn, readProcMounts: () => customMounts
+  }), winOpenSsh);
+  assert.equal(resolveSshCommand({
+    platform: 'linux', wsl: true,
+    env: { PATH: '/usr/bin' },
+    customBin: 'ssh.exe', exists: fakeExists, runSpawn: fakeRunSpawn, readProcMounts: () => customMounts
+  }), winOpenSsh);
+  assert.equal(resolveSshCommand({
+    platform: 'linux', wsl: true,
+    env: { PATH: '/usr/bin' },
+    customBin: '', exists: fakeExists, runSpawn: fakeRunSpawn, readProcMounts: () => customMounts
+  }), 'ssh');
+  assert.equal(resolveSshCommand({
+    platform: 'linux', wsl: true,
+    env: { PATH: '/usr/bin' },
+    customBin: '-oProxyCommand=calc', exists: fakeExists, runSpawn: fakeRunSpawn, readProcMounts: () => customMounts
+  }), 'ssh');
+  assert.equal(resolveSshCommand({ platform: 'win32', wsl: false, env: {}, customBin: '' }), 'ssh.exe');
+
+  // WSL resolves Windows configFile from ssh_windows.json
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-wsl-cfg-'));
+  try {
+    writeFileSync(join(dir, 'ssh_windows.json'), JSON.stringify({
+      windows: [{ host: 'wsl-win-box', configFile: 'C:\\Users\\dev\\.ssh\\custom_cfg' }]
+    }));
+    const resolvedCfg = resolveSshWindowConfig('wsl-win-box', {
+      userDataDir: dir, wsl: true, exists: fakeExists, runSpawn: fakeRunSpawn, env: {}, readProcMounts: () => customMounts
+    });
+    assert.deepEqual(resolvedCfg, { host: 'wsl-win-box', configFile: 'C:\\Users\\dev\\.ssh\\custom_cfg' });
+
+    // Dynamic sshBin switch + WSL failure hint + reset() clears backoff
+    let currentBin = '';
+    const spawns = [];
+    const bridge = createRemoteTelemetryBridge({
+      platform: 'linux',
+      wsl: true,
+      env: { PATH: '/usr/bin' },
+      userDataDir: dir,
+      backoffMs: 60000,
+      getSshCommand: () => currentBin,
+      exists: fakeExists,
+      runSpawn: fakeRunSpawn,
+      readProcMounts: () => customMounts,
+      spawnProcess: (cmd, args) => {
+        spawns.push({ cmd, args });
+        const child = new EventEmitter();
+        child.stdin = new EventEmitter();
+        child.stdin.write = chunk => {
+          if (String(chunk).includes('REMOTE_LOADER_JS') || String(chunk).includes('NODE=')) {
+            if (cmd === 'ssh') {
+              queueMicrotask(() => child.emit('close', 255));
+            } else {
+              queueMicrotask(() => {
+                child.stdout.emit('data', '__AGY_PT__:{"type":"ready","node":"v24.0.0","pid":1,"sqlite":true}\n');
+              });
+            }
+          } else {
+            const req = JSON.parse(String(chunk).trim());
+            queueMicrotask(() => {
+              child.stdout.emit('data', `__AGY_PT__:${JSON.stringify({ type: 'res', id: req.id, result: { ok: true, rev: 'r1' } })}\n`);
+            });
+          }
+        };
+        child.stdin.end = () => {};
+        child.stdout = new EventEmitter();
+        child.stdout.setEncoding = () => {};
+        child.stderr = new EventEmitter();
+        child.stderr.setEncoding = () => {};
+        child.kill = () => {};
+        child.exitCode = null;
+        child.signalCode = null;
+        return child;
+      }
+    });
+
+    await assert.rejects(
+      () => bridge.state('wsl-win-box', { conversationId: 'conv-1' }),
+      err => {
+        assert.match(err.message, /SSH 远端会话已断开 \(exit 255\)/);
+        assert.match(err.message, /Windows OpenSSH.*ssh\.exe/);
+        assert.doesNotMatch(err.message, /[\u00b7\u2022\u2027\u30fb]/u);
+        return true;
+      }
+    );
+    assert.equal(spawns[0].cmd, 'ssh');
+    assert.equal(spawns[0].args[spawns[0].args.indexOf('-F') + 1], winCfgPosix);
+
+    // Changing sshBin hot-clears backoff and switches executable without needing force:true
+    currentBin = 'ssh.exe';
+    const stateRes = await bridge.state('wsl-win-box', { conversationId: 'conv-1' });
+    assert.equal(stateRes.ok, true);
+    assert.equal(spawns[1].cmd, winOpenSsh);
+    assert.equal(spawns[1].args[spawns[1].args.indexOf('-F') + 1], 'C:\\Users\\dev\\.ssh\\custom_cfg');
+
+    // Concurrent state() started during an in-flight reset() must remain usable after reset() resolves
+    const resetPromise = bridge.reset();
+    const concurrentState = await bridge.state('wsl-win-box', { conversationId: 'conv-1' });
+    await resetPromise;
+    assert.equal(concurrentState.ok, true);
+    assert.equal(spawns.length, 3);
+    const reusedState = await bridge.state('wsl-win-box', { conversationId: 'conv-1' });
+    assert.equal(reusedState.ok, true);
+    assert.equal(spawns.length, 3, 'session created during reset() must not be cleared');
+
+    await bridge.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

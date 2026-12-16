@@ -723,3 +723,12 @@ test('WSL conversion preserves UNC names and distinguishes drive roots from unma
   assert.equal(wslPathToWindows(path, missing), '');
   assert.equal(wslPathToWindows('/mnt/d', missing), 'D:\\');
 });
+
+test('resolveWslWindowsSystemExe resolves ssh.exe to Windows OpenSSH when appendWindowsPath is disabled (#672)', () => {
+  const customMounts = 'C:\\134 /win/c 9p rw,dirsync,noatime,aname=drvfs;path=C:\\;symlinkroot=/mnt/ 0 0\n';
+  const fakeExists = p => p === '/win/c/Windows/System32/OpenSSH/ssh.exe';
+  assert.equal(
+    resolveWslWindowsSystemExe('ssh.exe', { env: { PATH: '/usr/local/bin:/usr/bin' }, exists: fakeExists, readProcMounts: () => customMounts }),
+    '/win/c/Windows/System32/OpenSSH/ssh.exe'
+  );
+});

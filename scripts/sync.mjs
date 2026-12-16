@@ -121,7 +121,10 @@ export async function runSyncCli(argv = process.argv.slice(2), { env = process.e
 
   const settings = createSettingsStore(dataDir);
   const quota = createQuotaTracker(dataDir);
-  const remoteBridge = createRemoteTelemetryBridge();
+  const remoteBridge = createRemoteTelemetryBridge({
+    env,
+    getSshCommand: () => settings.get().sshBin
+  });
   const coordinator = createUsageSyncCoordinator({
     dataDir,
     appDataDirGetter: () => appDataDir,
