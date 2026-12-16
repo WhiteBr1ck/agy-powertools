@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, constants, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -108,13 +108,22 @@ test('validateSshBinary and resolveSshBinary enforce syntax, file checks, and en
   const spacedFile = join(spacedDir, 'ssh.exe');
   writeFileSync(sshFile, '#!/bin/sh\n');
   writeFileSync(spacedFile, 'x');
+  if (process.platform !== 'win32') {
+    chmodSync(sshFile, 0o644);
+    assert.throws(() => validateSshBinary(sshFile), { code: 'SSH_BIN_NOT_EXECUTABLE' });
+    chmodSync(sshFile, 0o755);
+    chmodSync(spacedFile, 0o755);
+  }
+  for (const value of ['.', '..', 'C:ssh.exe', 'ssh:name', 'ssh+tool']) {
+    assert.throws(() => validateSshBinary(value), { code: 'SSH_BIN_INVALID' });
+  }
 
   assert.equal(validateSshBinary(''), '');
   assert.equal(validateSshBinary('   '), '');
   assert.equal(validateSshBinary('  ssh.exe  '), 'ssh.exe');
   assert.equal(validateSshBinary(`  ${sshFile}  `), sshFile);
   assert.equal(validateSshBinary(`  ${spacedFile}  `), spacedFile);
-  assert.equal(validateSshBinary('C:\\Program Files\\OpenSSH\\ssh.exe', { stat: () => ({ isFile: () => true }) }), 'C:\\Program Files\\OpenSSH\\ssh.exe');
+  assert.equal(validateSshBinary('C:\\Program Files\\OpenSSH\\ssh.exe', { platform: 'win32', stat: () => ({ isFile: () => true }) }), 'C:\\Program Files\\OpenSSH\\ssh.exe');
   assert.throws(() => validateSshBinary('ssh -o ProxyCommand=calc'), /SSH 客户端路径无效/);
   assert.throws(() => validateSshBinary('-oProxyCommand=calc'), /SSH 客户端路径无效/);
   assert.throws(() => validateSshBinary('relative/ssh'), /SSH 客户端路径无效/);
@@ -124,13 +133,22 @@ test('validateSshBinary and resolveSshBinary enforce syntax, file checks, and en
   assert.throws(() => validateSshBinary(sshFile, { stat: () => ({}) }), /不存在或不是可执行文件/);
 
   const passingStat = () => ({ isFile: () => true });
-  assert.equal(resolveSshBinary({ env: { ANTIGRAVITY_SSH_BIN: '  /opt/env/ssh  ' }, platform: 'win32', sshBin: '/opt/setting/ssh', stat: passingStat }), '/opt/env/ssh');
-  assert.equal(resolveSshBinary({ env: { ANTIGRAVITY_SSH_BIN: '   ' }, platform: 'win32', sshBin: '  /opt/setting/ssh  ', stat: passingStat }), '/opt/setting/ssh');
+  const wslPath = '/mnt/c/Program Files/OpenSSH/ssh.exe';
+  const checks = [];
+  assert.equal(validateSshBinary(wslPath, { platform: 'linux', stat: passingStat, access: (...args) => checks.push(args) }), wslPath);
+  assert.deepEqual(checks, [[wslPath, constants.X_OK]]);
+  assert.throws(() => validateSshBinary(wslPath, {
+    platform: 'linux', stat: passingStat, access: path => { throw new Error(path); }
+  }), error => error.code === 'SSH_BIN_NOT_EXECUTABLE' && !error.message.includes(wslPath));
+  assert.throws(() => validateSshBinary(wslPath, { platform: 'win32', stat: passingStat }), { code: 'SSH_BIN_INVALID' });
+  assert.throws(() => validateSshBinary('C:/ssh.exe', { platform: 'linux', stat: passingStat }), { code: 'SSH_BIN_INVALID' });
+  assert.equal(resolveSshBinary({ env: { ANTIGRAVITY_SSH_BIN: '  /opt/env/ssh  ' }, platform: 'linux', access: () => {}, sshBin: '/opt/setting/ssh', stat: passingStat }), '/opt/env/ssh');
+  assert.equal(resolveSshBinary({ env: { ANTIGRAVITY_SSH_BIN: '   ' }, platform: 'linux', access: () => {}, sshBin: '  /opt/setting/ssh  ', stat: passingStat }), '/opt/setting/ssh');
   assert.equal(resolveSshBinary({ env: {}, platform: 'win32', sshBin: '', stat: passingStat }), 'ssh.exe');
   assert.equal(resolveSshBinary({ env: {}, platform: 'linux', sshBin: '  ', stat: passingStat }), 'ssh');
   assert.equal(resolveSshBinary({ env: null, platform: 'darwin', sshBin: '', stat: passingStat }), 'ssh');
   assert.equal(resolveSshBinary({ env: { ANTIGRAVITY_SSH_BIN: 'ssh.exe' }, platform: 'linux', sshBin: 'bad/rel', stat: passingStat }), 'ssh.exe');
-  assert.equal(resolveSshBinary({ env: {}, platform: 'linux', sshBin: sshFile }), sshFile);
+  assert.equal(resolveSshBinary({ env: {}, sshBin: sshFile }), sshFile);
   assert.throws(() => resolveSshBinary({ env: { ANTIGRAVITY_SSH_BIN: 'ssh -o x' }, platform: 'linux', sshBin: '/opt/setting/ssh', stat: passingStat }), /SSH 客户端路径无效/);
   assert.throws(() => resolveSshBinary({ env: {}, platform: 'linux', sshBin: '/opt/missing/ssh', stat: () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); } }), /指定的 SSH 客户端程序不存在或不是可执行文件/);
 });
@@ -1481,7 +1499,7 @@ test('Issue #463: SSH non-interactive auth failures surface actionable ssh-agent
   }
 });
 
-test('createRemoteTelemetryBridge forces shell:false and re-resolves sshBin after resetSessions clears failures', async t => {
+test('createRemoteTelemetryBridge preserves concurrent reconnects and new failures across resetSessions and re-resolves sshBin without a shell', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-bin-bridge-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const spawnCalls = [];
@@ -1500,6 +1518,7 @@ test('createRemoteTelemetryBridge forces shell:false and re-resolves sshBin afte
     connectTimeoutMs: 1000,
     requestTimeoutMs: 1000,
     stat,
+    access: () => {},
     getSshBin: () => currentBin,
     onStatus: message => statuses.push(message),
     spawnProcess(command, args, opts) {
@@ -1535,8 +1554,19 @@ test('createRemoteTelemetryBridge forces shell:false and re-resolves sshBin afte
     assert.equal(spawnCalls[0].opts.windowsHide, true);
     assert.deepEqual(spawnCalls[0].opts.stdio, ['pipe', 'pipe', 'pipe']);
 
+    // Hold the old child open until the replacement is ready and another host has failed.
+    const old = spawnCalls[0].child;
+    old.stdin.end = () => { old.ended = true; };
+    const resetting = bridge.resetSessions();
+    currentBin = '/missing/ssh';
+    await assert.rejects(bridge.state('other'), { code: 'SSH_BIN_NOT_EXECUTABLE' });
+    assert.ok(statuses.some(message => message.includes('SSH_BIN_NOT_EXECUTABLE')));
+    assert.ok(statuses.every(message => !message.includes(currentBin)));
     currentBin = '/custom/ssh';
-    await bridge.resetSessions();
+    await bridge.state('box', { conversationId: 'c' });
+    old.emit('close', 0);
+    await resetting;
+    await assert.rejects(bridge.state('other'), { code: 'SSH_BIN_NOT_EXECUTABLE' });
     assert.equal(spawnCalls[0].child.ended, true, 'resetSessions must terminate active sessions');
     assert.deepEqual(await bridge.state('box', { conversationId: 'c' }), { conversationId: 'conv', stateRev: 1 });
     assert.equal(spawnCalls.length, 2);
@@ -1544,6 +1574,7 @@ test('createRemoteTelemetryBridge forces shell:false and re-resolves sshBin afte
 
     currentBin = '/missing/ssh';
     await bridge.resetSessions();
+    assert.equal(spawnCalls[1].child.ended, true, 'the replacement must remain tracked for cleanup');
     await assert.rejects(() => bridge.state('box', { conversationId: 'c' }), /指定的 SSH 客户端程序不存在或不是可执行文件/);
     assert.equal(spawnCalls.length, 2);
     assert.ok(statuses.some(message => message.includes('[ssh:box]') && message.includes('指定的 SSH 客户端程序不存在或不是可执行文件')));

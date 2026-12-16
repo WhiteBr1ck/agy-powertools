@@ -14385,7 +14385,7 @@ test('Issue #672: native UI defaults sshBin and exposes WSL and SSH env override
   assert.equal(env.hasSshBinEnvOverride(), false);
 });
 
-test('Issue #672: Settings shows sshBin only in SSH/WSL/sync contexts and save/clear flows stay localized', async () => {
+test('Issue #672: Settings shows sshBin only in SSH/WSL contexts and save/clear flows stay localized', async () => {
   const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
   const i18nSrc = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
   const findByTestId = (node, tid) => {
@@ -14530,23 +14530,22 @@ test('Issue #672: Settings shows sshBin only in SSH/WSL/sync contexts and save/c
   };
 
   // Ordinary desktop users see neither the card nor any search result for it
-  const hidden = renderSettings();
-  assert.equal(findByTestId(hidden.tree, 'agy-setting-row-sshBin'), null);
-  assert.equal(findByTestId(hidden.tree, 'agy-setting-sshBin'), null);
-  const hiddenSearch = findByTestId(hidden.tree, 'agy-settings-search');
-  for (const query of ['sshBin', 'wsl', 'ANTIGRAVITY_SSH_BIN', 'SSH 客户端']) {
-    hiddenSearch.props.onChange({ target: { value: query } });
-    const filtered = hidden.render();
-    assert.equal(findByTestId(filtered, 'agy-setting-row-sshBin'), null, `query "${query}" must not reveal sshBin`);
+  for (const options of [{}, { syncSshHosts: 'nas' }, { sshBin: '/usr/bin/ssh' }]) {
+    const hidden = renderSettings({ options });
+    assert.equal(findByTestId(hidden.tree, 'agy-setting-row-sshBin'), null);
+    assert.equal(findByTestId(hidden.tree, 'agy-setting-sshBin'), null);
+    const hiddenSearch = findByTestId(hidden.tree, 'agy-settings-search');
+    for (const query of ['sshBin', 'wsl', 'ANTIGRAVITY_SSH_BIN', 'SSH 客户端']) {
+      hiddenSearch.props.onChange({ target: { value: query } });
+      const filtered = hidden.render();
+      assert.equal(findByTestId(filtered, 'agy-setting-row-sshBin'), null, `query "${query}" must not reveal sshBin`);
+    }
+    hidden.panels.dispose();
   }
-  hidden.panels.dispose();
 
-  // Contextual visibility: SSH window, WSL, configured sync hosts, or an existing sshBin value
   const contexts = [
     ['SSH window', { env: { isRemoteSsh: true } }],
-    ['WSL', { env: { isWsl: true } }],
-    ['syncSshHosts', { options: { syncSshHosts: 'nas' } }],
-    ['sshBin', { options: { sshBin: '/usr/bin/ssh' } }]
+    ['WSL', { env: { isWsl: true } }]
   ];
   for (const [label, config] of contexts) {
     const view = renderSettings(config);
@@ -14570,14 +14569,14 @@ test('Issue #672: Settings shows sshBin only in SSH/WSL/sync contexts and save/c
   // Localized rendering and env override note
   const override = renderSettings({
     options: { sshBin: '/usr/bin/ssh' },
-    env: { hasSshBinEnvOverride: true },
+    env: { isRemoteSsh: true, hasSshBinEnvOverride: true },
     language: 'zh-CN'
   });
   const note = findByTestId(override.tree, 'agy-setting-sshBin-env-override');
   assert.ok(note);
   assert.match(collectText(note), /当前已设置环境变量 ANTIGRAVITY_SSH_BIN，将优先于此处配置生效。/);
   override.panels.dispose();
-  const noOverride = renderSettings({ options: { sshBin: '/usr/bin/ssh' } });
+  const noOverride = renderSettings({ env: { isRemoteSsh: true }, options: { sshBin: '/usr/bin/ssh' } });
   assert.equal(findByTestId(noOverride.tree, 'agy-setting-sshBin-env-override'), null);
   noOverride.panels.dispose();
 

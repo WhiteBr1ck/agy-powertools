@@ -61,6 +61,7 @@ test('sshBin defaults to empty, validates safe executable paths, persists locall
   for (const value of [
     null, undefined, 123, true, {}, [],
     'ssh -o ProxyCommand=calc', 'ssh -T', 'ssh\t-o', 'ssh\n', 'ssh\r',
+    '.', '..', 'C:ssh.exe', 'ssh:name', 'ssh+tool',
     '-oProxyCommand=calc', '--version',
     'ssh;id', 'ssh&&calc', 'ssh|calc', 'ssh`id`', 'ssh$(id)', 'ssh"x', "ssh'x", 'ssh$x', 'ssh<x', 'ssh>x',
     'ssh\x00', 'ssh\x01', 'ssh\x7f', '/usr/bin/ssh\n',
