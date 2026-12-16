@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   validateSshDestination,
+  validateSshBinary,
+  resolveSshBinary,
   parseSshWindowTitle,
   resolveSshWindowConfig,
   resolveRemotePosixPath,
@@ -95,6 +97,42 @@ test('validateSshDestination and parseSshWindowTitle accept safe hosts and rejec
   assert.equal(isHubTarget({ type: 'page', title: '(1) 重构远程会话统计模块', url: 'https://127.0.0.1:37743/c/7a4c798f-1234-5678-9abc-def012345678' }), true);
   assert.equal(isHubTarget({ type: 'page', title: 'Antigravity Docs', url: 'https://127.0.0.1:1234/' }), false);
   assert.equal(isHubTarget({ type: 'page', title: 'Local Dev App', url: 'https://127.0.0.1:3000/' }), false);
+});
+
+test('validateSshBinary and resolveSshBinary enforce syntax, file checks, and env > setting > default precedence', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-bin-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sshFile = join(dir, 'ssh');
+  const spacedDir = join(dir, 'Program Files', 'OpenSSH');
+  mkdirSync(spacedDir, { recursive: true });
+  const spacedFile = join(spacedDir, 'ssh.exe');
+  writeFileSync(sshFile, '#!/bin/sh\n');
+  writeFileSync(spacedFile, 'x');
+
+  assert.equal(validateSshBinary(''), '');
+  assert.equal(validateSshBinary('   '), '');
+  assert.equal(validateSshBinary('  ssh.exe  '), 'ssh.exe');
+  assert.equal(validateSshBinary(`  ${sshFile}  `), sshFile);
+  assert.equal(validateSshBinary(`  ${spacedFile}  `), spacedFile);
+  assert.equal(validateSshBinary('C:\\Program Files\\OpenSSH\\ssh.exe', { stat: () => ({ isFile: () => true }) }), 'C:\\Program Files\\OpenSSH\\ssh.exe');
+  assert.throws(() => validateSshBinary('ssh -o ProxyCommand=calc'), /SSH 客户端路径无效/);
+  assert.throws(() => validateSshBinary('-oProxyCommand=calc'), /SSH 客户端路径无效/);
+  assert.throws(() => validateSshBinary('relative/ssh'), /SSH 客户端路径无效/);
+  assert.throws(() => validateSshBinary(join(dir, 'missing-ssh')), /指定的 SSH 客户端程序不存在或不是可执行文件/);
+  assert.throws(() => validateSshBinary(dir), /指定的 SSH 客户端程序不存在或不是可执行文件/);
+  assert.throws(() => validateSshBinary(sshFile, { stat: () => ({ isFile: () => false }) }), /不存在或不是可执行文件/);
+  assert.throws(() => validateSshBinary(sshFile, { stat: () => ({}) }), /不存在或不是可执行文件/);
+
+  const passingStat = () => ({ isFile: () => true });
+  assert.equal(resolveSshBinary({ env: { ANTIGRAVITY_SSH_BIN: '  /opt/env/ssh  ' }, platform: 'win32', sshBin: '/opt/setting/ssh', stat: passingStat }), '/opt/env/ssh');
+  assert.equal(resolveSshBinary({ env: { ANTIGRAVITY_SSH_BIN: '   ' }, platform: 'win32', sshBin: '  /opt/setting/ssh  ', stat: passingStat }), '/opt/setting/ssh');
+  assert.equal(resolveSshBinary({ env: {}, platform: 'win32', sshBin: '', stat: passingStat }), 'ssh.exe');
+  assert.equal(resolveSshBinary({ env: {}, platform: 'linux', sshBin: '  ', stat: passingStat }), 'ssh');
+  assert.equal(resolveSshBinary({ env: null, platform: 'darwin', sshBin: '', stat: passingStat }), 'ssh');
+  assert.equal(resolveSshBinary({ env: { ANTIGRAVITY_SSH_BIN: 'ssh.exe' }, platform: 'linux', sshBin: 'bad/rel', stat: passingStat }), 'ssh.exe');
+  assert.equal(resolveSshBinary({ env: {}, platform: 'linux', sshBin: sshFile }), sshFile);
+  assert.throws(() => resolveSshBinary({ env: { ANTIGRAVITY_SSH_BIN: 'ssh -o x' }, platform: 'linux', sshBin: '/opt/setting/ssh', stat: passingStat }), /SSH 客户端路径无效/);
+  assert.throws(() => resolveSshBinary({ env: {}, platform: 'linux', sshBin: '/opt/missing/ssh', stat: () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); } }), /指定的 SSH 客户端程序不存在或不是可执行文件/);
 });
 
 test('resolveSshWindowConfig and resolveRemotePosixPath resolve metadata and POSIX file URIs safely', () => {
@@ -1440,6 +1478,98 @@ test('Issue #463: SSH non-interactive auth failures surface actionable ssh-agent
     await authBridge.close();
     await transientBridge.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createRemoteTelemetryBridge forces shell:false and re-resolves sshBin after resetSessions clears failures', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-bin-bridge-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const spawnCalls = [];
+  const statuses = [];
+  const env = {};
+  let currentBin = 'ssh';
+  const stat = p => {
+    if (p.includes('missing')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    return { isFile: () => true };
+  };
+  const bridge = createRemoteTelemetryBridge({
+    userDataDir: dir,
+    env,
+    platform: 'linux',
+    backoffMs: 60000,
+    connectTimeoutMs: 1000,
+    requestTimeoutMs: 1000,
+    stat,
+    getSshBin: () => currentBin,
+    onStatus: message => statuses.push(message),
+    spawnProcess(command, args, opts) {
+      const child = new EventEmitter();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.ended = false;
+      child.stdin = {
+        end() {
+          if (child.ended) return;
+          child.ended = true;
+          child.emit('close', 0);
+        },
+        write(line) {
+          if (!line.startsWith('{')) return;
+          const req = JSON.parse(line);
+          const result = req.method === 'state' ? { conversationId: 'conv', stateRev: 1 } : { ok: true };
+          queueMicrotask(() => child.stdout.emit('data', `__AGY_PT__:${JSON.stringify({ type: 'res', id: req.id, result })}\n`));
+        }
+      };
+      spawnCalls.push({ command, args, opts, child });
+      queueMicrotask(() => child.stdout.emit('data', `__AGY_PT__:${JSON.stringify({ type: 'ready' })}\n`));
+      return child;
+    }
+  });
+  try {
+    assert.deepEqual(await bridge.state('box', { conversationId: 'c' }), { conversationId: 'conv', stateRev: 1 });
+    assert.equal(spawnCalls.length, 1);
+    assert.equal(spawnCalls[0].command, 'ssh');
+    assert.equal(spawnCalls[0].opts.shell, false);
+    assert.equal(spawnCalls[0].opts.windowsHide, true);
+    assert.deepEqual(spawnCalls[0].opts.stdio, ['pipe', 'pipe', 'pipe']);
+
+    currentBin = '/custom/ssh';
+    await bridge.resetSessions();
+    assert.equal(spawnCalls[0].child.ended, true, 'resetSessions must terminate active sessions');
+    assert.deepEqual(await bridge.state('box', { conversationId: 'c' }), { conversationId: 'conv', stateRev: 1 });
+    assert.equal(spawnCalls.length, 2);
+    assert.equal(spawnCalls[1].command, '/custom/ssh');
+
+    currentBin = '/missing/ssh';
+    await bridge.resetSessions();
+    await assert.rejects(() => bridge.state('box', { conversationId: 'c' }), /指定的 SSH 客户端程序不存在或不是可执行文件/);
+    assert.equal(spawnCalls.length, 2);
+    assert.ok(statuses.some(message => message.includes('[ssh:box]') && message.includes('指定的 SSH 客户端程序不存在或不是可执行文件')));
+    await assert.rejects(() => bridge.state('box', { conversationId: 'c' }), /指定的 SSH 客户端程序不存在或不是可执行文件/);
+    assert.equal(spawnCalls.length, 2, 'resolve failures must honor the short backoff until reset or force');
+
+    currentBin = 'ssh -o ProxyCommand=calc';
+    await bridge.resetSessions();
+    await assert.rejects(() => bridge.state('box', { conversationId: 'c' }), /SSH 客户端路径无效/);
+    assert.equal(spawnCalls.length, 2);
+    assert.ok(statuses.some(message => message.includes('SSH 客户端路径无效')));
+
+    currentBin = '/recovered/ssh';
+    await bridge.resetSessions();
+    assert.deepEqual(await bridge.state('box', { conversationId: 'c' }), { conversationId: 'conv', stateRev: 1 });
+    assert.equal(spawnCalls.length, 3, 'resetSessions must clear failure backoff and keep the bridge open');
+    assert.equal(spawnCalls[2].command, '/recovered/ssh');
+
+    env.ANTIGRAVITY_SSH_BIN = '/env/ssh';
+    currentBin = '/ignored/ssh';
+    await bridge.resetSessions();
+    assert.deepEqual(await bridge.state('box', { conversationId: 'c' }), { conversationId: 'conv', stateRev: 1 });
+    assert.equal(spawnCalls.length, 4);
+    assert.equal(spawnCalls[3].command, '/env/ssh');
+  } finally {
+    await bridge.close();
   }
 });
 

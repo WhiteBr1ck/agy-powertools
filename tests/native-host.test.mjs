@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { CDP_REPLY_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, nativeSource, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
-import { DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
+import { createSettingsStore, DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
 
 const origin = 'https://127.0.0.1:54999';
 const fileMethods = ['open', 'openWithList', 'openWith', 'reveal', 'copy', 'path', 'attach'];
@@ -1435,6 +1435,85 @@ test('Issue #470: settings.set/reset/import broadcasts syncSettings to all Hub w
   assert.match(swarmAddedScripts[3].source, /"localizeHostUi":false/);
   assert.match(swarmAddedScripts[3].source, /globalThis\.__agyLocalization\?\.apply\("en",false\)/);
   assert.ok(swarmRemovedScripts.includes(beforeImportSwarmId));
+});
+
+test('Issue #672: settings.set and settings.reset restart SSH sessions only when sshBin changes', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-sshbin-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const store = createSettingsStore(dataDir);
+  let resetCalls = 0;
+  const remote = {
+    resetSessions: async () => { resetCalls += 1; },
+    async close() {}
+  };
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: { dataDir, settings: store, remoteTelemetry: remote }
+  });
+
+  const initial = await rpc('settings.set', undefined, { settings: { compact: false } });
+  assert.equal(initial.sshBin, '');
+  assert.equal(resetCalls, 0);
+
+  const updated = await rpc('settings.set', undefined, { settings: { sshBin: '  /usr/bin/ssh  ' } });
+  assert.equal(updated.sshBin, '/usr/bin/ssh');
+  assert.equal(resetCalls, 1);
+
+  await rpc('settings.set', undefined, { settings: { sshBin: '/usr/bin/ssh' } });
+  assert.equal(resetCalls, 1, 'unchanged sshBin must not reset SSH sessions');
+  await rpc('settings.set', undefined, { settings: { compact: true } });
+  assert.equal(resetCalls, 1, 'other settings must not reset SSH sessions');
+
+  const reset = await rpc('settings.reset');
+  assert.equal(reset.sshBin, '');
+  assert.equal(resetCalls, 2);
+  await rpc('settings.reset');
+  assert.equal(resetCalls, 2, 'reset when sshBin is already empty must not reset SSH sessions');
+
+  const invalid = await rpc('settings.set', undefined, { settings: { sshBin: '-oProxyCommand=calc' } });
+  assert.ok(invalid.error);
+  assert.equal(resetCalls, 2);
+});
+
+test('Issue #672: nativeSource emits WSL/SSH env override flags and attach forwards them', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-native-sshbin-flags-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const bundle = {
+    dashboard: '',
+    cache: '',
+    accountHelpers: '',
+    zhTw: '',
+    promptEnhanceHotkey: '',
+    bindings: '',
+    scripts: '',
+    bundleHash: 'stub-sshbin'
+  };
+  const base = {
+    dataDir,
+    settingsObj: { ...DEFAULT_SETTINGS },
+    fxRate: 7.2,
+    fxRates: { CNY: 7.2, EUR: 0.9, JPY: 150, GBP: 0.8, KRW: 1350, TWD: 32, HKD: 7.8 },
+    pricingRates: [],
+    customCss: '',
+    prompts: [],
+    composerDrafts: { drafts: {}, tombstones: {} },
+    bundle
+  };
+  const plain = nativeSource(origin, [], base);
+  assert.match(plain, /globalThis\.__agyWslEnvironment=false;/);
+  assert.match(plain, /globalThis\.__agySshBinEnvOverride=false;/);
+  const flagged = nativeSource(origin, [], { ...base, wslEnvironment: true, sshBinEnvOverride: true });
+  assert.match(flagged, /globalThis\.__agyWslEnvironment=true;/);
+  assert.match(flagged, /globalThis\.__agySshBinEnvOverride=true;/);
+
+  const host = await startHost(t, {
+    env: { ANTIGRAVITY_SSH_BIN: '/usr/bin/ssh' },
+    evaluateProbe: () => ({ result: { value: { isHub: true } } })
+  });
+  const attachScript = host.calls.find(call => call.method === 'Page.addScriptToEvaluateOnNewDocument');
+  assert.ok(attachScript, 'attach must inject nativeSource');
+  assert.match(attachScript.params.source, /globalThis\.__agyWslEnvironment=false;/);
+  assert.match(attachScript.params.source, /globalThis\.__agySshBinEnvOverride=true;/);
 });
 
 test('nativeSource closed-scope boot uses cached fast bridge when valid and falls back cleanly on stale hints', async t => {

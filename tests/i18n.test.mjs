@@ -4985,3 +4985,49 @@ test('refined English UI copy, singular/plural templates, and explicit labels st
     }
   }
 });
+
+test('Issue #672: sshBin settings copy renders in all 13 languages without middle dots', () => {
+  const labels = [
+    ['SSH 客户端', 'SSH 用戶端', 'SSH client'],
+    ['留空使用默认 ssh', '留空使用預設 ssh', 'Leave blank for default ssh'],
+    [
+      '用于后台 SSH 远端统计的 ssh 可执行文件名或绝对路径。留空维持默认自动查找；环境变量 ANTIGRAVITY_SSH_BIN 优先级最高。仅保存在本机，不参与跨设备同步。',
+      '用於背景 SSH 遠端統計的 ssh 執行檔名稱或絕對路徑。留空維持預設自動尋找；環境變數 ANTIGRAVITY_SSH_BIN 優先順序最高。僅儲存在本機，不參與跨裝置同步。',
+      'Executable name or absolute path of ssh for remote SSH telemetry. Leave blank to keep default lookup. The ANTIGRAVITY_SSH_BIN environment variable takes precedence. Stored locally only and excluded from cross-device sync.'
+    ],
+    [
+      '当前已设置环境变量 ANTIGRAVITY_SSH_BIN，将优先于此处配置生效。',
+      '目前已設定環境變數 ANTIGRAVITY_SSH_BIN，將優先於此處設定生效。',
+      'ANTIGRAVITY_SSH_BIN is currently set and takes precedence over this setting.'
+    ],
+    ['SSH 客户端设置已保存', 'SSH 用戶端設定已儲存', 'SSH client setting saved']
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of labels) {
+      const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.uiEntries[en];
+      assert.ok(expected?.trim(), `${language}: missing translation for ${en}`);
+      if (pack) assert.notEqual(expected, en, `${language}: untranslated ${en}`);
+      assert.doesNotMatch(zh, /[\u00b7\u2022\u2027\u30fb]/u, `zh-CN: forbidden dot in ${en}`);
+      assert.doesNotMatch(tw, /[\u00b7\u2022\u2027\u30fb]/u, `zh-TW: forbidden dot in ${en}`);
+      assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${en}`);
+      assert.equal(context.__agyI18n.uiText(zh, en, language), expected, `${language}: ${en}`);
+    }
+    for (const [zh, en] of [['保存', 'Save'], ['清除', 'Clear'], ['保存中…', 'Saving…']]) {
+      const translated = context.__agyI18n.uiText(zh, en, language);
+      assert.ok(translated?.trim(), `${language}: missing ${en}`);
+      if (pack) assert.notEqual(translated, en, `${language}: untranslated ${en}`);
+      assert.doesNotMatch(translated, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${en}`);
+      if (pack) assert.equal(translated, pack.uiEntries[en], `${language}: ${en}`);
+    }
+  }
+});

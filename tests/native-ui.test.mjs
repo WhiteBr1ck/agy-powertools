@@ -14312,6 +14312,307 @@ test('Issue #248: active built-in browser tab switches to sibling non-browser na
   }
 });
 
+test('Issue #672: native UI defaults sshBin and exposes WSL and SSH env override flags to panels', async t => {
+  const p = page(true);
+  let env = null;
+  p.context.__agyPanels = value => { env = value; return { dispose() {} }; };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyInitialSettings = { enabled: true, language: 'zh-CN' };
+  p.context.__agyWslEnvironment = true;
+  p.context.__agySshBinEnvOverride = true;
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    const reply = req.method === 'settings.get' ? p.context.__agyInitialSettings : {};
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, reply));
+  };
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools?.dispose?.());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(env);
+  assert.equal(env.options().sshBin, '');
+  assert.equal(env.isWsl(), true);
+  assert.equal(env.hasSshBinEnvOverride(), true);
+  p.context.__agyWslEnvironment = false;
+  p.context.__agySshBinEnvOverride = false;
+  assert.equal(env.isWsl(), false);
+  assert.equal(env.hasSshBinEnvOverride(), false);
+});
+
+test('Issue #672: Settings shows sshBin only in SSH/WSL/sync contexts and save/clear flows stay localized', async () => {
+  const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const i18nSrc = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const findByTestId = (node, tid) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = findByTestId(child, tid);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (node.props?.['data-testid'] === tid) return node;
+    return findByTestId(node.children, tid);
+  };
+  const collectText = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (!node || typeof node !== 'object') return '';
+    if (Array.isArray(node)) return node.map(collectText).join(' ');
+    return collectText(node.children);
+  };
+  const renderSettings = ({ options: optionOverrides = {}, env: envFlags = {}, language = 'zh-CN', onChange = null } = {}) => {
+    const states = new Map();
+    const effects = new Map();
+    let currentComp = null;
+    let slotIdx = 0;
+    let effIdx = 0;
+    let options = { enabled: true, language, sshBin: '', syncSshHosts: '', ...optionOverrides };
+    let settingsError = '';
+    const changeCalls = [];
+    const ctx = vm.createContext({
+      document: {
+        head: { append() {} },
+        createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+        createTreeWalker: () => ({ nextNode: () => null }),
+        querySelectorAll: () => []
+      },
+      NodeFilter: { SHOW_TEXT: 4 },
+      MutationObserver: class { observe() {} disconnect() {} },
+      URL,
+      window: { addEventListener() {}, removeEventListener() {} },
+      navigator: { platform: 'Win32', userAgent: '' },
+      location: { pathname: '/powertools' },
+      setTimeout: () => 1,
+      clearTimeout() {},
+      __agyToZhTw: toZhTw,
+      React: {
+        Fragment: Symbol('Fragment'),
+        createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+        useId: () => 'id-sshbin',
+        useState: init => {
+          const key = `${currentComp}:${slotIdx++}`;
+          if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init);
+          return [states.get(key), next => { states.set(key, typeof next === 'function' ? next(states.get(key)) : next); }];
+        },
+        useEffect: (fn, deps) => {
+          const key = `${currentComp}:eff:${effIdx++}`;
+          const prev = effects.get(key);
+          const changed = !prev || !Array.isArray(deps) || deps.length !== prev.length || deps.some((value, index) => !Object.is(value, prev[index]));
+          if (changed) {
+            effects.set(key, Array.isArray(deps) ? [...deps] : null);
+            fn();
+          }
+        },
+        useRef: value => ({ current: value }),
+        useMemo: fn => fn(),
+        useCallback: fn => fn,
+        useSyncExternalStore: (_, getSnap) => getSnap()
+      },
+      HC: ({ children }) => children,
+      IC: ({ children }) => children,
+      JC: ({ children }) => children,
+      KC: ({ children }) => children,
+      GC: ({ children }) => children,
+      kT: ({ children }) => children,
+      lT: ({ children }) => children,
+      mT: ({ children }) => children,
+      nT: props => ({ type: 'menu-item', props, children: props.children || [] }),
+      Uy: props => ({ type: 'button', props, children: props.children || [] }),
+      XP: props => ({ type: 'switch', props, children: [] }),
+      UP: props => ({ type: 'row', props, children: [props.label, props.description, props.rightElement, props.extraContent] }),
+      TP: ({ children }) => ({ type: 'card', props: {}, children }),
+      VP: ({ children }) => ({ type: 'section', props: {}, children }),
+      dq: props => ({ type: 'icon', props, children: [] }),
+      Sy: ({ children }) => children,
+      Wz: ({ children }) => children
+    });
+    ctx.__agyLocalePack = getLocalePack(language);
+    vm.runInContext(i18nSrc, ctx);
+    vm.runInContext(panelsSrc, ctx);
+    const expandStateful = node => {
+      if (!node || typeof node !== 'object') return node;
+      if (Array.isArray(node)) return node.map(expandStateful);
+      if (typeof node.type === 'function') {
+        const prevComp = currentComp, prevSlot = slotIdx, prevEff = effIdx;
+        currentComp = node.type.name || 'anon';
+        slotIdx = 0;
+        effIdx = 0;
+        const out = node.type({ ...(node.props || {}), children: node.children });
+        const res = expandStateful(out);
+        currentComp = prevComp;
+        slotIdx = prevSlot;
+        effIdx = prevEff;
+        return res;
+      }
+      return { ...node, children: Array.isArray(node.children) ? node.children.map(expandStateful) : node.children };
+    };
+    const panels = ctx.__agyPanels({
+      adapter: { router: () => ({ navigate() {} }) },
+      t: value => value,
+      version: '2.21.0-test',
+      platform: 'win32',
+      defaults: { enabled: true, language, sshBin: '', syncSshHosts: '' },
+      project: { name: 'Agy Powertools', githubUrl: '', subscriptionUrl: '' },
+      options: () => options,
+      state: () => ({ contextWindow: { maxTokens: 1000000 } }),
+      settingsError: () => settingsError,
+      proxyStatus: () => null,
+      loadProxyStatus: async () => null,
+      loadSyncStatus: async () => ({ enabled: false, peers: [], discoveredSshHosts: [] }),
+      subscribe: () => () => {},
+      revision: () => 0,
+      isRemoteSsh: () => Boolean(envFlags.isRemoteSsh),
+      isWsl: () => Boolean(envFlags.isWsl),
+      hasSshBinEnvOverride: () => Boolean(envFlags.hasSshBinEnvOverride),
+      change: async patch => {
+        changeCalls.push(patch);
+        if (onChange) return onChange(patch, { setSettingsError: message => { settingsError = message; } });
+        options = { ...options, ...patch };
+      }
+    });
+    const render = () => expandStateful({ type: panels.Settings, props: {}, children: [] });
+    let tree = render();
+    findByTestId(tree, 'agy-settings-cat-system').props.onClick();
+    tree = render();
+    return {
+      panels,
+      render,
+      tree,
+      options: () => options,
+      changeCalls
+    };
+  };
+
+  // Ordinary desktop users see neither the card nor any search result for it
+  const hidden = renderSettings();
+  assert.equal(findByTestId(hidden.tree, 'agy-setting-row-sshBin'), null);
+  assert.equal(findByTestId(hidden.tree, 'agy-setting-sshBin'), null);
+  const hiddenSearch = findByTestId(hidden.tree, 'agy-settings-search');
+  for (const query of ['sshBin', 'wsl', 'ANTIGRAVITY_SSH_BIN', 'SSH 客户端']) {
+    hiddenSearch.props.onChange({ target: { value: query } });
+    const filtered = hidden.render();
+    assert.equal(findByTestId(filtered, 'agy-setting-row-sshBin'), null, `query "${query}" must not reveal sshBin`);
+  }
+  hidden.panels.dispose();
+
+  // Contextual visibility: SSH window, WSL, configured sync hosts, or an existing sshBin value
+  const contexts = [
+    ['SSH window', { env: { isRemoteSsh: true } }],
+    ['WSL', { env: { isWsl: true } }],
+    ['syncSshHosts', { options: { syncSshHosts: 'nas' } }],
+    ['sshBin', { options: { sshBin: '/usr/bin/ssh' } }]
+  ];
+  for (const [label, config] of contexts) {
+    const view = renderSettings(config);
+    const input = findByTestId(view.tree, 'agy-setting-sshBin');
+    assert.ok(findByTestId(view.tree, 'agy-setting-row-sshBin'), `${label} must show sshBin card`);
+    assert.ok(input, `${label} must render sshBin input`);
+    assert.equal(input.props.maxLength, 512);
+    assert.equal(input.props.placeholder, '留空使用默认 ssh');
+    assert.match(collectText(view.tree), /用于后台 SSH 远端统计的 ssh 可执行文件名或绝对路径/);
+    assert.match(collectText(view.tree), /环境变量 ANTIGRAVITY_SSH_BIN 优先级最高/);
+    assert.doesNotMatch(collectText(view.tree), /[\u00b7\u2022\u2027\u30fb]/);
+    const search = findByTestId(view.tree, 'agy-settings-search');
+    for (const query of ['sshBin', 'wsl', 'ANTIGRAVITY_SSH_BIN', 'SSH 客户端']) {
+      search.props.onChange({ target: { value: query } });
+      const filtered = view.render();
+      assert.ok(findByTestId(filtered, 'agy-setting-row-sshBin'), `${label} search "${query}" must find sshBin`);
+    }
+    view.panels.dispose();
+  }
+
+  // Localized rendering and env override note
+  const override = renderSettings({
+    options: { sshBin: '/usr/bin/ssh' },
+    env: { hasSshBinEnvOverride: true },
+    language: 'zh-CN'
+  });
+  const note = findByTestId(override.tree, 'agy-setting-sshBin-env-override');
+  assert.ok(note);
+  assert.match(collectText(note), /当前已设置环境变量 ANTIGRAVITY_SSH_BIN，将优先于此处配置生效。/);
+  override.panels.dispose();
+  const noOverride = renderSettings({ options: { sshBin: '/usr/bin/ssh' } });
+  assert.equal(findByTestId(noOverride.tree, 'agy-setting-sshBin-env-override'), null);
+  noOverride.panels.dispose();
+
+  const english = renderSettings({ env: { isWsl: true }, language: 'en' });
+  assert.equal(findByTestId(english.tree, 'agy-setting-sshBin').props.placeholder, 'Leave blank for default ssh');
+  assert.match(collectText(english.tree), /Stored locally only and excluded from cross-device sync/);
+  english.panels.dispose();
+  const french = renderSettings({ env: { isWsl: true }, language: 'fr' });
+  assert.match(collectText(french.tree), /Client SSH/);
+  assert.match(collectText(french.tree), /Laissez vide pour utiliser ssh par défaut/);
+  french.panels.dispose();
+  const traditional = renderSettings({
+    options: { sshBin: '/usr/bin/ssh' },
+    env: { isWsl: true, hasSshBinEnvOverride: true },
+    language: 'zh-TW'
+  });
+  assert.equal(findByTestId(traditional.tree, 'agy-setting-sshBin').props.placeholder, '留空使用預設 ssh');
+  assert.match(collectText(findByTestId(traditional.tree, 'agy-setting-sshBin-env-override')), /目前已設定環境變數 ANTIGRAVITY_SSH_BIN，將優先於此處設定生效。/);
+  assert.match(collectText(traditional.tree), /用於背景 SSH 遠端統計的 ssh 執行檔名稱或絕對路徑/);
+  assert.doesNotMatch(collectText(traditional.tree), /[\u00b7\u2022\u2027\u30fb]/);
+  traditional.panels.dispose();
+
+  // Save trims the draft, reports saved feedback, and Clear resets to empty
+  const saver = renderSettings({ env: { isWsl: true }, language: 'zh-CN' });
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-save').props.disabled, true);
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.disabled, true);
+  findByTestId(saver.tree, 'agy-setting-sshBin').props.onChange({ target: { value: '  /usr/bin/ssh  ' } });
+  saver.tree = saver.render();
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-save').props.disabled, false);
+  await findByTestId(saver.tree, 'agy-setting-sshBin-save').props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  saver.tree = saver.render();
+  assert.equal(saver.changeCalls.at(-1)?.sshBin, '/usr/bin/ssh');
+  assert.deepEqual(Object.keys(saver.changeCalls.at(-1) || {}), ['sshBin']);
+  assert.equal(saver.options().sshBin, '/usr/bin/ssh');
+  const savedFeedback = findByTestId(saver.tree, 'agy-setting-sshBin-feedback');
+  assert.ok(savedFeedback);
+  assert.equal(savedFeedback.props['data-tone'], 'ok');
+  assert.match(collectText(savedFeedback), /SSH 客户端设置已保存/);
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-save').props.disabled, true);
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.disabled, false);
+  await findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  saver.tree = saver.render();
+  saver.tree = saver.render();
+  assert.equal(saver.changeCalls.at(-1)?.sshBin, '');
+  assert.deepEqual(Object.keys(saver.changeCalls.at(-1) || {}), ['sshBin']);
+  assert.equal(saver.options().sshBin, '');
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.disabled, true);
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-save').props.disabled, true);
+
+  // Clearing an unsaved draft empties the input without persisting a redundant update
+  findByTestId(saver.tree, 'agy-setting-sshBin').props.onChange({ target: { value: 'ssh' } });
+  saver.tree = saver.render();
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.disabled, false);
+  const draftChangesBefore = saver.changeCalls.length;
+  await findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.onClick();
+  saver.tree = saver.render();
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin').props.value, '');
+  assert.equal(saver.changeCalls.length, draftChangesBefore);
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.disabled, true);
+  saver.panels.dispose();
+
+  // Settings errors surface inline without claiming success
+  const failing = renderSettings({
+    options: { sshBin: '/usr/bin/ssh' },
+    env: { isWsl: true },
+    onChange: async (patch, api) => { api.setSettingsError('设置选项无效'); }
+  });
+  findByTestId(failing.tree, 'agy-setting-sshBin').props.onChange({ target: { value: 'ssh -o ProxyCommand=calc' } });
+  failing.tree = failing.render();
+  await findByTestId(failing.tree, 'agy-setting-sshBin-save').props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  failing.tree = failing.render();
+  const errorFeedback = findByTestId(failing.tree, 'agy-setting-sshBin-feedback');
+  assert.ok(errorFeedback);
+  assert.equal(errorFeedback.props['data-tone'], 'error');
+  assert.match(collectText(errorFeedback), /设置选项无效/);
+  assert.equal(failing.options().sshBin, '/usr/bin/ssh');
+  failing.panels.dispose();
+});
+
 test('Issue #248: sole built-in browser tab falls back to fullscreen on explicit open/tab-click, stays non-intrusive on passive restore, and handles failed sibling switch', async () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-a';
