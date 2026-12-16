@@ -5,8 +5,12 @@ import{formatRelativeTime,formatResetCountdown}from'../lib/account-helpers.mjs';
 import{createSettingsStore}from'../lib/settings.mjs';
 import{loadCustomI18n}from'../lib/native-host.mjs';
 
-test('draft recovery and provider search settings are localized in all 13 languages', () => {
+test('account adoption, draft recovery and provider search settings are localized in all 13 languages', () => {
   const labels = [
+    ['未找到系统登录凭据，请重新登录。', '未找到系統登入憑證，請重新登入。', 'No system credentials found. Sign in again.'],
+    ['无法确认系统凭据所属账号，请重新登录。', '無法確認系統憑證所屬帳號，請重新登入。', 'Could not verify the system account. Sign in again.'],
+    ['另一个账号已使用此刷新令牌，已停止同步。', '另一個帳號已使用此更新權杖，已停止同步。', 'Another account uses this refresh token. Sync stopped.'],
+    ['系统账号已变更，请刷新后重新确认。', '系統帳號已變更，請重新整理後重新確認。', 'The system account changed. Refresh and confirm the account again.'],
     ['草稿超过 65536 个字符，后续更改未保存。', '草稿超過 65536 個字元，後續變更未儲存。', 'Draft exceeds 65536 characters. Further changes are not saved.'],
     ['无法确认是否已发送。请先检查会话记录。', '無法確認是否已傳送。請先查看對話紀錄。', 'Send status unknown. Check the conversation first.'],
     ['恢复草稿', '還原草稿', 'Restore draft'],

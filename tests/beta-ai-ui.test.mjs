@@ -1866,9 +1866,16 @@ test('Issue #652: composer focus preserves a ready overlay and Escape dismissal 
   const editor = h('div', { contenteditable: 'true', role: 'textbox' });
   const wrap = h('div', {}, editor);
   const earlier = h('div', { 'data-testid': 'planner-response-text' }, 'Checking');
+  const old = h('div', { 'data-testid': 'user-input-step' }, 'Old prompt');
+  let oldReads = 0;
+  harness.context.__agyNativeAdapter = { intentUserStepIndex(step) { if (step === old) oldReads++; } };
   const steps = h('div', {},
+    old,
     h('div', { 'data-testid': 'user-input-step' }, 'Check the build'),
     h('div', { 'data-testid': 'agent-response' }, earlier),
+    h('div', { 'data-testid': 'agent-response' }, 'Finished'),
+    h('div', { 'data-testid': 'user-input-step' }),
+    h('div', { 'data-testid': 'agent-response' }),
     h('div', { 'data-testid': 'user-input-step' }, 'Run tests'));
   document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, steps,
     h('div', { 'data-testid': 'agent-input-box' }, wrap)));
@@ -1884,6 +1891,11 @@ test('Issue #652: composer focus preserves a ready overlay and Escape dismissal 
   await flushMicrotasks();
   const ready = ghost();
   assert.equal(ready?.getAttribute('data-agy-ghost-phase'), 'ready');
+  assert.equal(oldReads, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(predictions()[0].params.turns)), [
+    { user: 'Check the build', assistant: 'Checking\nFinished' },
+    { user: 'Run tests', assistant: '' }
+  ]);
 
   // An empty response changes the number of steps without changing either prompt pair.
   const response = h('div', { 'data-testid': 'agent-response' });

@@ -13,6 +13,14 @@ import { nativeSource, sendHostReply } from '../lib/native-host.mjs';
 
 const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
 
+test('account switching, adoption and recovery allow slow credential operations', () => {
+  const timeout = vm.runInNewContext(source.slice(source.indexOf('const requestTimeoutMs ='), source.indexOf('const windowStartedAtMs =')) + 'requestTimeoutMs');
+  for (const method of ['switch', 'adoptActive', 'restorePrevious', 'completeAdd', 'prepareAdd']) {
+    assert.equal(timeout('accounts.' + method), 90000, method);
+  }
+  assert.equal(timeout('accounts.list'), 10000);
+});
+
 function page(ready = false) {
   const callbacks = new Map();
   const nodes = [];
@@ -55,6 +63,34 @@ test('new-document injection waits for head and body and initializes exactly onc
   assert.equal(p.nodes.length, 1);
   vm.runInContext(source, p.context);
   assert.equal(p.nodes.length, 1);
+});
+
+test('sidebar expansion survives initial settings and resets on later limit changes', async () => {
+  for (const [boot, persisted] of [[5, 5], [0, 5], [0, 0]]) {
+    const { context, document } = page(true);
+    context.__agyInitialSettings = { sidebarProjectLimit: boot };
+    let state = { onlyShowFirstFewConvos: { p1: false } };
+    const hook = { memoizedState: state, queue: { dispatch(update) { state = hook.memoizedState = update(state); } } };
+    const sidebar = { __reactFiber$sidebar: { memoizedState: hook } };
+    document.querySelector = selector => selector === '[role="navigation"][aria-label="Sidebar"]' ? sidebar : null;
+    vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+    const { setEnabled, setSidebarProjectLimit } = context.__agyNativeAdapter;
+    context.__agyNativeAdapter = { wrap() {}, setEnabled, setSidebarProjectLimit };
+    let settingsId;
+    context.__agyPowertoolsHost = raw => {
+      const msg = JSON.parse(raw);
+      if (msg.method === 'settings.get') settingsId = msg.id;
+    };
+    vm.runInContext(source, context);
+    assert.equal(state.onlyShowFirstFewConvos.p1, false);
+    assert.ok(settingsId != null);
+    context.__agyPowertoolsReceive(settingsId, { sidebarProjectLimit: persisted });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.onlyShowFirstFewConvos.p1, false);
+    await context.__agyPowertools.syncSettings({ sidebarProjectLimit: 2 });
+    assert.deepEqual(Object.keys(state.onlyShowFirstFewConvos), []);
+    context.__agyPowertools.dispose();
+  }
 });
 
 test('already-loaded injection initializes without waiting and disposes cleanly', () => {
@@ -1865,6 +1901,17 @@ test('userBubbleStrength updates CSS variables and readable foreground contrast,
   const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
   assert.ok(panelsSrc.includes('grid-auto-columns:72px'));
   assert.ok(panelsSrc.includes('width:72px;height:21px;padding:0 6px;border-radius:6px;font-size:11px;white-space:nowrap'));
+
+  response.isConnected = false;
+  p.document.querySelectorAll = () => [];
+  await p.context.__agyPowertools.syncSettings({ language: 'en' });
+  assert.equal(mainSpan.textContent, 'Worked for 8m 28s');
+  assert.equal(updSpan.textContent, '\u00b7 4 updates');
+  assert.equal(attrs.has('data-tooltip-id'), false);
+  response.isConnected = true;
+  p.document.querySelectorAll = sel => sel === '[data-testid="agent-response"]' ? [response] : [];
+  await p.context.__agyPowertools.syncSettings({ language: 'zh-CN' });
+  assert.equal(attrs.get('data-tooltip-id'), 'agy-completed-conv-worked-1');
 
   // Dispose restores both split worked-for spans and clears bubble CSS vars
   p.context.__agyPowertools.dispose();
