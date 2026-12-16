@@ -3135,6 +3135,50 @@ test('OpenAI Chat, OpenAI Responses and Gemini omit unspecified or invalid maxTo
   }
 });
 
+test('completeAgentTurn negotiates max_tokens to max_completion_tokens unless chatOutputTokenField is forced', async () => {
+  const bodies = [];
+  const fetcher = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if (Object.hasOwn(body, 'max_tokens')) {
+      return makeJsonResponse({
+        error: { param: 'max_tokens', message: 'Unsupported parameter: max_tokens. Use max_completion_tokens instead.' }
+      }, { status: 400 });
+    }
+    return makeJsonResponse({ choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] });
+  };
+  const base = {
+    protocol: 'openai',
+    baseUrl: 'https://relay.example.com/v1',
+    model: 'gpt-5.4',
+    apiKey: 'sk-test',
+    messages: [{ role: 'user', content: 'Hi' }],
+    maxTokens: 512,
+    stream: false,
+    fetcher
+  };
+
+  const negotiated = await completeAgentTurn(base);
+  assert.equal(negotiated.ok, true, negotiated.error);
+  assert.equal(negotiated.text, 'OK');
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].max_tokens, 512);
+  assert.equal(Object.hasOwn(bodies[0], 'max_completion_tokens'), false);
+  assert.equal(bodies[1].max_completion_tokens, 512);
+  assert.equal(Object.hasOwn(bodies[1], 'max_tokens'), false);
+
+  const beforeForced = bodies.length;
+  const forced = await completeAgentTurn({ ...base, chatOutputTokenField: 'max_tokens' });
+  assert.equal(forced.ok, false);
+  assert.equal(forced.code, 'http-error');
+  assert.equal(forced.status, 400);
+  assert.equal(forced.providerParam, 'max_tokens');
+  assert.match(forced.error, /Unsupported parameter: max_tokens/);
+  assert.equal(bodies.length, beforeForced + 1);
+  assert.equal(bodies.at(-1).max_tokens, 512);
+  assert.equal(Object.hasOwn(bodies.at(-1), 'max_completion_tokens'), false);
+});
+
 test('Anthropic uses model-aware max_tokens defaults at the fetch boundary and honors explicit overrides', async () => {
   const cases = [
     ['claude-3-opus-20240229', {}, 4096],
