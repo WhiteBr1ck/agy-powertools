@@ -13,6 +13,14 @@ import { nativeSource, sendHostReply } from '../lib/native-host.mjs';
 
 const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
 
+test('account switching, adoption and recovery allow slow credential operations', () => {
+  const timeout = vm.runInNewContext(source.slice(source.indexOf('const requestTimeoutMs ='), source.indexOf('const windowStartedAtMs =')) + 'requestTimeoutMs');
+  for (const method of ['switch', 'adoptActive', 'restorePrevious', 'completeAdd', 'prepareAdd']) {
+    assert.equal(timeout('accounts.' + method), 90000, method);
+  }
+  assert.equal(timeout('accounts.list'), 10000);
+});
+
 function page(ready = false) {
   const callbacks = new Map();
   const nodes = [];

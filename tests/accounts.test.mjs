@@ -10626,7 +10626,15 @@ test('external switch adoption: auto-adds new accounts, recovers quarantined fre
   assert.equal(mismatch.credentialMismatch.uiEmail, 'beta@example.com');
   assert.equal(mismatch.credentialMismatch.credentialEmail, 'gamma@example.com');
 
-  const adopted = store.adoptActiveAccount();
+  const beforeAccounts = readFileSync(join(dir, 'accounts.json'));
+  const beforeSlots = new Map(slots);
+  for (const expectedEmail of ['beta@example.com', '', undefined]) {
+    assert.throws(() => store.adoptActiveAccount({ expectedEmail }), { code: 'ADOPT_EMAIL_MISMATCH' });
+    assert.deepEqual(readFileSync(join(dir, 'accounts.json')), beforeAccounts);
+    assert.deepEqual(slots, beforeSlots);
+    assert.equal(launchCount, 0);
+  }
+  const adopted = store.adoptActiveAccount({ expectedEmail: '  GAMMA@Example.com ' });
   assert.equal(adopted.ok, true);
   assert.equal(adopted.adopted, true);
   assert.equal(adopted.switchPending, true);
@@ -10643,14 +10651,16 @@ test('external switch adoption: auto-adds new accounts, recovers quarantined fre
 
   // 4. Rejects unverified-jwt, conflicting refreshHash, disabled target, and missing credential.
   slots.set(activeKey, JSON.stringify({ token: { refresh_token: '1//FAKE-unverified' }, id_token: `${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from('{"email":"unv@example.com"}').toString('base64url')}.sig` }));
-  assert.throws(() => store.adoptActiveAccount(), /无法确认系统凭据所属账号/);
+  assert.throws(() => store.adoptActiveAccount({ expectedEmail: 'unv@example.com' }), { code: 'ADOPT_UNVERIFIED' });
 
   slots.set(activeKey, makeEnvelope('delta@example.com', '1//FAKE-alpha-111'));
-  assert.throws(() => store.adoptActiveAccount(), /刷新令牌与其他账号重复/);
+  assert.throws(() => store.adoptActiveAccount({ expectedEmail: 'delta@example.com' }), { code: 'ADOPT_TOKEN_CONFLICT' });
+  slots.delete(activeKey);
+  assert.throws(() => store.adoptActiveAccount({ expectedEmail: 'delta@example.com' }), { code: 'ADOPT_MISSING' });
 
   store.setDisabled(alphaId, true);
   slots.set(activeKey, makeEnvelope('alpha@example.com', '1//FAKE-alpha-999'));
-  assert.throws(() => store.adoptActiveAccount(), /已禁用/);
+  assert.throws(() => store.adoptActiveAccount({ expectedEmail: 'alpha@example.com' }), /已禁用/);
   store.setDisabled(alphaId, false);
 
   // 5. Quarantined account stays blocked on passive syncActive, but recovers cleanly on explicit adoptActiveAccount with a fresh credential.
@@ -10664,12 +10674,12 @@ test('external switch adoption: auto-adds new accounts, recovers quarantined fre
   // Same invalidated hash stays blocked on both syncActive and adoptActiveAccount.
   slots.set(activeKey, makeEnvelope('alpha@example.com', '1//FAKE-alpha-111'));
   assert.equal(store.syncActive({ email: 'alpha@example.com' }).canRecordQuota, false);
-  assert.throws(() => store.adoptActiveAccount(), /失效|串号|隔离/);
+  assert.throws(() => store.adoptActiveAccount({ expectedEmail: 'alpha@example.com' }), /失效|串号|隔离/);
 
   // Fresh external credential stays guarded on passive syncActive, then clears quarantine on explicit adoptActiveAccount.
   slots.set(activeKey, makeEnvelope('alpha@example.com', '1//FAKE-alpha-fresh-888'));
   assert.equal(store.syncActive({ email: 'alpha@example.com' }).canRecordQuota, false);
-  const adoptedRecovery = store.adoptActiveAccount();
+  const adoptedRecovery = store.adoptActiveAccount({ expectedEmail: 'alpha@example.com' });
   assert.equal(adoptedRecovery.ok, true);
   writeFileSync(join(dir, 'relaunch-ack.json'), JSON.stringify({ appliedSwitchId: lastSwitch.switchId, state: 'launched', ok: true, at: clock }));
   clock += 1000;
@@ -10681,7 +10691,7 @@ test('external switch adoption: auto-adds new accounts, recovers quarantined fre
   assert.equal(persistedAlpha.hasCredential, true);
 
   // 6. UI surfaces "采用系统账号并重启" button in both Popover and Settings when credential differs from UI window.
-  let adoptCalls = 0;
+  const adoptCalls = [];
   const ui = createPanelHarness(
     {
       activeId: betaId,
@@ -10691,7 +10701,7 @@ test('external switch adoption: auto-adds new accounts, recovers quarantined fre
     { multiAccount: true, language: 'zh-CN' },
     {
       capabilities: { email: 'beta@example.com', name: 'Beta' },
-      adoptSystemAccount: async () => { adoptCalls++; return { ok: true, relaunching: true }; }
+      adoptSystemAccount: async email => { adoptCalls.push(email); return { ok: true, relaunching: true }; }
     }
   );
   const quotasTree = ui.renderQuotas();
@@ -10703,12 +10713,17 @@ test('external switch adoption: auto-adds new accounts, recovers quarantined fre
   assert.ok(dialog);
   ui.find(dialog, 'agy-switch-confirm').props.onClick();
   await new Promise(r => setImmediate(r));
-  assert.equal(adoptCalls, 1);
+  assert.deepEqual(adoptCalls, ['gamma@example.com']);
 
   let popTree = ui.renderSwitcher();
   ui.find(popTree, 'agy-account-switcher-trigger').props.onClick();
   popTree = ui.renderSwitcher();
   assert.ok(ui.find(popTree, 'agy-popover-adopt-system-account'), 'Popover mismatch banner exposes adopt button');
+  ui.find(popTree, 'agy-popover-adopt-system-account').props.onClick();
+  const popDialog = ui.find(ui.renderSwitcher(), 'agy-account-switch-dialog');
+  ui.find(popDialog, 'agy-switch-confirm').props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(adoptCalls, ['gamma@example.com', 'gamma@example.com']);
 
   // 7. Equal-email quarantined mismatch also surfaces explicit adopt button.
   const sameEmailUi = createPanelHarness(
