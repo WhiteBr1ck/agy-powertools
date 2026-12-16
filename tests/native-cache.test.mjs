@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {mkdtempSync,readdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createNativeBindingHintCache,createNativeDeclarationCache,declaredNativeNames,readLocalBundle} from '../lib/native-cache.mjs';
+import {combineFetchErrors,createNativeBindingHintCache,createNativeDeclarationCache,declaredNativeNames,describeFetchError,readLocalBundle} from '../lib/native-cache.mjs';
 
 test('2.40 reads and revalidates /main.js over HTTP without following redirects',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'agy-http-cache-'));
@@ -83,6 +83,74 @@ test('component discovery falls back to page-context fetch when direct Node requ
     });
     assert.equal(fallbackCalls,1);
     assert.deepEqual(names,['PageBound']);
+  }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('fetch error descriptions keep error type and code, and combined errors retain both failures',()=>{
+  const range=new RangeError('Max decompressed message size exceeded');
+  assert.equal(describeFetchError(range),'RangeError: Max decompressed message size exceeded');
+  const coded=Object.assign(new Error('connect failed'),{code:'ECONNREFUSED'});
+  assert.equal(describeFetchError(coded),'ECONNREFUSED: connect failed');
+  const already=Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'});
+  assert.equal(describeFetchError(already),'connect ECONNREFUSED');
+  const combined=combineFetchErrors(range,coded);
+  assert.equal(combined.message,'RangeError: Max decompressed message size exceeded（回退请求失败: ECONNREFUSED: connect failed）');
+  assert.equal(combined.cause,range);
+  assert.equal(combined.primaryError,range);
+  assert.equal(combined.fallbackError,coded);
+});
+
+test('fallback-first fetch preserves both errors when page and direct requests fail',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'agy-component-errors-'));
+  try{
+    const primaryError=new RangeError('Max decompressed message size exceeded');
+    const fallbackError=Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:45678'),{code:'ECONNREFUSED'});
+    const discover=createNativeDeclarationCache({directory,request:async()=>{throw fallbackError;}});
+    await assert.rejects(
+      ()=>discover('https://127.0.0.1:45678',{version:'2.40.0',preferFallback:true,fallbackFetch:async()=>{throw primaryError;}}),
+      error=>{
+        assert.match(error.message,/RangeError/);
+        assert.match(error.message,/Max decompressed message size exceeded/);
+        assert.match(error.message,/回退请求失败/);
+        assert.match(error.message,/ECONNREFUSED/);
+        assert.equal(error.cause,primaryError);
+        assert.equal(error.primaryError,primaryError);
+        assert.equal(error.fallbackError,fallbackError);
+        return true;
+      }
+    );
+  }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('fallback-first fetch succeeds through direct request when page fetch fails',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'agy-component-errors-'));
+  try{
+    const primaryError=new RangeError('Max decompressed message size exceeded');
+    const discover=createNativeDeclarationCache({directory,request:async()=>({status:200,source:'const Direct=1;',headers:{}})});
+    const names=await discover('https://127.0.0.1:45678',{version:'2.40.0',preferFallback:true,fallbackFetch:async()=>{throw primaryError;}});
+    assert.deepEqual(names,['Direct']);
+  }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('direct-first fetch preserves both errors when direct and page requests fail',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'agy-component-errors-'));
+  try{
+    const primaryError=Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'});
+    const fallbackError=new RangeError('Max decompressed message size exceeded');
+    const discover=createNativeDeclarationCache({directory,request:async()=>{throw primaryError;}});
+    await assert.rejects(
+      ()=>discover('https://127.0.0.1:45678',{version:'2.40.0',preferFallback:false,fallbackFetch:async()=>{throw fallbackError;}}),
+      error=>{
+        assert.match(error.message,/ECONNREFUSED/);
+        assert.match(error.message,/回退请求失败/);
+        assert.match(error.message,/RangeError/);
+        assert.match(error.message,/Max decompressed message size exceeded/);
+        assert.equal(error.cause,primaryError);
+        assert.equal(error.primaryError,primaryError);
+        assert.equal(error.fallbackError,fallbackError);
+        return true;
+      }
+    );
   }finally{rmSync(directory,{recursive:true,force:true});}
 });
 

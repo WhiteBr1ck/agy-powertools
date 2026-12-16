@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { CDP_REPLY_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, nativeSource, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
+import { CDP_REPLY_CHUNK_CHARS, NATIVE_BUNDLE_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, connectCdp, fetchBundleFromPage, nativeSource, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
 import { DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
 
@@ -49,7 +49,7 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
     ...options,
     onStatus() {},
     discover: options.discover ?? (async () => []),
-    connect: async () => ({
+    connect: options.connect ?? (async () => ({
       socket: { addEventListener() {}, close() { closed = true; } },
       onEvent(fn) { receive = fn; },
       async send(method, params = {}) {
@@ -86,7 +86,7 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
         if (method === 'Runtime.evaluate' && evaluate) return { result: { value: evaluate(params) } };
         return { result: { value: false } };
       }
-    })
+    }))
   });
   t.after(async () => {
     await host();
@@ -99,6 +99,41 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
       await receive({ method: 'Runtime.executionContextsCleared' });
       contextId += 1;
       await createContext();
+    }
+  };
+}
+
+function createPageBundleClient({ source = '', status = 200, headers = {}, chunkResult } = {}) {
+  const calls = [];
+  const state = { request: null, value: null, released: null };
+  return {
+    calls,
+    state,
+    async send(method, params = {}) {
+      calls.push({ method, params });
+      if (method === 'Runtime.evaluate' && typeof params.expression === 'string' && params.expression.startsWith('fetch(')) {
+        const value = await runInNewContext(params.expression, {
+          fetch: async (url, init) => {
+            state.request = new Request(url, init);
+            return new Response(status === 200 ? source : null, { status, headers });
+          }
+        });
+        if (params.returnByValue) return { result: { value } };
+        state.value = value;
+        return { result: { objectId: 'bundle-object-1' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        const fn = runInNewContext(`(${params.functionDeclaration})`);
+        const args = (params.arguments || []).map(arg => arg.value);
+        let value = fn.apply(state.value, args);
+        if (typeof chunkResult === 'function' && Array.isArray(params.arguments)) value = chunkResult(value, params);
+        return { result: { value } };
+      }
+      if (method === 'Runtime.releaseObject') {
+        state.released = params.objectId;
+        return {};
+      }
+      return {};
     }
   };
 }
@@ -310,6 +345,208 @@ test('page fallback pins /main.js to the probed Hub and preserves cache validato
   assert.equal(request.mode, 'same-origin');
   assert.equal(request.redirect, 'error');
   assert.equal(request.headers.get('If-None-Match'), '"v1"');
+});
+
+test('fetchBundleFromPage chunked mode reassembles bundles, preserves fetch options, handles surrogate boundaries, and releases the object', async () => {
+  const source = 'ab😀cd😀ef';
+  const page = createPageBundleClient({ source, headers: { etag: '"v1"' } });
+  const result = await fetchBundleFromPage(page, origin, { 'If-None-Match': '"v1"', 'X-Custom': 'ssh-test' }, { chunked: true, chunkChars: 3 });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.etag, '"v1"');
+  assert.equal(result.source, source);
+
+  assert.equal(page.state.request.url, origin + '/main.js');
+  assert.equal(page.state.request.mode, 'same-origin');
+  assert.equal(page.state.request.redirect, 'error');
+  assert.equal(page.state.request.headers.get('If-None-Match'), '"v1"');
+  assert.equal(page.state.request.headers.get('X-Custom'), 'ssh-test');
+
+  const evalCalls = page.calls.filter(call => call.method === 'Runtime.evaluate');
+  assert.equal(evalCalls.length, 1);
+  assert.equal(evalCalls[0].params.awaitPromise, true);
+  assert.equal(evalCalls[0].params.returnByValue, false);
+
+  const functionCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+  assert.equal(functionCalls.length, 4);
+  assert.ok(functionCalls.every(call => call.params.objectId === 'bundle-object-1'));
+  assert.equal(functionCalls[0].params.functionDeclaration, 'function(){return{status:this.status,headers:this.headers,length:typeof this.source==="string"?this.source.length:-1};}');
+  assert.deepEqual(functionCalls.slice(1).map(call => call.params.arguments.map(arg => arg.value)), [[0, 3], [4, 7], [8, 10]]);
+
+  const releases = page.calls.filter(call => call.method === 'Runtime.releaseObject');
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].params.objectId, 'bundle-object-1');
+  assert.equal(page.state.released, 'bundle-object-1');
+});
+
+test('fetchBundleFromPage non-chunked mode reports the first exception line and missing values', async () => {
+  const exceptionClient = {
+    async send() {
+      return { exceptionDetails: { exception: { description: 'TypeError: boom\n    at page' } } };
+    }
+  };
+  await assert.rejects(
+    () => fetchBundleFromPage(exceptionClient, origin),
+    error => error.message === '页面上下文读取原生界面组件失败 (TypeError: boom)'
+  );
+  const missingClient = { async send() { return { result: {} }; } };
+  await assert.rejects(
+    () => fetchBundleFromPage(missingClient, origin),
+    error => error.message === '页面上下文读取原生界面组件失败'
+  );
+});
+
+test('connectCdp preserves socket error and abnormal close details for pending commands', async t => {
+  const sockets = [];
+  class FakeWebSocket {
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.listeners = new Map();
+      sockets.push(this);
+    }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    dispatch(type, event = {}) {
+      for (const fn of this.listeners.get(type) || []) fn(event);
+    }
+    send() {}
+    close() {}
+  }
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = FakeWebSocket;
+  t.after(() => { globalThis.WebSocket = originalWebSocket; });
+
+  const opening = connectCdp('ws://127.0.0.1:1/devtools/page/unavailable');
+  const unavailableSocket = sockets[0];
+  unavailableSocket.dispatch('error', { error: new RangeError('connect refused') });
+  await assert.rejects(opening, error => error.message === '调试接口不可用');
+
+  const connecting = connectCdp('ws://127.0.0.1:1/devtools/page/hub');
+  const socket = sockets[1];
+  socket.readyState = FakeWebSocket.OPEN;
+  socket.dispatch('open');
+  const client = await connecting;
+  const pending = client.send('Runtime.evaluate', { expression: '1' });
+  const socketError = new RangeError('Max decompressed message size exceeded');
+  socket.dispatch('error', { error: socketError });
+  socket.dispatch('close', { code: 1006, reason: 'abnormal closure' });
+  await assert.rejects(pending, error => {
+    assert.match(error.message, /调试接口已断开/);
+    assert.match(error.message, /RangeError/);
+    assert.match(error.message, /Max decompressed message size exceeded/);
+    assert.match(error.message, /1006/);
+    assert.match(error.message, /abnormal closure/);
+    assert.equal(error.cause, socketError);
+    assert.equal(error.closeCode, 1006);
+    return true;
+  });
+});
+
+test('fetchBundleFromPage chunked mode returns HTTP 304 without chunk calls and still releases the object', async () => {
+  const page = createPageBundleClient({ status: 304, headers: { etag: '"cached"' } });
+  const result = await fetchBundleFromPage(page, origin, { 'If-None-Match': '"cached"' }, { chunked: true });
+  assert.equal(result.status, 304);
+  assert.equal(result.source, '');
+  assert.equal(result.headers.etag, '"cached"');
+  const functionCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+  assert.equal(functionCalls.length, 1);
+  assert.equal(page.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(page.state.released, 'bundle-object-1');
+});
+
+test('fetchBundleFromPage chunked mode rejects oversized bundles and still releases the object', async () => {
+  const page = createPageBundleClient({ source: 'abcdef', headers: {} });
+  await assert.rejects(() => fetchBundleFromPage(page, origin, {}, { chunked: true, maxLength: 5 }), /原生界面组件过大/);
+  assert.equal(page.calls.filter(call => call.method === 'Runtime.callFunctionOn').length, 1);
+  assert.equal(page.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(page.state.released, 'bundle-object-1');
+});
+
+test('fetchBundleFromPage chunked mode rejects mismatched chunk lengths and still releases the object', async () => {
+  const shortChunk = createPageBundleClient({
+    source: 'abcdef',
+    chunkResult: (value, params) => params.arguments[0].value === 0 ? value.slice(0, 2) : value
+  });
+  await assert.rejects(() => fetchBundleFromPage(shortChunk, origin, {}, { chunked: true, chunkChars: 3 }), /页面上下文读取原生界面组件失败/);
+  assert.equal(shortChunk.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(shortChunk.state.released, 'bundle-object-1');
+
+  const badSurrogateExtension = createPageBundleClient({
+    source: 'abcdef',
+    chunkResult: (value, params) => params.arguments[0].value === 0 ? value + 'X' : value
+  });
+  await assert.rejects(() => fetchBundleFromPage(badSurrogateExtension, origin, {}, { chunked: true, chunkChars: 3 }), /页面上下文读取原生界面组件失败/);
+  assert.equal(badSurrogateExtension.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(badSurrogateExtension.state.released, 'bundle-object-1');
+});
+
+test('SSH windows fetch /main.js through chunked CDP fallback across the default chunk boundary and release the object', async t => {
+  const sshSource = 'a'.repeat(NATIVE_BUNDLE_CHUNK_CHARS - 1) + '😀' + 'z'.repeat(32);
+  for (const [name, probeValue] of [
+    ['sshKind', { ua: 'Antigravity/2.40.0', isHub: true, sshKind: 'ssh', sshHost: '', title: 'Antigravity' }],
+    ['sshHost', { ua: 'Antigravity/2.40.0', isHub: true, sshKind: '', sshHost: 'prod-box', title: 'Antigravity' }]
+  ]) {
+    await t.test(name, async sub => {
+      let discoverOpts;
+      const page = createPageBundleClient({ source: sshSource, headers: { etag: '"ssh-v1"', 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } });
+      await startHost(sub, {
+        options: {
+          connect: async () => ({
+            socket: { addEventListener() {}, close() {} },
+            onEvent() {},
+            async send(method, params = {}) {
+              if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+              if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+              if (method === 'Runtime.evaluate' && params.expression.includes('const isHub=')) {
+                return { result: { value: probeValue } };
+              }
+              if (method === 'Runtime.evaluate' || method === 'Runtime.callFunctionOn' || method === 'Runtime.releaseObject') {
+                return page.send(method, params);
+              }
+              return {};
+            }
+          }),
+          discover: async (_origin, opts) => {
+            discoverOpts = opts;
+            return [];
+          }
+        }
+      });
+      assert.equal(discoverOpts.preferFallback, true);
+      assert.equal(discoverOpts.cacheScope, 'ssh');
+      const result = await discoverOpts.fallbackFetch(origin, { 'If-None-Match': '"ssh-v1"', 'X-Channel': 'ssh' });
+      assert.equal(result.status, 200);
+      assert.equal(result.source, sshSource);
+      assert.equal(result.headers.etag, '"ssh-v1"');
+      assert.equal(result.headers['last-modified'], 'Mon, 01 Jan 2024 00:00:00 GMT');
+
+      assert.equal(page.state.request.url, origin + '/main.js');
+      assert.equal(page.state.request.mode, 'same-origin');
+      assert.equal(page.state.request.redirect, 'error');
+      assert.equal(page.state.request.headers.get('If-None-Match'), '"ssh-v1"');
+      assert.equal(page.state.request.headers.get('X-Channel'), 'ssh');
+
+      const fetchEvalCalls = page.calls.filter(call => call.method === 'Runtime.evaluate' && call.params.expression.startsWith('fetch('));
+      assert.equal(fetchEvalCalls.length, 1);
+      assert.equal(fetchEvalCalls[0].params.returnByValue, false);
+      assert.equal(fetchEvalCalls[0].params.awaitPromise, true);
+
+      const functionCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+      assert.equal(functionCalls.length, 3);
+      assert.deepEqual(functionCalls.slice(1).map(call => call.params.arguments.map(arg => arg.value)), [
+        [0, NATIVE_BUNDLE_CHUNK_CHARS],
+        [NATIVE_BUNDLE_CHUNK_CHARS + 1, sshSource.length]
+      ]);
+      const releases = page.calls.filter(call => call.method === 'Runtime.releaseObject');
+      assert.equal(releases.length, 1);
+      assert.equal(releases[0].params.objectId, 'bundle-object-1');
+      assert.equal(page.state.released, 'bundle-object-1');
+    });
+  }
 });
 
 test('CDP closes rejected or unavailable hub probes without binding or injection', async t => {
