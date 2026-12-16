@@ -6,10 +6,12 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { createSettingsStore } from '../lib/settings.mjs';
 import { createUpdateCheckStore } from '../lib/updates.mjs';
-import { createCompatibilityRecoveryCoordinator } from '../lib/update-manager.mjs';
+import { createCompatibilityRecoveryCoordinator, updateStatus } from '../lib/update-manager.mjs';
+import { installationPaths } from '../lib/lifecycle.mjs';
 import { nativeBundleHash, startNativeIntegration } from '../lib/native-host.mjs';
 
 function makeHarness({
+  dir = mkdtempSync(join(tmpdir(), 'agy-compat-recovery-')),
   currentVersion = '2.20.6',
   initialSettings = { enabled: true, autoCheckUpdates: true, autoInstallUpdates: true, updateChannel: 'stable' },
   remoteSsh = false,
@@ -21,7 +23,6 @@ function makeHarness({
   rateLimitBackoffMs = 60 * 60 * 1000,
   errorBackoffMs = 5 * 60 * 1000
 } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'agy-compat-recovery-'));
   let clock = startNow;
   const now = () => clock;
   const advance = ms => { clock += ms; };
@@ -112,6 +113,66 @@ test('createCompatibilityRecoveryCoordinator auto-installs same-major fix when c
   }
 });
 
+test('install rate limiting blocks cached retries for a full hour even across client changes', async t => {
+  let limited = true;
+  const h = makeHarness({
+    check: async () => ({ status: 'available', version: '2.20.7', canInstall: true }),
+    installUpdate: async () => {
+      if (limited) throw Object.assign(new Error('limited'), { code: 'RATE_LIMITED' });
+      return { status: 'preparing' };
+    }
+  });
+  t.after(h.cleanup);
+  assert.equal((await h.coordinator.report({ clientVersion: '2.41.1' })).reason, 'rate-limited');
+  limited = false;
+  for (const elapsed of [0, 1800000, 1799999]) {
+    h.advance(elapsed);
+    assert.equal((await h.coordinator.report({ clientVersion: '2.41.2' })).reason, 'cooldown');
+    assert.equal(h.installCalls.length, 1);
+    assert.equal(h.checkCalls.length, 1);
+  }
+  h.advance(1);
+  assert.equal((await h.coordinator.report()).action, 'installing');
+  assert.equal(h.installCalls.length, 2);
+});
+
+for (const status of ['failed', 'rolled-back']) {
+  test(`recovery survives restart after ${status} status expires and accepts a newer release`, async t => {
+    let version = '2.20.7';
+    const check = async () => ({ status: 'available', version, canInstall: true });
+    const first = makeHarness({ check, startNow: Date.now() - 31 * 60000 });
+    t.after(first.cleanup);
+    const { attemptId } = await first.coordinator.report();
+    assert.ok(attemptId);
+    first.coordinator.dispose();
+    const state = join(installationPaths(first.dir).data, 'update-state.json');
+    writeFileSync(state, JSON.stringify({ status, version, attemptId, at: first.now() }));
+    assert.equal((await updateStatus(first.dir, '2.20.6')).status, 'idle');
+    const restarted = makeHarness({ dir: first.dir, check, startNow: Date.now(), getUpdateStatus: updateStatus });
+    assert.equal((await restarted.coordinator.report()).reason, 'already-attempted');
+    assert.equal(restarted.installCalls.length, 0);
+    version = '2.20.8';
+    restarted.advance(31 * 60000);
+    assert.equal((await restarted.coordinator.report()).action, 'installing');
+    assert.deepEqual(restarted.installCalls.map(call => call.expectedVersion), [version]);
+  });
+}
+
+test('recovery attempts expire after a day and a healthy restart clears persisted protection', async t => {
+  const check = async () => ({ status: 'available', version: '2.20.7', canInstall: true });
+  const h = makeHarness({ check, installUpdate: async () => { throw new Error('failed'); } });
+  t.after(h.cleanup);
+  assert.equal((await h.coordinator.report()).reason, 'install-error');
+  h.advance(24 * 3600000);
+  assert.equal((await h.coordinator.report()).reason, 'install-error');
+  h.coordinator.dispose();
+  const restart = () => makeHarness({ dir: h.dir, check, startNow: h.now() });
+  const healthy = restart();
+  healthy.coordinator.reset();
+  healthy.coordinator.dispose();
+  assert.equal((await restart().coordinator.report()).action, 'installing');
+});
+
 test('createCompatibilityRecoveryCoordinator respects enabled, autoCheckUpdates, autoInstallUpdates, remoteSsh, dismissedVersion, and cross-major guards', async () => {
   const h = makeHarness({
     currentVersion: '2.20.6',
@@ -130,6 +191,8 @@ test('createCompatibilityRecoveryCoordinator respects enabled, autoCheckUpdates,
     assert.equal(avail.version, '2.20.7');
     assert.equal(h.installCalls.length, 0);
     assert.equal(h.statuses.filter(s => s.includes('v2.20.7')).length, 1);
+    assert.match(h.statuses[0], /尚未确认.*下载并运行安装程序.*重启 Antigravity/);
+    assert.doesNotMatch(h.statuses[0], /面板|兼容更新/);
 
     // Turning autoInstallUpdates=true installs immediately from cached update-check.json without waiting for cooldown
     h.settings.set({ autoInstallUpdates: true });
