@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { CDP_REPLY_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, nativeSource, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
+import { CDP_BUNDLE_CHUNK_CHARS, CDP_REPLY_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, fetchBundleViaCdp, nativeSource, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
 import { DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
 
@@ -26,6 +26,8 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
   const calls = [];
   const replies = new Map();
   const replyChunks = new Map();
+  const remoteObjects = new Map();
+  let remoteObjectSeq = 0;
   let receive;
   let closed = false;
   let requestId = 0;
@@ -83,7 +85,28 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
           });
           return { result: { value: chunkResult } };
         }
-        if (method === 'Runtime.evaluate' && evaluate) return { result: { value: evaluate(params) } };
+        if (method === 'Runtime.evaluate' && evaluate) {
+          const value = await evaluate(params);
+          if (params.returnByValue === false) {
+            const objectId = `remote-obj-${++remoteObjectSeq}`;
+            remoteObjects.set(objectId, value);
+            return { result: { type: 'object', objectId } };
+          }
+          return { result: { value } };
+        }
+        if (method === 'Runtime.callFunctionOn') {
+          const targetObj = remoteObjects.get(params.objectId);
+          const args = Array.isArray(params.arguments) ? params.arguments.map(a => a?.value) : [];
+          const value = runInNewContext(`(${params.functionDeclaration}).apply(__thisObj, __args)`, {
+            __thisObj: targetObj,
+            __args: args
+          });
+          return { result: { value } };
+        }
+        if (method === 'Runtime.releaseObject') {
+          remoteObjects.delete(params.objectId);
+          return {};
+        }
         return { result: { value: false } };
       }
     })
@@ -1654,4 +1677,109 @@ test('WSL revealUri validates before requesting host fallback and keeps SSH bloc
     platform: 'linux', options, evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh' } } })
   });
   for (const method of ['file.revealUri', 'file.reveal']) assert.match((await ssh.rpc(method, uri)).error, /SSH/);
+});
+
+test('fetchBundleViaCdp chunks /main.js reads, preserves 304/non-200, guards size/chunks, and always releases objectId', async () => {
+  const makeMockClient = ({ result, exceptionDetails, overrideChunk } = {}) => {
+    const sent = [];
+    const released = [];
+    const objs = new Map();
+    let seq = 0;
+    const client = {
+      sent,
+      released,
+      async send(method, params = {}) {
+        sent.push({ method, params });
+        if (method === 'Runtime.evaluate') {
+          assert.equal(params.awaitPromise, true);
+          assert.equal(params.returnByValue, false);
+          if (exceptionDetails) return { exceptionDetails };
+          const objectId = `obj-${++seq}`;
+          objs.set(objectId, result);
+          return { result: { type: 'object', objectId } };
+        }
+        if (method === 'Runtime.callFunctionOn') {
+          const obj = objs.get(params.objectId);
+          const args = (params.arguments || []).map(a => a?.value);
+          if (args.length === 2 && typeof overrideChunk === 'function') {
+            const custom = overrideChunk(args[0], args[1]);
+            if (custom !== undefined) return custom;
+          }
+          const value = runInNewContext(`(${params.functionDeclaration}).apply(__thisObj, __args)`, {
+            __thisObj: obj,
+            __args: args
+          });
+          return { result: { value } };
+        }
+        if (method === 'Runtime.releaseObject') {
+          released.push(params.objectId);
+          objs.delete(params.objectId);
+          return {};
+        }
+        throw new Error(`unexpected method: ${method}`);
+      }
+    };
+    return client;
+  };
+
+  // 1. Multi-chunk 200 transfer
+  assert.equal(CDP_BUNDLE_CHUNK_CHARS, 512 * 1024);
+  const payload = 'const A=1;'.repeat(250);
+  const client1 = makeMockClient({
+    result: { status: 200, headers: { etag: '"e1"' }, source: payload }
+  });
+  const res1 = await fetchBundleViaCdp(client1, origin, { 'If-None-Match': '"e0"' }, { chunkChars: 1000 });
+  assert.equal(res1.status, 200);
+  assert.deepEqual(res1.headers, { etag: '"e1"' });
+  assert.equal(res1.source, payload);
+  const chunkCalls = client1.sent.filter(c => c.method === 'Runtime.callFunctionOn' && c.params.arguments?.length === 2);
+  assert.equal(chunkCalls.length, Math.ceil(payload.length / 1000));
+  assert.deepEqual(chunkCalls[0].params.arguments, [{ value: 0 }, { value: 1000 }]);
+  assert.deepEqual(client1.released, ['obj-1']);
+
+  // 2. 304 skips chunk reads and releases objectId
+  const client304 = makeMockClient({
+    result: { status: 304, headers: { etag: '"e1"' }, source: '' }
+  });
+  const res304 = await fetchBundleViaCdp(client304, origin);
+  assert.deepEqual(res304, { status: 304, headers: { etag: '"e1"' }, source: '' });
+  assert.equal(client304.sent.filter(c => c.method === 'Runtime.callFunctionOn').length, 1);
+  assert.deepEqual(client304.released, ['obj-1']);
+
+  // 3. Non-200 status returns empty source and releases objectId
+  const client500 = makeMockClient({
+    result: { status: 500, headers: {}, source: '' }
+  });
+  const res500 = await fetchBundleViaCdp(client500, origin);
+  assert.deepEqual(res500, { status: 500, headers: {}, source: '' });
+  assert.deepEqual(client500.released, ['obj-1']);
+
+  // 4. Oversized payload rejects and releases objectId
+  const clientBig = makeMockClient({
+    result: { status: 200, headers: {}, source: 'x'.repeat(20) }
+  });
+  await assert.rejects(() => fetchBundleViaCdp(clientBig, origin, {}, { maxChars: 10 }), /原生界面组件过大/);
+  assert.deepEqual(clientBig.released, ['obj-1']);
+
+  // 5. Truncated chunk rejects and still releases objectId
+  const clientTrunc = makeMockClient({
+    result: { status: 200, headers: {}, source: 'x'.repeat(25) },
+    overrideChunk: start => (start === 10 ? { result: { value: { text: 'short', next: 20 } } } : undefined)
+  });
+  await assert.rejects(() => fetchBundleViaCdp(clientTrunc, origin, {}, { chunkChars: 10 }), /分块失败/);
+  assert.deepEqual(clientTrunc.released, ['obj-1']);
+
+  // 6. Surrogate pair at chunk boundary is kept intact
+  const surrogatePayload = `${'a'.repeat(9)}😀${'b'.repeat(9)}`;
+  const clientSurrogate = makeMockClient({
+    result: { status: 200, headers: {}, source: surrogatePayload }
+  });
+  const resSurrogate = await fetchBundleViaCdp(clientSurrogate, origin, {}, { chunkChars: 10 });
+  assert.equal(resSurrogate.source, surrogatePayload);
+  const surChunkCalls = clientSurrogate.sent.filter(c => c.method === 'Runtime.callFunctionOn' && c.params.arguments?.length === 2);
+  assert.deepEqual(surChunkCalls.map(c => c.params.arguments), [
+    [{ value: 0 }, { value: 10 }],
+    [{ value: 11 }, { value: 20 }]
+  ]);
+  assert.deepEqual(clientSurrogate.released, ['obj-1']);
 });

@@ -122,3 +122,29 @@ test('binding hint cache validates version/sourceHash/bindingsHash, persists acr
     assert.equal(createNativeBindingHintCache({directory}).read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
   }finally{rmSync(directory,{recursive:true,force:true});}
 });
+
+test('component discovery preserves initial fallback error and cause when both fallback and direct request fail',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'agy-component-err-'));
+  const fallbackErr=new Error('调试接口已断开 (1006: Max decompressed message size exceeded)');
+  const directErr=Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:45678'),{code:'ECONNREFUSED'});
+  const discover=createNativeDeclarationCache({
+    directory,
+    request:async()=>{throw directErr;}
+  });
+  try{
+    await assert.rejects(
+      ()=>discover('http://127.0.0.1:45678',{
+        version:'2.41.1',
+        cacheScope:'ssh',
+        preferFallback:true,
+        fallbackFetch:async()=>{throw fallbackErr;}
+      }),
+      err=>{
+        assert.match(err.message,/1006/);
+        assert.match(err.message,/ECONNREFUSED/);
+        assert.equal(err.cause,fallbackErr);
+        return true;
+      }
+    );
+  }finally{rmSync(directory,{recursive:true,force:true});}
+});
