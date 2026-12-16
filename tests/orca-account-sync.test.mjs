@@ -10,7 +10,7 @@ import {
   syncOrcaAntigravitySelectionAsync
 } from '../lib/orca-account-sync.mjs';
 import { createAccountsStore } from '../lib/accounts.mjs';
-import { runRelaunchJob } from '../lib/relaunch-worker.mjs';
+import { runRelaunchJob, verifiedSwitchProfileDir } from '../lib/relaunch-worker.mjs';
 
 test('resolveOrcaCliCandidates honors ORCA_CLI_COMMAND and omits unsafe control chars', () => {
   assert.deepEqual(
@@ -169,8 +169,9 @@ test('relaunch-worker calls syncOrcaSelection on credential switch and stays fai
     const jobPath = join(dir, 'relaunch-job.json');
     const ackPath = join(dir, 'relaunch-ack.json');
     const accountsPath = join(dir, 'accounts.json');
-    const profileDir = join(dir, 'profile');
-    mkdirSync(profileDir, { recursive: true });
+    const rawProfileDir = join(dir, 'profile');
+    mkdirSync(rawProfileDir, { recursive: true });
+    const profileDir = verifiedSwitchProfileDir(rawProfileDir);
     writeFileSync(targetExe, 'stub');
 
     const nonce = '0123456789abcdef0123456789abcdef';
@@ -226,7 +227,8 @@ test('relaunch-worker calls syncOrcaSelection on credential switch and stays fai
       pollMs: 1
     });
 
-    assert.equal(result.ok, true);
+    assert.equal(result.ok, true, `expected relaunch ok, got reason=${result.reason || 'unknown'}`);
+    assert.equal(result.appliedSwitchId, switchId);
     assert.deepEqual(syncedEmails, ['b@example.com']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
