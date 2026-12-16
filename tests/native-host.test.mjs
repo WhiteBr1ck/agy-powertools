@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import { createNativeDeclarationCache } from '../lib/native-cache.mjs';
 import { CDP_REPLY_CHUNK_CHARS, NATIVE_BUNDLE_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, connectCdp, fetchBundleFromPage, nativeSource, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
 import { DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
@@ -83,7 +84,7 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
           });
           return { result: { value: chunkResult } };
         }
-        if (method === 'Runtime.evaluate' && evaluate) return { result: { value: evaluate(params) } };
+        if (method === 'Runtime.evaluate' && evaluate) return { result: { value: params.awaitPromise ? await evaluate(params) : evaluate(params) } };
         return { result: { value: false } };
       }
     }))
@@ -103,7 +104,7 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
   };
 }
 
-function createPageBundleClient({ source = '', status = 200, headers = {}, chunkResult } = {}) {
+function createPageBundleClient({ source = '', status = 200, headers = {}, chunkResult, response } = {}) {
   const calls = [];
   const state = { request: null, value: null, released: null };
   return {
@@ -113,9 +114,10 @@ function createPageBundleClient({ source = '', status = 200, headers = {}, chunk
       calls.push({ method, params });
       if (method === 'Runtime.evaluate' && typeof params.expression === 'string' && params.expression.startsWith('fetch(')) {
         const value = await runInNewContext(params.expression, {
+          TextDecoder,
           fetch: async (url, init) => {
             state.request = new Request(url, init);
-            return new Response(status === 200 ? source : null, { status, headers });
+            return response ?? new Response(status === 200 ? source : null, { status, headers });
           }
         });
         if (params.returnByValue) return { result: { value } };
@@ -430,6 +432,7 @@ test('connectCdp preserves socket error and abnormal close details for pending c
   socket.readyState = FakeWebSocket.OPEN;
   socket.dispatch('open');
   const client = await connecting;
+  await assert.rejects(client.send('Runtime.callFunctionOn', {}, 5), /Runtime.callFunctionOn 超时/);
   const pending = client.send('Runtime.evaluate', { expression: '1' });
   const socketError = new RangeError('Max decompressed message size exceeded');
   socket.dispatch('error', { error: socketError });
@@ -458,8 +461,77 @@ test('fetchBundleFromPage chunked mode returns HTTP 304 without chunk calls and 
   assert.equal(page.state.released, 'bundle-object-1');
 });
 
-test('fetchBundleFromPage chunked mode rejects oversized bundles and still releases the object', async () => {
-  const page = createPageBundleClient({ source: 'abcdef', headers: {} });
+test('page rejects excessive Content-Length before reading and cancels oversized decompressed streams', async () => {
+  for (const [length, expectedReads] of [['6', 0], ['2', 2], ['invalid', 2], [null, 2]]) {
+    let reads = 0, cancelled = false;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (reads >= 3) return controller.close();
+        reads++;
+        controller.enqueue(new TextEncoder().encode('中'));
+      },
+      cancel() { cancelled = true; }
+    }, { highWaterMark: 0 });
+    const response = new Response(body, { headers: length ? { 'Content-Length': length } : {} });
+    const page = createPageBundleClient({ response });
+    await assert.rejects(fetchBundleFromPage(page, origin, {}, { chunked: true, maxLength: 5 }), /原生界面组件过大/);
+    assert.equal(reads, expectedReads);
+    assert.equal(cancelled, true);
+    assert.equal(body.locked, false);
+    assert.equal(page.calls.length, 1);
+  }
+});
+
+test('page reports HTTP errors with status and releases chunked responses', async () => {
+  for (const chunked of [false, true]) {
+    const page = createPageBundleClient({ status: 403 });
+    await assert.rejects(fetchBundleFromPage(page, origin, {}, { chunked }), { status: 403, message: /HTTP 403/ });
+    assert.equal(page.state.released, chunked ? 'bundle-object-1' : null);
+  }
+});
+
+test('chunk reads share one deadline and release the object before direct fallback', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-bundle-timeout-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const budgets = [];
+  const page = createPageBundleClient({ source: 'abcdef' });
+  const client = {
+    async send(method, params, budget) {
+      if (params.arguments) {
+        budgets.push(budget);
+        now += 6;
+      }
+      return page.send(method, params);
+    }
+  };
+  const discover = createNativeDeclarationCache({ directory, request: async () => {
+    assert.equal(page.state.released, 'bundle-object-1');
+    return { status: 200, source: 'const Direct=1;' };
+  } });
+  let pageError;
+  const names = await discover(origin, { preferFallback: true, fallbackFetch: async () => {
+    try {
+      return await fetchBundleFromPage(client, origin, {}, { chunked: true, chunkChars: 2, timeoutMs: 10 });
+    } catch (error) {
+      pageError = error;
+      throw error;
+    }
+  } });
+  assert.match(pageError.message, /超时/);
+  assert.deepEqual(budgets, [10, 4]);
+  assert.deepEqual(names, ['Direct']);
+});
+
+test('fetchBundleFromPage rejects oversized remote metadata and still releases the object', async () => {
+  const page = createPageBundleClient({ source: 'abc' });
+  const send = page.send;
+  page.send = async (method, params) => {
+    const reply = await send(method, params);
+    if (method === 'Runtime.evaluate') page.state.value.source = 'abcdef';
+    return reply;
+  };
   await assert.rejects(() => fetchBundleFromPage(page, origin, {}, { chunked: true, maxLength: 5 }), /原生界面组件过大/);
   assert.equal(page.calls.filter(call => call.method === 'Runtime.callFunctionOn').length, 1);
   assert.equal(page.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);

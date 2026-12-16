@@ -28,7 +28,7 @@ test('2.40 reads and revalidates /main.js over HTTP without following redirects'
   const cached=await discover(origin,{version:'2.40.0'});
   assert.deepEqual(cached,first);
   assert.equal(cached.sourceHash,first.sourceHash);
-  await assert.rejects(readLocalBundle(origin),/无法读取原生界面组件/);
+  await assert.rejects(readLocalBundle(origin),{status:302,message:/无法读取原生界面组件.*HTTP 302/});
   assert.deepEqual(requests,[['/main.js',undefined],['/main.js','"v1"'],['/main.js',undefined]]);
 });
 
@@ -120,6 +120,33 @@ test('fallback-first fetch preserves both errors when page and direct requests f
       }
     );
   }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('HTTP failures trigger fallback and retain both errors in request order',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'agy-component-status-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const origin='https://127.0.0.1:45678';
+  const failure=new Error('connection failed');
+  const fail=async()=>{throw failure;};
+  for(const preferFallback of [false,true]){
+    for(const [first,second] of [[fail,403],[fail,500],[500,fail]]){
+      const [primary,secondary]=[first,second].map(value=>value===fail?fail:async()=>({status:value}));
+      const discover=createNativeDeclarationCache({directory,request:preferFallback?secondary:primary});
+      await assert.rejects(discover(origin,{preferFallback,fallbackFetch:preferFallback?primary:secondary}),error=>{
+        assert.equal(error.cause,error.primaryError);
+        for(const [actual,expected] of [[error.primaryError,first],[error.fallbackError,second]]){
+          if(expected===fail)assert.equal(actual,failure);
+          else {
+            assert.equal(actual.status,expected);
+            assert.ok(error.message.includes('HTTP '+expected));
+          }
+        }
+        return true;
+      });
+    }
+  }
+  const discover=createNativeDeclarationCache({directory,request:async()=>({status:500})});
+  assert.deepEqual(await discover(origin,{fallbackFetch:async()=>({status:200,source:'const Page=1;'})}),['Page']);
 });
 
 test('fallback-first fetch succeeds through direct request when page fetch fails',async()=>{
