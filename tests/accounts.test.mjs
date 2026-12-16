@@ -15,6 +15,8 @@ import {
   formatResetCountdown,
   formatCompactCountdown,
   accountInitials,
+  accountSupportsModel,
+  rankAutoSwitchCandidates,
   selectAutoSwitchCandidate
 } from '../lib/account-helpers.mjs';
 import { createAccountsStore } from '../lib/accounts.mjs';
@@ -9651,4 +9653,40 @@ test('Issue #496: Overview and SubagentWorkspace demote non-running entries from
   assert.equal(ui.find(ws, 'agy-ext-subagent-stop'), null, 'Stop button must not render for stale worker');
   assert.equal(ui.find(ws, 'agy-subws-live-status'), null, 'live running indicator must not render for stale worker');
   assert.ok(ui.find(ws, 'agy-ext-subagent-send'), 'Send button must stay available when selected worker is stale');
+});
+
+test('accountSupportsModel and rankAutoSwitchCandidates allow paid accounts where Argon shares the Gemini quota group while still blocking Free tier', () => {
+  const now = 1_700_000_000_000;
+  const sharedArgonPro = {
+    id: 'pro-shared-argon', email: 'pro@example.com', disabled: false, hasCredential: true,
+    tier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+    availableModels: ['Gemini 4 Argon (High)', 'Gemini 4 Neon (High)'],
+    groups: [
+      { displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9, resetTimeMs: now + 3600_000 }] },
+      { displayName: 'Claude and GPT models', buckets: [{ bucketId: '3p-5h', window: '5h', remainingFraction: 0.9, resetTimeMs: now + 3600_000 }] },
+    ],
+  };
+  const freeGeminiOnly = {
+    ...sharedArgonPro,
+    id: 'free-gemini', email: 'free@example.com',
+    tier: { id: 'g1-free-tier', name: 'Free' },
+    availableModels: [],
+  };
+  assert.equal(accountSupportsModel(sharedArgonPro, 'Gemini 4 Argon (High)', 'gemini'), true);
+  assert.equal(accountSupportsModel(freeGeminiOnly, 'Gemini 4 Argon (High)', 'gemini'), false);
+  assert.equal(accountSupportsModel(freeGeminiOnly, 'Orchestrator (Argon)', 'gemini'), false);
+  assert.deepEqual(
+    rankAutoSwitchCandidates([sharedArgonPro, freeGeminiOnly], 'active', 'gemini', now, 0.05, {
+      activeModel: 'Gemini 4 Argon (High)',
+      autoSwitchQuotaGroup: 'active',
+    }).map(r => r.acct.id),
+    ['pro-shared-argon']
+  );
+  assert.deepEqual(
+    rankAutoSwitchCandidates([sharedArgonPro, freeGeminiOnly], 'active', 'gemini', now, 0.05, {
+      activeModel: 'Gemini 4 Argon (High)',
+      autoSwitchQuotaGroup: 'any',
+    }).map(r => r.acct.id),
+    ['pro-shared-argon']
+  );
 });
