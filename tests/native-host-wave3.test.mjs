@@ -1673,3 +1673,89 @@ test('stop() racing with in-flight WSL bridge discovery closes and clears the br
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function startStopRaceHub(t, client) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-stop-hub-'));
+  const portFile = join(dataDir, 'DevToolsActivePort');
+  writeFileSync(portFile, '12391');
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => [{
+    id: 'hub', type: 'page', title: 'Antigravity', url: 'https://127.0.0.1:5031/c/stop-race',
+    webSocketDebuggerUrl: 'ws://127.0.0.1:12391/devtools/page/hub'
+  }] }));
+  const stop = startNativeIntegration({
+    portFile, dataDir, wsl: false, onStatus() {}, parseSessionData: () => ({}),
+    discover: async () => [], connect: async () => client
+  });
+  t.after(async () => {
+    await stop();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  return stop;
+}
+
+for (const method of ['Page.getFrameTree', 'Runtime.enable']) {
+  test(`stop() closes a probe blocked in ${method} before waiting for poll()`, async t => {
+    const { client, flags } = createStopRaceClient();
+    const started = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    const send = client.send;
+    client.send = async name => {
+      if (name !== method) return send(name);
+      started.resolve();
+      return pending.promise;
+    };
+    const stop = startStopRaceHub(t, client);
+    await started.promise;
+    const stopping = stop();
+    const closed = flags.closed;
+    pending.reject(new Error('socket closed'));
+    await stopping;
+    await stop.ready;
+    assert.ok(closed > 0);
+    assert.ok(!flags.sends.includes('Runtime.evaluate'));
+  });
+}
+
+test('stop() disposes the page before registration replies and awaits late script removal', async t => {
+  const { client, flags } = createStopRaceClient();
+  const registration = Promise.withResolvers();
+  const evaluated = Promise.withResolvers();
+  const removal = Promise.withResolvers();
+  const events = [];
+  const send = client.send;
+  let source;
+  client.send = async (method, params = {}) => {
+    if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+      source = params.source;
+      return registration.promise;
+    }
+    if (method === 'Page.removeScriptToEvaluateOnNewDocument') {
+      events.push(['remove', params.identifier]);
+      if (!params.identifier) throw new Error('missing identifier');
+      return removal.promise;
+    }
+    if (method === 'Runtime.evaluate') {
+      if (source && params.expression === source) evaluated.resolve();
+      else if (params.expression.includes('localStorage.removeItem')) {
+        events.push('purge');
+        throw new Error('navigation failed');
+      } else if (params.expression === 'globalThis.__agyPowertools?.dispose()') events.push('dispose');
+    }
+    return send(method);
+  };
+  const stop = startStopRaceHub(t, client);
+  await evaluated.promise;
+  const stopping = stop({ purge: true });
+  await new Promise(resolve => setImmediate(resolve));
+  const beforeRegistration = events.slice();
+  registration.resolve({ identifier: 'late' });
+  await new Promise(resolve => setImmediate(resolve));
+  const closedEarly = flags.closed;
+  removal.reject(new Error('script already gone'));
+  await stopping;
+  await stop.ready;
+  assert.deepEqual(beforeRegistration, ['purge', 'dispose']);
+  assert.deepEqual(events, ['purge', 'dispose', ['remove', 'late']]);
+  assert.equal(closedEarly, 0);
+  assert.ok(flags.closed > 0);
+});
