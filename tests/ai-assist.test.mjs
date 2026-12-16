@@ -4415,6 +4415,9 @@ test('Issue #677: completed prediction retries delayed transcripts and safely fa
         async predict(args) {
           predictCalls.push(args);
           if (args.conversationId === 'predict-failed') return { ok: false, suggestion: '' };
+          if (args.conversationId === 'predict-skipped' && args.turnId.startsWith('log-')) {
+            return { ok: true, skipped: true, suggestion: '' };
+          }
           return { ok: true, suggestion: 'Run the test suite next', cached: false };
         },
         clear() {}
@@ -4494,10 +4497,10 @@ test('Issue #677: completed prediction retries delayed transcripts and safely fa
       }
     });
 
-    await t.test('falls back to an unindexed DOM snapshot when transcript retries are exhausted', async () => {
+    await t.test('skips an unindexed previous turn and allows focus prediction after the transcript flushes', async () => {
       const conversationId = 'dom-fallback';
       writeTurn(conversationId, 2);
-      const domTurns = [{ user: '  Fresh prompt  ', assistant: '  Fresh reply  ' }];
+      const domTurns = [{ user: 'Prompt 2', assistant: 'Reply 2' }];
       const reply = await rpc({
         method: 'beta.predictIntent',
         completed: true,
@@ -4507,16 +4510,33 @@ test('Issue #677: completed prediction retries delayed transcripts and safely fa
         userStepIndex: 6
       });
       assert.equal(reply.ok, true);
-      assert.equal(reply.skipped, false);
-      assert.equal(reply.attempted, true);
-      assert.equal(reply.suggestion, 'Run the test suite next');
-      assert.equal(reply.stepIndex, 6);
-      assert.equal(reply.turnId.startsWith('dom-'), true);
+      assert.equal(reply.skipped, true);
+      assert.ok(!reply.attempted);
+      assert.equal(reply.suggestion, '');
+      assert.equal(reply.stepIndex, undefined);
+      assert.ok(!predictCalls.some(call => call.conversationId === conversationId));
+
+      writeTurn(conversationId, 6);
+      const focus = await rpc({ method: 'beta.predictIntent', conversationId, language: 'en', turns: [] });
+      assert.equal(focus.suggestion, 'Run the test suite next');
       const call = predictCalls.find(call => call.conversationId === conversationId);
-      assert.ok(call);
-      assert.equal(call.turnId, reply.turnId);
-      assert.equal(call.stepIndex, 6);
-      assert.deepEqual(call.turns, domTurns);
+      assert.deepEqual(call.turns, [{ user: 'Prompt 6', assistant: 'Reply 6', stepIndex: 6 }]);
+    });
+
+    await t.test('lookup preserves a skipped predictor result and leaves focus prediction available', async () => {
+      const conversationId = 'predict-skipped';
+      writeTurn(conversationId, 4);
+      const request = { conversationId, language: 'en', turns: [], userStepIndex: 4 };
+      const completion = await rpc({ ...request, method: 'beta.predictIntent', completed: true });
+      assert.equal(completion.skipped, true);
+      assert.equal(completion.attempted, false);
+      const lookup = await rpc({ ...request, method: 'beta.completedIntentState', action: 'lookup' });
+      assert.equal(lookup.turnId, completion.turnId);
+      assert.equal(lookup.skipped, true);
+      assert.equal(lookup.attempted, false);
+      const focus = await rpc({ ...request, method: 'beta.predictIntent' });
+      assert.equal(focus.suggestion, 'Run the test suite next');
+      assert.equal(predictCalls.filter(call => call.conversationId === conversationId).length, 2);
     });
 
     await t.test('skips stale, incomplete, and empty DOM snapshots without calling predict', async () => {
