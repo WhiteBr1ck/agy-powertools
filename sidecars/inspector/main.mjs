@@ -6,7 +6,7 @@ import { flushPendingAnalyticsWrites, warmAnalyticsCaches } from '../../lib/anal
 import { startNativeIntegration } from '../../lib/native-host.mjs';
 import { serveRuntime } from '../../lib/runtime-control.mjs';
 import { handleSidecarExternalWake, isAgentApiWakeAvailable, reconcileDeadWorkerBatches } from '../../lib/external-wakeup.mjs';
-import { installationPaths, repairInstalledWakeupHook } from '../../lib/lifecycle.mjs';
+import { installationPaths, repairInstalledWakeupHook, markHostManagedSidecar, inspectPendingInstallRecovery } from '../../lib/lifecycle.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS } from '../../lib/settings.mjs';
 import { createExchangeRateStore } from '../../lib/pricing.mjs';
 import { configureLaunchers, createColdStartRelaunchCoordinator, isRemoteSshEnvironment, manualLaunchCommand, maybePromptPostUpdateRelaunch, recordDebugPortReady, recordProxyReady, resetProxyAutoRelaunchCircuit, scheduleRelaunchWithDebugPort, verifyRelaunchStarted } from '../../lib/launcher.mjs';
@@ -14,7 +14,7 @@ import { checkProxyPortOpen, destroyProxyPools, inspectProxyRuntime } from '../.
 import { startSidecarWebUi } from '../../lib/sidecar-ui.mjs';
 import { createLocalHtmlPreviewStore } from '../../lib/local-html-preview.mjs';
 import { checkForUpdates, createUpdateCheckStore } from '../../lib/updates.mjs';
-import { createCompatibilityRecoveryCoordinator, startUpdate, updateStatus } from '../../lib/update-manager.mjs';
+import { createCompatibilityRecoveryCoordinator, startUpdate, updateStatus, consumeDetachedInstallRecoveryScheduled } from '../../lib/update-manager.mjs';
 
 export { getAppDataDir, listRecentConversations, resolveConversationId, parseSessionData, exportTranscript };
 
@@ -30,6 +30,14 @@ const isDirectRun = (() => {
 
 if (isDirectRun) {
   const paths = installationPaths();
+  markHostManagedSidecar(true);
+  await updateStatus(paths.home);
+  if (consumeDetachedInstallRecoveryScheduled()) {
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && inspectPendingInstallRecovery(paths).needsRollback) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
   const repairWakeup = attempts => {
     try {
       const result = repairInstalledWakeupHook({ installDir: fileURLToPath(new URL('../../', import.meta.url)) });
@@ -37,7 +45,6 @@ if (isDirectRun) {
     } catch (error) { console.warn('[wakeup]', error.message); }
   };
   repairWakeup(12);
-  await updateStatus(paths.home);
   const settings = createSettingsStore(paths.data);
   const fxStore = createExchangeRateStore(paths.data, { home: paths.home, env: process.env });
   const initCurrency = settings.get().currency;
