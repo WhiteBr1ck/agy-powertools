@@ -95,6 +95,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-auto-skill",
+      "name": "agy-powertools-mods-auto-skill",
+      "author": "buguoshixc",
+      "repoUrl": "https://github.com/buguoshixc/agy-powertools-mods-auto-skill",
+      "releasesUrl": "https://github.com/buguoshixc/agy-powertools-mods-auto-skill/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "零配置踩坑自动沉淀与渐进式 Skill 生长引擎：按 Rule / Skill / 本地 SQLite FTS5 记忆库三层蒸馏，监控 24 KB / 20k tokens Rule 预算并支持 Diff 预览后安全落盘。",
+        "en": "Zero-config pitfall capture and progressive Skill growth engine: 3-tier Rule/Skill/SQLite FTS5 distillation with 24 KB / 20k-token Rule budget monitoring and Diff-reviewed disk writes."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册 PostToolUse/Stop 同步 Hook（仅追加本地 Spool）、本地 Stdio MCP 与 127.0.0.1 回环右侧 Sidecar（零 innerHTML/eval，Token 鉴权）。只读解析本地 transcript.jsonl 与工作区/全局 Rule 文件；仅在用户在 Sidecar 显式确认后原子写入目标仓库 .agents/rules/、AGENTS.md 托管块或 .agents/skills/；私有 SQLite 数据库隔离存于 ~/.gemini/antigravity/plugin_data/agy-powertools-mods-auto-skill/；只读 Powertools ai-providers.json 非敏感元数据，Phase 1 零外网请求，不修改 app.asar、Powertools 文件或读取系统钥匙串/OAuth 凭据。",
+        "en": "Community-maintained. Registers PostToolUse/Stop hooks (local spool append only), local Stdio MCP, and a 127.0.0.1 loopback Aux Pane Sidecar (token-authenticated, zero innerHTML/eval). Reads transcript.jsonl and workspace/global Rule files read-only; writes to target repo .agents/rules/, AGENTS.md managed section, or .agents/skills/ only after explicit user Diff confirmation in Sidecar. Stores private SQLite state in ~/.gemini/antigravity/plugin_data/agy-powertools-mods-auto-skill/, reads Powertools ai-providers.json non-secret metadata read-only, makes zero outbound network requests in Phase 1, and never touches app.asar, Powertools files, or OS keyrings/OAuth credentials."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
