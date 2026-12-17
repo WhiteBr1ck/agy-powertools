@@ -761,6 +761,247 @@ test('Multi-worker batch external_wait_workers: until="all" merges 3 workers int
   assert.equal(wakes.length, 2);
 });
 
+test('Issue #722: external_wait_workers re-checks completion after the wake probe so a lost wakeup does not deadlock', async t => {
+  const tmp = makeTempDir('agy-wakeup-issue722-all-');
+  t.after(() => tmp.clean());
+  const dataDir = join(tmp.dir, 'data');
+  const runtimeDir = join(dataDir, 'runtime');
+  mkdirSync(runtimeDir, { recursive: true });
+
+  const wakes = [];
+  const sidecarEnv = {
+    ANTIGRAVITY_AGENTAPI_EXE: '/mock/bin/antigravity',
+    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41722'
+  };
+  const closeRuntime = await serveRuntime({
+    directory: runtimeDir,
+    version: '2.21.0',
+    stop: async () => {},
+    health: async () => ({ healthy: true, externalWakeCapable: true }),
+    onExternalWake: ({ batchId, generation, wakeToken }) => handleSidecarExternalWake({
+      dataDir,
+      batchId,
+      generation,
+      wakeToken,
+      env: sidecarEnv,
+      execFileFn: async (_exe, args) => {
+        wakes.push({ recipientId: args[4], envelope: args[5] });
+        return { stdout: '', stderr: '' };
+      }
+    })
+  });
+  t.after(async () => { await closeRuntime(); });
+
+  const pending = new Map();
+  const launches = [];
+  let healthIntercepted = false;
+  const fetchFn = async (url, options) => {
+    if (!healthIntercepted && String(url).endsWith('/health') && launches.length === 2) {
+      healthIntercepted = true;
+      for (const launch of launches) {
+        pending.get(launch.sessionId)({
+          ok: true,
+          status: 'completed',
+          sessionId: launch.sessionId,
+          text: `finished ${launch.sessionId}`
+        });
+      }
+      // Prove scheduleWakeEvaluation runs to completion while the coalesced batch is still absent.
+      await Promise.resolve();
+      await Promise.allSettled([...mcp.inFlightWakes]);
+      assert.equal(mcp.inFlightWakes.size, 0);
+      createOrUpdateBatch({
+        dataDir,
+        batchId: 'batch_issue722_auto',
+        members: [{ sessionId: launches[0].sessionId, runId: launches[0].runId }],
+        until: 'all',
+        ownerConversationId: 'conv-issue722',
+        ownerVerified: true,
+        notifyOnComplete: true,
+        autoSingleWorker: true
+      });
+    }
+    return fetch(url, options);
+  };
+  const mcp = createExternalAgentMcpServer({
+    dataDir,
+    runtimeDir,
+    env: { ANTIGRAVITY_CONVERSATION_ID: 'conv-issue722' },
+    pluginRoot: PLUGIN_ROOT,
+    fetchFn,
+    service: {
+      runWorker({ initialSessionId }) {
+        return new Promise(resolveJob => pending.set(initialSessionId, resolveJob));
+      }
+    }
+  });
+
+  for (const idx of [1, 2]) {
+    const launched = await callMcpTool(mcp, 'external_worker_run', {
+      prompt: `Issue 722 worker ${idx}`,
+      cwd: tmp.dir,
+      role: `Worker ${idx}`,
+      async: true,
+      notifyOnComplete: false
+    });
+    assert.equal(launched.payload.ok, true);
+    assert.equal(launched.payload.wakeArmed, false);
+    launches.push(launched.payload);
+  }
+  assert.equal(readBatch({ dataDir, batchId: 'batch_issue722_auto' }), null);
+
+  const waited = await callMcpTool(mcp, 'external_wait_workers', {
+    members: launches.map(launch => ({ sessionId: launch.sessionId, runId: launch.runId })),
+    until: 'all',
+    waitMs: 0
+  });
+  assert.equal(waited.isError, false);
+  assert.equal(waited.payload.ok, true);
+  assert.equal(waited.payload.ready, true);
+  assert.equal(waited.payload.wakeArmed, false);
+  assert.equal(waited.payload.wakeMode, 'completed');
+  assert.equal(waited.payload.wakeFallbackReason, '');
+  assert.equal(waited.payload.completedCount, 2);
+  assert.equal(waited.payload.pendingCount, 0);
+  assert.deepEqual(waited.payload.results.map(result => result.text).sort(), launches.map(launch => `finished ${launch.sessionId}`).sort());
+
+  const savedBatch = readBatch({ dataDir, batchId: waited.payload.batchId });
+  assert.equal(savedBatch.state, 'acked');
+  assert.notEqual(readBatch({ dataDir, batchId: 'batch_issue722_auto' }).state, 'armed');
+  await flushWakes(mcp);
+  assert.equal(wakes.length, 0);
+});
+
+test('Issue #722: pendingQuestion raised during the wake probe is surfaced for both pending and completed batches', async t => {
+  const tmp = makeTempDir('agy-wakeup-issue722-question-');
+  t.after(() => tmp.clean());
+  const dataDir = join(tmp.dir, 'data');
+  const runtimeDir = join(dataDir, 'runtime');
+  mkdirSync(runtimeDir, { recursive: true });
+
+  const sidecarEnv = {
+    ANTIGRAVITY_AGENTAPI_EXE: '/mock/bin/antigravity',
+    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41723'
+  };
+  const closeRuntime = await serveRuntime({
+    directory: runtimeDir,
+    version: '2.21.0',
+    stop: async () => {},
+    health: async () => ({ healthy: true, externalWakeCapable: true }),
+    onExternalWake: ({ batchId, generation, wakeToken }) => handleSidecarExternalWake({
+      dataDir,
+      batchId,
+      generation,
+      wakeToken,
+      env: sidecarEnv,
+      execFileFn: async () => ({ stdout: '', stderr: '' })
+    })
+  });
+  t.after(async () => { await closeRuntime(); });
+
+  const owner = { ANTIGRAVITY_CONVERSATION_ID: 'conv-issue722-question' };
+  const pending = new Map();
+  const liveWorkers = new Map();
+  const launches = [];
+  let onHealthProbe = null;
+  const fetchFn = async (url, options) => {
+    if (onHealthProbe && String(url).endsWith('/health')) {
+      const probe = onHealthProbe;
+      onHealthProbe = null;
+      await probe();
+    }
+    return fetch(url, options);
+  };
+  const mcp = createExternalAgentMcpServer({
+    dataDir,
+    runtimeDir,
+    env: owner,
+    pluginRoot: PLUGIN_ROOT,
+    fetchFn,
+    service: {
+      runWorker({ initialSessionId }) {
+        return new Promise(resolveJob => pending.set(initialSessionId, resolveJob));
+      },
+      getWorkerStatus({ sessionId }) {
+        const worker = liveWorkers.get(sessionId);
+        return worker ? { found: true, worker } : { found: false };
+      }
+    }
+  });
+
+  for (const idx of [1, 2]) {
+    const launched = await callMcpTool(mcp, 'external_worker_run', {
+      prompt: `Question worker ${idx}`,
+      cwd: tmp.dir,
+      role: `Worker ${idx}`,
+      async: true,
+      notifyOnComplete: true
+    });
+    assert.equal(launched.payload.ok, true);
+    assert.equal(launched.payload.wakeArmed, true);
+    launches.push(launched.payload);
+    liveWorkers.set(launched.payload.sessionId, {
+      sessionId: launched.payload.sessionId,
+      runId: launched.payload.runId,
+      parentConversationId: owner.ANTIGRAVITY_CONVERSATION_ID,
+      role: `Worker ${idx}`,
+      status: 'running',
+      phase: 'running',
+      pendingQuestion: null
+    });
+  }
+  const questionPrompt = 'A worker needs your input. Reply with external_steer_worker using its sessionId and the pending question ID as replyTo.';
+  const pendingQuestion = {
+    id: 'q_issue722',
+    question: 'Proceed with the migration?',
+    options: ['Yes', 'No'],
+    createdAt: 1_700_000_000_000
+  };
+
+  // 2a: until="all" with a worker still running and asking a question during the probe.
+  onHealthProbe = async () => {
+    liveWorkers.get(launches[0].sessionId).pendingQuestion = pendingQuestion;
+    await Promise.resolve();
+  };
+  const pendingWait = await callMcpTool(mcp, 'external_wait_workers', {
+    members: launches.map(launch => ({ sessionId: launch.sessionId, runId: launch.runId })),
+    until: 'all',
+    waitMs: 0
+  });
+  assert.equal(pendingWait.payload.ok, true);
+  assert.equal(pendingWait.payload.ready, false);
+  assert.equal(pendingWait.payload.pending[0].pendingQuestion?.id, pendingQuestion.id);
+  assert.ok(pendingWait.payload.message.includes(questionPrompt));
+  liveWorkers.get(launches[0].sessionId).pendingQuestion = null;
+
+  // 2b: until="any" where worker 1 completes and worker 2 asks a question during the probe.
+  onHealthProbe = async () => {
+    pending.get(launches[0].sessionId)({
+      ok: true,
+      status: 'completed',
+      sessionId: launches[0].sessionId,
+      text: 'first finished'
+    });
+    liveWorkers.get(launches[1].sessionId).pendingQuestion = pendingQuestion;
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const completedWait = await callMcpTool(mcp, 'external_wait_workers', {
+    members: launches.map(launch => ({ sessionId: launch.sessionId, runId: launch.runId })),
+    until: 'any',
+    waitMs: 0
+  });
+  assert.equal(completedWait.payload.ok, true);
+  assert.equal(completedWait.payload.ready, true);
+  assert.equal(completedWait.payload.wakeArmed, false);
+  assert.equal(completedWait.payload.wakeMode, 'completed');
+  assert.equal(completedWait.payload.completedCount, 1);
+  assert.equal(completedWait.payload.pendingCount, 1);
+  assert.equal(completedWait.payload.pending[0].pendingQuestion?.id, pendingQuestion.id);
+  assert.ok(completedWait.payload.message.includes(questionPrompt));
+  assert.equal(readBatch({ dataDir, batchId: completedWait.payload.batchId }).state, 'acked');
+});
+
 test('Anti-duplicate guard: parent collecting result via waitOnly: true before wake marks batch acked with zero redundant push', async t => {
   const tmp = makeTempDir('agy-wakeup-ack-');
   t.after(() => tmp.clean());
