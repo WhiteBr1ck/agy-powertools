@@ -975,6 +975,8 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       externalSubagents: false,
       externalWorkerTarget: '',
       externalAllowModelOverride: false,
+      externalWakeupMode: 'push',
+      externalWakeupIntervalSec: 0,
       externalPermission: 'read-only',
       externalWorkerEffort: '',
       externalCodexEffort: '',

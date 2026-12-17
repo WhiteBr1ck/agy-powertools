@@ -85,14 +85,17 @@ Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. Extern
 Direct-API workers default to unlimited steps (`maxSteps: 0`). Pass a positive integer in `maxSteps` to limit a run. The Direct-API `run_command` tool defaults to `120000` ms (2 minutes) and accepts up to `900000` ms (15 minutes).
 
 - **Fast tasks (< `waitMs`)**: complete inline in a single call and return `{ ok: true, status: "completed", text, touchedFiles, ... }`.
-- **Native reactive wakeup (`wakeArmed: true`, `wakeMode: "push"`)**:
-  - Whenever `external_worker_run` or `external_wait_workers` returns `wakeArmed: true`, **stop polling and end your turn immediately**.
-  - Do NOT call `waitOnly: true` in a loop and do NOT start a timer.
-  - Antigravity will automatically wake this conversation via a `<SYSTEM_MESSAGE>` containing safe structured metadata (`batchId`, `ready` session IDs, statuses) once the worker or batch finishes.
-  - After waking up, call `external_wait_workers({ batchId })` (or `external_worker_run({ sessionId, waitOnly: true })` for a single worker) to collect the complete results.
-- **Graceful `schedule` fallback (`wakeArmed: false`, `wakeMode: "schedule_fallback"`)**:
-  - When native push wakeup is disabled in Settings (`setting_disabled`), Sidecar / `agentapi` is unavailable (`sidecar_unavailable` / `agentapi_unavailable`), or conversation ownership could not be host-verified (`owner_unverified`), the tool returns `wakeArmed: false`, `wakeMode: "schedule_fallback"`, and `wakeFallbackReason`.
-  - Prefer setting a single Antigravity native `schedule` timer (or a bounded `external_wait_workers` wait) and then checking with `external_wait_workers({ batchId })` or `external_worker_run({ sessionId, waitOnly: true })` instead of repeated 120s polling loops.
+- **Automatic wakeup mode matrix (follow `wakeMode`, `wakeArmed`, and `heartbeatIntervalSec` returned by the tool)**:
+  1. **`wakeMode: "push"`, `wakeArmed: true`, no `heartbeatIntervalSec` (Completion push only — default)**:
+     - **Stop polling and end your turn immediately.** Do NOT loop `waitOnly: true` and do NOT start a `schedule` timer.
+     - Antigravity will wake this conversation via a `<SYSTEM_MESSAGE>` containing safe structured metadata (`batchId`, `ready` session IDs, statuses) once the worker or batch finishes.
+  2. **`wakeMode: "push"`, `wakeArmed: true`, with `heartbeatIntervalSec` (Periodic progress push + completion push)**:
+     - **Stop polling and end your turn immediately.** Do NOT start an extra `schedule` timer.
+     - Antigravity will send periodic `external_worker_progress` wakeups every `heartbeatIntervalSec` seconds (to keep prompt cache warm) and a final `external_worker_ready` wakeup on completion.
+  3. **`wakeMode: "hybrid"`, `wakeArmed: true`, with `heartbeatIntervalSec` (Agent timer + push fallback ceiling)**:
+     - Completion still wakes automatically, and you MAY schedule a shorter native `schedule` timer if you want to check in sooner; if you do not check in before `heartbeatIntervalSec` seconds, the fallback push wakes you automatically.
+  4. **`wakeMode: "agent_timer"` or `wakeMode: "schedule_fallback"` (`wakeArmed: false`)**:
+     - Automatic push is disabled or unavailable (`wakeFallbackReason`). Set a single native `schedule` timer (or a bounded `external_wait_workers` wait) and then check with `external_wait_workers({ batchId })` or `external_worker_run({ sessionId, waitOnly: true })` instead of tight polling loops.
 - **Never re-send the prompt or treat `stillRunning: true` as a failure**: re-sending the prompt is unnecessary because the worker is still making progress in the background.
 
 ## 6. Parallel Batch Workflow and Multi-Turn Follow-Ups

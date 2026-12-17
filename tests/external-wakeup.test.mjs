@@ -9,6 +9,7 @@ import { serveRuntime, runtimeRecords } from '../lib/runtime-control.mjs';
 import {
   armAndDispatchQuestionWake,
   buildQuestionWakeupEnvelope,
+  buildSafeProgressEnvelope,
   buildSafeWakeupEnvelope,
   buildSafeWakeupTitle,
   canonicalToolName,
@@ -23,6 +24,7 @@ import {
   probeWakeupCapability,
   defaultDataDir,
   readBatch,
+  readExternalWakeupPolicy,
   reconcileDeadWorkerBatches,
   recordBatchMemberResult,
   recordOwnerClaim,
@@ -1748,4 +1750,101 @@ test('Graceful schedule fallback reasons and local agentapi fallback when Sideca
   const parsedSafe = JSON.parse(safeEnv.split('\n').find(l => l.startsWith('{')));
   assert.ok(parsedSafe.ready[0].role.length <= 60);
   assert.equal(/[\r\n\t]/.test(parsedSafe.ready[0].role), false);
+});
+
+test('externalWakeupMode supports push, hybrid, agent-timer, and periodic progress heartbeats', async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const dataDir = tmp.dir;
+  const runtimeDir = join(dataDir, 'runtime');
+  mkdirSync(runtimeDir, { recursive: true });
+
+  // 1. Default policy and progress envelope
+  assert.deepEqual(readExternalWakeupPolicy(dataDir), { enabled: true, mode: 'push', intervalSec: 0 });
+  const envStr = buildSafeProgressEnvelope({
+    batchId: 'batch_prog_1',
+    generation: 1,
+    pendingCount: 2,
+    completedCount: 1,
+    totalCount: 3,
+    tick: 2,
+    maxTicks: 10
+  });
+  const envMeta = JSON.parse(envStr.split('\n').find(l => l.startsWith('{')));
+  assert.equal(envMeta.event, 'external_worker_progress');
+  assert.equal(envMeta.pendingCount, 2);
+  assert.equal(envMeta.tick, 2);
+
+  // 2. agent-timer mode disables push and instructs agent to set its own schedule timer
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    externalWakeupMode: 'agent-timer',
+    externalWakeupIntervalSec: 240
+  }), 'utf8');
+  assert.deepEqual(readExternalWakeupPolicy(dataDir), { enabled: true, mode: 'agent-timer', intervalSec: 240 });
+
+  let finishTimerWorker;
+  const mcpAgentTimer = createExternalAgentMcpServer({
+    dataDir,
+    runtimeDir,
+    env: {
+      ANTIGRAVITY_CONVERSATION_ID: 'conv-wakeup-modes',
+      ANTIGRAVITY_AGENTAPI_EXE: '/mock/antigravity',
+      ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:49999'
+    },
+    pluginRoot: PLUGIN_ROOT,
+    service: {
+      runWorker({ initialSessionId }) {
+        return new Promise(r => { finishTimerWorker = () => r({ ok: true, status: 'completed', sessionId: initialSessionId, text: 'done' }); });
+      }
+    }
+  });
+  const timerLaunch = await callMcpTool(mcpAgentTimer, 'external_worker_run', { prompt: 'Timer mode task', cwd: dataDir, async: true });
+  assert.equal(timerLaunch.payload.wakeArmed, false);
+  assert.equal(timerLaunch.payload.wakeMode, 'agent_timer');
+  assert.equal(timerLaunch.payload.wakeFallbackReason, 'agent_timer_mode');
+  finishTimerWorker();
+  await mcpAgentTimer.shutdown({ abortActive: false });
+
+  // 3. hybrid mode with periodic progress heartbeat ceiling fires progress wake then stops on completion
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    externalWakeupMode: 'hybrid',
+    externalWakeupIntervalSec: 240
+  }), 'utf8');
+  const sentMessages = [];
+  let finishHybrid;
+  const mcpHybrid = createExternalAgentMcpServer({
+    dataDir,
+    runtimeDir,
+    heartbeatIntervalMsOverride: 25,
+    maxHeartbeatTicks: 3,
+    env: {
+      ANTIGRAVITY_CONVERSATION_ID: 'conv-wakeup-modes',
+      ANTIGRAVITY_AGENTAPI_EXE: '/mock/antigravity',
+      ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:49999'
+    },
+    execFileFn: async (exe, args) => {
+      sentMessages.push({ exe, args });
+      return { stdout: '', stderr: '' };
+    },
+    pluginRoot: PLUGIN_ROOT,
+    service: {
+      runWorker({ initialSessionId }) {
+        return new Promise(r => { finishHybrid = () => r({ ok: true, status: 'completed', sessionId: initialSessionId, text: 'hybrid ok' }); });
+      }
+    }
+  });
+  const hybridLaunch = await callMcpTool(mcpHybrid, 'external_worker_run', { prompt: 'Hybrid task', cwd: dataDir, async: true });
+  assert.equal(hybridLaunch.payload.wakeArmed, true);
+  assert.equal(hybridLaunch.payload.wakeMode, 'hybrid');
+  assert.equal(hybridLaunch.payload.heartbeatIntervalSec, 240);
+
+  await new Promise(r => setTimeout(r, 70));
+  const progressSent = sentMessages.filter(m => m.args.some(a => String(a).includes('external_worker_progress')));
+  assert.ok(progressSent.length >= 1, 'Expected at least one periodic progress wakeup');
+
+  finishHybrid();
+  await flushWakes(mcpHybrid);
+  await mcpHybrid.shutdown({ abortActive: false });
+  const readySent = sentMessages.filter(m => m.args.some(a => String(a).includes('external_worker_ready')));
+  assert.equal(readySent.length, 1);
 });
