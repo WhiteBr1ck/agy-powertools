@@ -40,6 +40,9 @@ import {
 import { atomicWriteFile } from '../lib/atomic-fs.mjs';
 import { MAX_STEER_MESSAGE_CHARS, normalizeCommsQuestionId, normalizeCommsSessionId } from '../lib/external-steering.mjs';
 import { saveWorkerRuntimeEnv } from '../lib/external-worker-store.mjs';
+import { MCP_APP_CARD_HTML, MCP_APP_CARD_URI, MCP_APP_MIME_TYPE } from '../lib/mcp-app-card.mjs';
+import { resolveMcpCardEnv } from '../lib/mcp-app-kit.mjs';
+import { buildMcpCardSpec } from '../lib/mcp-app-spec.mjs';
 import { redactSensitiveText } from '../lib/sensitive-text.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -741,6 +744,115 @@ export function createExternalAgentMcpServer({
   const ownedBatchIds = new Set();
   const inFlightWakes = new Set();
   let shuttingDown = false;
+  let clientSupportsUi = false;
+
+  const UI_CARD_TOOLS = new Set([
+    'external_list_workers',
+    'external_ask',
+    'external_worker_run',
+    'external_wait_workers',
+    'external_stop_worker',
+    'external_steer_worker',
+    'external_worktree_action'
+  ]);
+
+  function extractBoundedCardChildren(diskSession) {
+    const rawList = Array.isArray(diskSession?.childAgents) ? diskSession.childAgents : [];
+    if (!rawList.length) return [];
+    const out = [];
+    for (const c of rawList.slice(0, 16)) {
+      if (!c || typeof c !== 'object') continue;
+      const cid = String(c.childId || c.threadId || c.id || '').trim();
+      if (!cid) continue;
+      let activeTool = '';
+      if (Array.isArray(c.steps) && c.steps.length > 0) {
+        const lastStep = c.steps[c.steps.length - 1];
+        const calls = Array.isArray(lastStep?.toolCalls) ? lastStep.toolCalls : [];
+        const runningCall = [...calls].reverse().find(tc => tc?.status === 'running');
+        if (runningCall?.name) activeTool = String(runningCall.name).slice(0, 48);
+      }
+      out.push({
+        childId: cid,
+        ...(typeof c.nickname === 'string' && c.nickname.trim() ? { nickname: c.nickname.trim().slice(0, 64) } : {}),
+        ...(typeof c.role === 'string' && c.role.trim() ? { role: c.role.trim().slice(0, 64) } : {}),
+        ...(typeof c.model === 'string' && c.model.trim() ? { model: c.model.trim().slice(0, 80) } : {}),
+        status: String(c.status || 'running'),
+        ...(activeTool ? { currentTool: activeTool } : {})
+      });
+    }
+    return out;
+  }
+
+  function withBoundedCardChildren(basePayload, diskSession) {
+    const children = extractBoundedCardChildren(diskSession);
+    if (!children.length) return basePayload;
+    return { ...basePayload, childAgents: children };
+  }
+
+  function isBackgroundJobSuperseded(sessionId, job, live = null, disk = null) {
+    if (!job?.done) return false;
+    const activeLive = live ?? readLiveWorker(sessionId);
+    if (activeLive && (activeLive.status === 'running' || activeLive.status === 'starting')) {
+      if (!job.runId || !activeLive.runId || activeLive.runId !== job.runId) return true;
+    }
+    const diskSession = disk ?? readDiskDetail(sessionId);
+    if (diskSession?.runId && job.runId && diskSession.runId !== job.runId) return true;
+    return false;
+  }
+
+  function handleUiGetWorkerSnapshot(args) {
+    const sid = normalizeSafeSessionId(args?.sessionId || '');
+    if (!sid) {
+      return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId' };
+    }
+    const callerConv = normalizeConversationId(env?.ANTIGRAVITY_CONVERSATION_ID || '');
+    const live = readLiveWorker(sid);
+    let job = backgroundJobs.get(sid) || null;
+    const isLiveActive = Boolean(live && (live.status === 'running' || live.status === 'starting'));
+    let raw = null;
+    let disk = null;
+    let ownerCandidate = '';
+
+    if (job?.done) {
+      disk = readDiskDetail(sid);
+      if (isBackgroundJobSuperseded(sid, job, live, disk)) {
+        backgroundJobs.delete(sid);
+        job = null;
+      }
+    }
+
+    if (job?.done && job.result && typeof job.result === 'object') {
+      raw = attachRunId(job.result, job.runId);
+      ownerCandidate = normalizeConversationId(raw.parentConversationId || job.parentConversationId || '');
+    } else if ((job && !job.done) || isLiveActive) {
+      raw = buildStillRunningPayload(sid, live, job, null);
+      ownerCandidate = normalizeConversationId(live?.parentConversationId || job?.parentConversationId || '');
+    } else {
+      if (!disk) disk = readDiskDetail(sid, live);
+      if (disk || live) {
+        raw = normalizeDiskSessionResult(sid, disk, live);
+        ownerCandidate = normalizeConversationId(raw.parentConversationId || '');
+      }
+    }
+
+    if (!raw) {
+      return { ok: false, code: 'session-not-found', error: `Session not found: ${sid}` };
+    }
+    if (callerConv && ownerCandidate && ownerCandidate !== callerConv) {
+      return { ok: false, code: 'session-not-found', error: `Session not found: ${sid}` };
+    }
+
+    if (!disk) disk = readDiskDetail(sid, live);
+    // Keep snapshot payloads bounded to card telemetry (omit full model prose).
+    const bounded = withBoundedCardChildren({ ...raw }, disk);
+    delete bounded.text;
+    delete bounded.finalText;
+    delete bounded.pendingQuestion;
+    if (live && callerConv && ownerCandidate === callerConv) {
+      return withPendingQuestion(bounded, live, callerConv);
+    }
+    return bounded;
+  }
 
   const writeMessage = typeof writeMessageFn === 'function'
     ? writeMessageFn
@@ -1670,7 +1782,11 @@ export function createExternalAgentMcpServer({
         now
       });
 
-      const existingJob = backgroundJobs.get(cleanSessionId);
+      let existingJob = backgroundJobs.get(cleanSessionId);
+      if (existingJob && isBackgroundJobSuperseded(cleanSessionId, existingJob)) {
+        backgroundJobs.delete(cleanSessionId);
+        existingJob = null;
+      }
       if (existingJob) {
         if (waitOwner.verified && !existingJob.ownerVerified) {
           existingJob.ownerVerified = true;
@@ -2112,6 +2228,8 @@ export function createExternalAgentMcpServer({
               || normalizeConversationId(env?.AGY_CONVERSATION_ID)
           });
         }
+      } else if (name === 'ui_get_worker_snapshot') {
+        payload = handleUiGetWorkerSnapshot(args);
       } else {
         return {
           isError: true,
@@ -2119,9 +2237,20 @@ export function createExternalAgentMcpServer({
         };
       }
 
+      const serialized = JSON.stringify(payload, null, 2);
+      const cardEnv = (clientSupportsUi && payload && typeof payload === 'object')
+        ? await resolveMcpCardEnv({ dataDir })
+        : null;
+      const cardPayload = (cardEnv && name === 'external_worker_run' && payload.sessionId && !Array.isArray(payload.childAgents))
+        ? withBoundedCardChildren(payload, readDiskDetail(payload.sessionId))
+        : payload;
+      const cardSpec = cardEnv
+        ? buildMcpCardSpec({ toolName: name, args, payload: cardPayload, locale: cardEnv.locale, ui: cardEnv.ui })
+        : null;
       return {
         isError: payload?.ok === false,
-        content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }]
+        content: [{ type: 'text', text: serialized }],
+        ...(cardSpec ? { structuredContent: { ...payload, _cardView: cardSpec.view, _cardSpec: cardSpec } } : {})
       };
     } catch (err) {
       return {
@@ -2164,10 +2293,12 @@ export function createExternalAgentMcpServer({
       const requestedVersion = typeof params.protocolVersion === 'string' && params.protocolVersion.trim()
         ? params.protocolVersion.trim()
         : '2024-11-05';
+      clientSupportsUi = Boolean(params?.capabilities?.extensions?.['io.modelcontextprotocol/ui']);
       sendResult(id, {
         protocolVersion: requestedVersion,
         capabilities: {
-          tools: {}
+          tools: {},
+          ...(clientSupportsUi ? { resources: {} } : {})
         },
         serverInfo: SERVER_INFO
       });
@@ -2179,8 +2310,57 @@ export function createExternalAgentMcpServer({
       return;
     }
 
+    if (method === 'resources/list') {
+      sendResult(id, {
+        resources: [{
+          uri: MCP_APP_CARD_URI,
+          name: 'External Worker Status Card',
+          mimeType: MCP_APP_MIME_TYPE,
+          _meta: { ui: { prefersBorder: false } }
+        }]
+      });
+      return;
+    }
+
+    if (method === 'resources/read') {
+      const uri = typeof params?.uri === 'string' ? params.uri.trim() : '';
+      if (uri !== MCP_APP_CARD_URI) {
+        sendError(id, -32602, `Unknown resource URI: ${uri}`);
+        return;
+      }
+      sendResult(id, {
+        contents: [{
+          uri: MCP_APP_CARD_URI,
+          mimeType: MCP_APP_MIME_TYPE,
+          text: MCP_APP_CARD_HTML,
+          _meta: { ui: { prefersBorder: false } }
+        }]
+      });
+      return;
+    }
+
     if (method === 'tools/list') {
-      sendResult(id, { tools: TOOLS });
+      if (!clientSupportsUi) {
+        sendResult(id, { tools: TOOLS });
+        return;
+      }
+      const uiTools = TOOLS.map(tool => (
+        UI_CARD_TOOLS.has(tool.name)
+          ? { ...tool, _meta: { ui: { resourceUri: MCP_APP_CARD_URI } } }
+          : tool
+      ));
+      uiTools.push({
+        name: 'ui_get_worker_snapshot',
+        description: 'Internal read-only MCP App helper to fetch bounded telemetry for an external worker status card.',
+        _meta: { ui: { visibility: ['app'] } },
+        inputSchema: {
+          type: 'object',
+          properties: { sessionId: { type: 'string' } },
+          required: ['sessionId'],
+          additionalProperties: false
+        }
+      });
+      sendResult(id, { tools: uiTools });
       return;
     }
 
