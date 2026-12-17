@@ -15808,6 +15808,323 @@ test('Issue #691: looksActive known-DOM tab does not outrank inactive sibling ta
   }
 });
 
+test('PR #696 audit P1-1: file/diff tabs containing "sidecar" are not misclassified as Sidecar UI native views', async () => {
+  const filenames = ['sidecar.json', 'sidecar-ui.mjs', 'my-sidecar/index.ts'];
+  for (const [index, filename] of filenames.entries()) {
+    const h = createNativeAuxSidecarHarness({
+      initialTab: 'file',
+      pathname: `/c/conv-sidecar-696-file-${index}`,
+      setup(h) {
+        h.addTab('file', {
+          attrs: { 'data-testid': 'aux-tab-file', title: filename, 'aria-label': filename },
+          textContent: filename
+        });
+        h.addTab('review', { attrs: { 'data-testid': 'aux-tab-review' }, textContent: 'Review' });
+        h.addControl('close', { attrs: { 'aria-label': 'Close tab', 'data-testid': 'aux-tab-close' }, textContent: '×' });
+      }
+    });
+    try {
+      await h.settle();
+      const env = h.env;
+      env.openExternalSubagent(`sub_file_${index}`, { role: 'File Tab Worker' });
+      assert.equal(h.clicks.file, 0, `${filename}: does not click active file tab`);
+      assert.equal(h.clicks.review, 0, `${filename}: must NOT trigger Tier 1 sibling switch`);
+      assert.equal(h.clicks.close, 0);
+      assert.equal(h.activeTab, 'file');
+      assert.equal(h.navigated.length, 0, `${filename}: must NOT fall back to fullscreen`);
+      assertNativeAuxPaneDocked(h, env);
+    } finally {
+      h.p.context.__agyPowertools?.dispose?.();
+    }
+  }
+
+  // Also verify a file tab named sidecar-ui.mjs remains eligible as a pure-DOM sibling when Sidecar UI is active,
+  // while an explicit "Sidecar UI" plugin tab is still detected and switched away from.
+  const hSibling = createNativeAuxSidecarHarness({
+    initialTab: 'sidecar-plugin',
+    pathname: '/c/conv-sidecar-696-file-sibling',
+    setup(h) {
+      h.addTab('sidecar-plugin', { attrs: { 'aria-label': 'Sidecar UI' }, textContent: 'Sidecar UI' });
+      h.addTab('file', { attrs: { title: 'sidecar-ui.mjs' }, textContent: 'sidecar-ui.mjs' });
+    }
+  });
+  try {
+    await hSibling.settle();
+    const env = hSibling.env;
+    env.openExternalSubagent('sub_file_sibling', { role: 'Sibling File Worker' });
+    assert.equal(hSibling.clicks.file, 1, 'Switches from explicit Sidecar UI plugin tab to pure-DOM sidecar-ui.mjs file tab');
+    assert.equal(hSibling.activeTab, 'file');
+    assert.equal(hSibling.navigated.length, 0);
+    assertNativeAuxPaneDocked(hSibling, env);
+  } finally {
+    hSibling.p.context.__agyPowertools?.dispose?.();
+  }
+});
+
+test('PR #696 audit P1-2: kept-alive hidden/inactive Sidecar panels and props.tabs containers do not pin Sidecar detection', async () => {
+  const hideModes = [
+    {
+      name: 'hidden attribute on wrapper',
+      hide(el) { el.setAttribute('hidden', ''); el.hidden = true; },
+      show(el) { el.removeAttribute('hidden'); el.hidden = false; }
+    },
+    {
+      name: 'aria-hidden="true" on wrapper',
+      hide(el) { el.setAttribute('aria-hidden', 'true'); },
+      show(el) { el.removeAttribute('aria-hidden'); }
+    },
+    {
+      name: 'data-state="inactive" on wrapper',
+      hide(el) { el.setAttribute('data-state', 'inactive'); },
+      show(el) { el.setAttribute('data-state', 'active'); }
+    },
+    {
+      name: 'style.display === "none" on wrapper',
+      hide(el) { el.style.display = 'none'; },
+      show(el) { el.style.display = 'block'; }
+    }
+  ];
+
+  for (const [index, mode] of hideModes.entries()) {
+    const h = createNativeAuxSidecarHarness({
+      initialTab: 'sidecar',
+      pathname: `/c/conv-sidecar-696-hidden-${index}`,
+      setup(h) {
+        h.sidecarPanel = h.makeEl('div', 700, { attrs: { role: 'tabpanel', 'data-state': 'active' } });
+        h.sidecarInner = h.makeEl('div', 700, {
+          attrs: { 'data-testid': 'sidecar-ui-plugin-view', 'data-sidecar-id': 'plugin-kept-alive' },
+          textContent: 'Kept-alive Sidecar UI'
+        });
+        h.sidecarPanel.insertBefore(h.sidecarInner, null);
+        h.auxBody.insertBefore(h.sidecarPanel, null);
+        // Simulate querySelectorAll still seeing kept-alive inner descendant in DOM
+        h.auxBody.querySelectorAll = sel => (sel.includes('sidecar') ? [h.sidecarInner] : []);
+        h.addTab('sidecar', { attrs: { 'data-testid': 'aux-tab-sidecar', 'data-sidecar-id': 'plugin-kept-alive' }, textContent: 'Sidecar UI Plugin' });
+        h.addTab('review', { attrs: { 'data-testid': 'aux-tab-review' }, textContent: 'Review' });
+      },
+      onActiveChange(key, h) {
+        if (key === 'sidecar') mode.show(h.sidecarPanel);
+        else mode.hide(h.sidecarPanel);
+      }
+    });
+    try {
+      await h.settle();
+      const env = h.env;
+      env.openExternalSubagent(`sub_kept_alive_${index}`, { role: 'Kept Alive Worker' });
+      assert.equal(h.clicks.review, 1, `${mode.name}: switches to Review sibling`);
+      assert.equal(h.activeTab, 'review', `${mode.name}: Review tab becomes active`);
+      assert.equal(h.sidecarPanel.parentElement, h.auxBody, `${mode.name}: Sidecar panel remains mounted (kept alive)`);
+      assert.equal(h.navigated.length, 0, `${mode.name}: hidden kept-alive Sidecar panel must NOT pin occlusion or trigger fullscreen`);
+      assertNativeAuxPaneDocked(h, env);
+
+      // Re-activating docked subagent while kept-alive hidden Sidecar panel stays mounted must not re-trigger occlusion
+      env.activateAuxSubagentTab();
+      assert.equal(h.clicks.review, 1, `${mode.name}: does not re-click Review`);
+      assert.equal(h.navigated.length, 0, `${mode.name}: remains docked`);
+      assertNativeAuxPaneDocked(h, env);
+    } finally {
+      h.p.context.__agyPowertools?.dispose?.();
+    }
+  }
+
+  // Test props.tabs container guard in isAuxSidecarBody and fiberSubtreeIndicatesSidecar,
+  // plus hidden kept-alive Fiber subtree inside auxBodyFiber.
+  const hFiber = createNativeAuxSidecarHarness({
+    initialTab: 'review',
+    pathname: '/c/conv-sidecar-696-fiber-guards',
+    setup(h) {
+      function SidecarPaneContainer() {}
+      function SidecarTabHost() {}
+      function SidecarUiPane() {}
+      const hiddenSidecarFiber = {
+        type: 'div',
+        memoizedProps: { 'data-state': 'inactive', hidden: true, style: { display: 'none' } },
+        child: {
+          type: SidecarUiPane,
+          memoizedProps: { sidecarId: 'plugin-hidden-fiber', entrypoint: 'SIDECAR_UI_ENTRYPOINT_AUX_PANE' },
+          child: null,
+          sibling: null
+        },
+        sibling: null
+      };
+      const tabsSubtreeHostFiber = {
+        type: SidecarTabHost,
+        memoizedProps: {
+          tabs: [{ type: 'sidecar', sidecarId: 'plugin-inactive' }],
+          sidecarId: 'plugin-inactive',
+          sidecar: { sidecarId: 'plugin-inactive' }
+        },
+        child: hiddenSidecarFiber,
+        sibling: null
+      };
+      h.auxBodyFiber = {
+        type: SidecarPaneContainer,
+        memoizedProps: {
+          tabs: [{ type: 'sidecar', sidecarId: 'plugin-inactive' }],
+          sidecarId: 'plugin-inactive'
+        },
+        child: tabsSubtreeHostFiber,
+        sibling: null
+      };
+      h.fiberMap.set(h.auxBody, h.auxBodyFiber);
+      h.addTab('review', { attrs: { 'data-testid': 'aux-tab-review' }, textContent: 'Review' });
+      h.addTab('terminal', { attrs: { 'data-testid': 'aux-tab-terminal' }, textContent: 'Terminal' });
+    }
+  });
+  try {
+    await hFiber.settle();
+    const env = hFiber.env;
+    env.openExternalSubagent('sub_fiber_guards', { role: 'Fiber Guard Worker' });
+    assert.equal(hFiber.clicks.review, 0);
+    assert.equal(hFiber.clicks.terminal, 0, 'props.tabs containers and hidden kept-alive fibers must NOT trigger Sidecar occlusion');
+    assert.equal(hFiber.navigated.length, 0);
+    assertNativeAuxPaneDocked(hFiber, env);
+  } finally {
+    hFiber.p.context.__agyPowertools?.dispose?.();
+  }
+});
+
+test('PR #696 audit P2-1: real-DOM fast path avoids full DOM walk and findActiveNativeAuxTab avoids getBoundingClientRect when active tab is explicit', async () => {
+  const h = createNativeAuxSidecarHarness({
+    initialTab: 'review',
+    pathname: '/c/conv-sidecar-696-perf',
+    setup(h) {
+      // Simulate real DOM with matches() + React fiber tree on auxBody
+      h.matchesCalls = 0;
+      h.qsaCalls = 0;
+      h.childGetterCalls = 0;
+      const deepChild = h.makeEl('div', 700, { textContent: 'Review body content' });
+      Object.defineProperty(deepChild, 'children', {
+        get() {
+          h.childGetterCalls += 1;
+          return [];
+        }
+      });
+      h.auxBody.insertBefore(deepChild, null);
+      h.auxBody.matches = () => {
+        h.matchesCalls += 1;
+        return false;
+      };
+      h.auxBody.querySelectorAll = () => {
+        h.qsaCalls += 1;
+        return [];
+      };
+      const reviewFiberChild = { type: 'div', memoizedProps: { className: 'review-body' }, child: null, sibling: null };
+      h.fiberMap.set(h.auxBody, { type: 'div', memoizedProps: {}, child: reviewFiberChild, sibling: null });
+
+      h.rectCalls = { review: 0, files: 0, terminal: 0 };
+      const reviewTab = h.addTab('review', { attrs: { 'data-testid': 'aux-tab-review' }, textContent: 'Review' });
+      const filesTab = h.addTab('files', { attrs: { 'data-testid': 'aux-tab-files' }, textContent: 'Files' });
+      const terminalTab = h.addTab('terminal', { attrs: { 'data-testid': 'aux-tab-terminal' }, textContent: 'Terminal' });
+      for (const [key, tabEl] of [['review', reviewTab], ['files', filesTab], ['terminal', terminalTab]]) {
+        const origRect = tabEl.getBoundingClientRect.bind(tabEl);
+        tabEl.getBoundingClientRect = () => {
+          h.rectCalls[key] += 1;
+          return origRect();
+        };
+      }
+    }
+  });
+  try {
+    await h.settle();
+    const env = h.env;
+    h.matchesCalls = 0;
+    h.qsaCalls = 0;
+    h.childGetterCalls = 0;
+    h.rectCalls.review = 0;
+    h.rectCalls.files = 0;
+    h.rectCalls.terminal = 0;
+
+    env.openExternalSubagent('sub_perf_fast_path', { role: 'Perf Worker' });
+    assertNativeAuxPaneDocked(h, env);
+    assert.ok(h.matchesCalls >= 1, 'Real-DOM path checks auxBody.matches(...)');
+    assert.equal(h.qsaCalls, h.matchesCalls, 'Real-DOM path runs a single safeQueryAll per check');
+    assert.equal(h.childGetterCalls, 0, 'Real-DOM path skips collectAuxDomNodes full descendant walk when auxBodyFiber has child');
+    assert.equal(h.rectCalls.review, 0, 'findActiveNativeAuxTab skips getBoundingClientRect when active tab is marked');
+    assert.equal(h.rectCalls.files, 0, 'findActiveNativeAuxTab skips getBoundingClientRect on sibling tabs when active tab is marked');
+    assert.equal(h.rectCalls.terminal, 0, 'findActiveNativeAuxTab skips getBoundingClientRect on sibling tabs when active tab is marked');
+  } finally {
+    h.p.context.__agyPowertools?.dispose?.();
+  }
+});
+
+test('PR #696 audit P2-2: localized non-EN/ZH known DOM tabs are recognized across supported locales and localized Browser tabs stay excluded', async () => {
+  const localizedDomTabs = [
+    { locale: 'ja', label: 'レビュー' },
+    { locale: 'ja', label: 'ターミナル' },
+    { locale: 'ja', label: '概要' },
+    { locale: 'ko', label: '검토' },
+    { locale: 'ko', label: '파일' },
+    { locale: 'de', label: 'Übersicht' },
+    { locale: 'de', label: 'Vorschau' },
+    { locale: 'fr', label: 'Révision' },
+    { locale: 'fr', label: 'Fichiers' },
+    { locale: 'es', label: 'Revisión' },
+    { locale: 'es', label: 'Vista previa' },
+    { locale: 'ru', label: 'Проверка' },
+    { locale: 'ru', label: 'Терминал' },
+    { locale: 'vi', label: 'Trình duyệt file' },
+    { locale: 'vi', label: 'Đánh giá' },
+    { locale: 'pt-BR', label: 'Revisão' },
+    { locale: 'pt-BR', label: 'Visão geral' },
+    { locale: 'tr', label: 'İnceleme' },
+    { locale: 'tr', label: 'Önizleme' },
+    { locale: 'th', label: 'ตรวจสอบ' },
+    { locale: 'th', label: 'เทอร์มินัล' }
+  ];
+
+  // 1. Soft plugin icon on a localized known DOM tab must NOT false-positive as Sidecar UI.
+  for (const [index, entry] of localizedDomTabs.entries()) {
+    const h = createNativeAuxSidecarHarness({
+      initialTab: 'localized',
+      pathname: `/c/conv-sidecar-696-i18n-${index}`,
+      setup(h) {
+        const icon = h.makeEl('span', 16, { className: 'google-symbols', textContent: 'extension' });
+        h.addTab('localized', { children: [icon], textContent: entry.label });
+        h.addTab('other', { textContent: 'Notes' });
+      }
+    });
+    try {
+      await h.settle();
+      const env = h.env;
+      env.openExternalSubagent(`sub_i18n_${index}`, { role: 'Locale Worker' });
+      assert.equal(h.clicks.other, 0, `${entry.locale} (${entry.label}): recognized as known DOM tab, no false Sidecar occlusion`);
+      assert.equal(h.navigated.length, 0);
+      assertNativeAuxPaneDocked(h, env);
+    } finally {
+      h.p.context.__agyPowertools?.dispose?.();
+    }
+  }
+
+  // 2. When Sidecar UI is active, localized known DOM tab beats unrecognized custom tab,
+  // while localized Browser tab (including Vietnamese "Trình duyệt") is excluded as a Browser tab.
+  const hPriority = createNativeAuxSidecarHarness({
+    initialTab: 'sidecar',
+    pathname: '/c/conv-sidecar-696-i18n-priority',
+    setup(h) {
+      h.addTab('sidecar', { attrs: { 'data-testid': 'aux-tab-sidecar' }, textContent: 'Sidecar UI Plugin' });
+      h.addTab('vi-browser', { textContent: 'Trình duyệt' });
+      h.addTab('ja-browser', { textContent: 'ブラウザ' });
+      h.addTab('custom', { textContent: 'Scratchpad' });
+      h.addTab('vi-files', { textContent: 'Trình duyệt file' });
+    }
+  });
+  try {
+    await hPriority.settle();
+    const env = hPriority.env;
+    env.openExternalSubagent('sub_i18n_priority', { role: 'Locale Priority Worker' });
+    assert.equal(hPriority.clicks['vi-browser'], 0, 'Vietnamese Browser tab is excluded');
+    assert.equal(hPriority.clicks['ja-browser'], 0, 'Japanese Browser tab is excluded');
+    assert.equal(hPriority.clicks.custom, 0, 'Localized known DOM tab outranks unrecognized custom tab');
+    assert.equal(hPriority.clicks['vi-files'], 1, 'Vietnamese File Explorer tab is selected');
+    assert.equal(hPriority.activeTab, 'vi-files');
+    assert.equal(hPriority.navigated.length, 0);
+    assertNativeAuxPaneDocked(hPriority, env);
+  } finally {
+    hPriority.p.context.__agyPowertools?.dispose?.();
+  }
+});
+
 test('Issue #237: native-host quota.observe wires settings.syncSharedQuotaPool for local multi-email sync and SSH quota', async t => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
