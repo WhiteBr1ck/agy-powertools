@@ -1703,6 +1703,117 @@ test('post-handshake TLS errors during the microtask handoff window are captured
   }
 });
 
+test('Node 22 deferred onSocketNT keeps the TLS error guard until the request error listener is attached', async () => {
+  const targetHost = 'tls-deferred-onsocket.test';
+  const { key, cert } = createSelfSignedCert([targetHost]);
+  const httpsServer = await listenHttps({ key, cert }, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  const httpProxy = await listenTcp(clientSocket => {
+    let buf = Buffer.alloc(0);
+    const onData = chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      const endIdx = buf.indexOf('\r\n\r\n');
+      if (endIdx === -1) return;
+      clientSocket.off('data', onData);
+      const upstream = net.connect({ host: '127.0.0.1', port: httpsServer.port }, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        const rest = buf.subarray(endIdx + 4);
+        if (rest.length) upstream.write(rest);
+        clientSocket.pipe(upstream);
+        upstream.pipe(clientSocket);
+      });
+      upstream.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstream.destroy());
+      clientSocket.once('close', () => upstream.destroy());
+    };
+    clientSocket.on('data', onData);
+    clientSocket.on('error', () => {});
+  });
+
+  const realOnSocket = http.ClientRequest.prototype.onSocket;
+  const uncaughtErrors = [];
+  const onUncaughtException = err => { uncaughtErrors.push(err); };
+  process.on('uncaughtException', onUncaughtException);
+  const onSocketCalls = [];
+  let injectBeforeNextTick = null;
+  try {
+    destroyProxyPools();
+    const proxyUrl = `http://127.0.0.1:${httpProxy.port}`;
+    const targetUrl = `https://${targetHost}:${httpsServer.port}/ping`;
+    const tlsOptions = { ca: [Buffer.from(cert)] };
+
+    // Simulate Node 22, where socketErrorListener is attached in nextTick(onSocketNT) rather than synchronously.
+    http.ClientRequest.prototype.onSocket = function deferredOnSocket(socket, err) {
+      const request = this;
+      if (socket) {
+        onSocketCalls.push({
+          socket,
+          errorListenerCount: socket.listenerCount('error'),
+          // Node's TLSSocket may register its own internal newListener hook (keylog) before this point.
+          newListenerCount: socket.listenerCount('newListener')
+        });
+        const injected = injectBeforeNextTick;
+        if (injected && !err) {
+          process.nextTick(() => socket.emit('error', injected));
+        }
+      }
+      process.nextTick(() => realOnSocket.call(request, socket, err));
+    };
+
+    for (const keepAlive of [true, false]) {
+      destroyProxyPools();
+      onSocketCalls.length = 0;
+      const normal = await httpsRequestThroughProxy(targetUrl, proxyUrl, { keepAlive, tlsOptions, timeoutMs: 5000 });
+      const normalSocket = normal.body.socket;
+      assert.deepEqual(await normal.json(), { ok: true });
+      const normalLabel = `normal keepAlive=${keepAlive}`;
+      assert.equal(onSocketCalls.length, 1, `${normalLabel}: expected one request socket`);
+      assert.equal(onSocketCalls[0].errorListenerCount, 1, `${normalLabel}: handoff guard must be the sole error listener at callback time`);
+      assert.equal(normalSocket.listenerCount('error'), 1, `${normalLabel}: normal request must not retain the handoff error guard`);
+      assert.equal(
+        normalSocket.listenerCount('newListener'),
+        onSocketCalls[0].newListenerCount,
+        `${normalLabel}: deferred guard cleanup must not leak newListener`
+      );
+    }
+
+    for (const keepAlive of [true, false]) {
+      destroyProxyPools();
+      onSocketCalls.length = 0;
+      const injectedError = new Error(`TLS error before deferred onSocketNT (keepAlive=${keepAlive})`);
+      injectedError.code = 'ERR_TEST_DEFERRED_SOCKET';
+      injectBeforeNextTick = injectedError;
+      await assert.rejects(
+        () => httpsRequestThroughProxy(targetUrl, proxyUrl, { keepAlive, tlsOptions, timeoutMs: 2000 }),
+        () => true
+      );
+      injectBeforeNextTick = null;
+      const errorLabel = `error keepAlive=${keepAlive}`;
+      assert.equal(onSocketCalls.length, 1, `${errorLabel}: expected one request socket`);
+      assert.equal(onSocketCalls[0].errorListenerCount, 1, `${errorLabel}: handoff guard must cover the deferred onSocketNT window`);
+      assert.equal(onSocketCalls[0].socket.destroyed, true, `${errorLabel}: errored TLS socket must be destroyed`);
+      assert.equal(injectedError.beforeRequest, true, `${errorLabel}: handoff error must be marked beforeRequest`);
+      assert.equal(getProxyPoolStats().tlsSessions, 0, `${errorLabel}: cached TLS session must be evicted`);
+      await delay(20);
+      assert.equal(
+        onSocketCalls[0].socket.listenerCount('newListener'),
+        onSocketCalls[0].newListenerCount,
+        `${errorLabel}: deferred guard cleanup must not leak newListener`
+      );
+      assert.deepEqual(uncaughtErrors, [], `${errorLabel}: no uncaughtException may escape the deferred handoff window`);
+    }
+  } finally {
+    injectBeforeNextTick = null;
+    process.off('uncaughtException', onUncaughtException);
+    http.ClientRequest.prototype.onSocket = realOnSocket;
+    destroyProxyPools();
+    await httpProxy.close();
+    await httpsServer.close();
+  }
+});
+
 test('AbortSignal aborted right after TLS secureConnect rejects with the abort reason and sends zero upstream requests', async () => {
   const targetHost = 'tls-abort.test';
   const { key, cert } = createSelfSignedCert([targetHost]);
