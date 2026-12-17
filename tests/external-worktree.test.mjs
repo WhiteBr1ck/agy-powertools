@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import {
   existsSync,
   mkdirSync,
@@ -8,6 +9,7 @@ import {
   readdirSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync
 } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -1563,4 +1565,243 @@ test('pruneWorktrees marks pruned sessions and keeps active worktrees', { timeou
   assert.deepEqual(protectedSweep.removedSessionIds, []);
   assert.equal(existsSync(protectedRun.worktree.worktreePath), true);
   await service.worktreeAction({ sessionId: protectedRun.sessionId, action: 'discard' });
+});
+
+// ---------------------------------------------------------------------------
+// Repository lock recovery and cleanup
+// ---------------------------------------------------------------------------
+
+async function repositoryLockPath(repoDir) {
+  const commonDir = (await git(['rev-parse', '--git-common-dir'], repoDir)).trim();
+  return path.join(path.resolve(repoDir, commonDir), 'agy-worker-operation.lock');
+}
+
+async function deadProcessPid() {
+  const child = childProcess.spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolvePromise, rejectPromise) => {
+    child.once('error', rejectPromise);
+    child.once('exit', () => resolvePromise());
+  });
+  return child.pid;
+}
+
+async function spawnLiveProcess() {
+  const child = childProcess.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  await new Promise((resolvePromise, rejectPromise) => {
+    child.once('spawn', resolvePromise);
+    child.once('error', rejectPromise);
+  });
+  return child;
+}
+
+async function stopChildProcess(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise(resolvePromise => {
+    const timer = setTimeout(() => {
+      child.unref?.();
+      resolvePromise();
+    }, 2_000);
+    timer.unref?.();
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolvePromise();
+    });
+    child.kill();
+  });
+}
+
+test('repository lock recovers stale locks left by dead or expired processes', { timeout: 60_000 }, async t => {
+  const root = await makeSandbox(t, 'agy-wt-lock-stale-');
+  const repoDir = await initRepo({ root, files: { 'README.md': 'main\n' } });
+  const worktreeBaseDir = path.join(root, 'worktrees');
+  const lockPath = await repositoryLockPath(repoDir);
+
+  const deadPid = await deadProcessPid();
+  const discardTarget = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_dead', worktreeBaseDir });
+  writeFileSync(lockPath, JSON.stringify({ pid: deadPid, createdAt: Date.now(), token: 'dead-owner-token' }));
+  const discarded = await discardWorkerWorktree(discardTarget.worktree, { worktreeBaseDir, timeoutMs: 2_000 });
+  assert.equal(discarded.ok, true, discarded.error);
+  assert.equal(discarded.discarded, true);
+  assert.equal(existsSync(lockPath), false, 'dead owner lock is removed after recovery');
+  assert.equal(existsSync(`${lockPath}.reap`), false, 'reap guard is removed after recovery');
+
+  const mergeTarget = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_expired', worktreeBaseDir });
+  await writeFile(path.join(mergeTarget.worktree.worktreePath, 'README.md'), 'merged after stale lock\n');
+  writeFileSync(lockPath, JSON.stringify({
+    pid: process.pid,
+    createdAt: Date.now() - 11 * 60_000,
+    token: 'expired-owner-token'
+  }));
+  const merged = await mergeWorkerWorktree(mergeTarget.worktree, { worktreeBaseDir, timeoutMs: 2_000 });
+  assert.equal(merged.ok, true, merged.error);
+  assert.equal(merged.merged, true);
+  assert.equal(readFileSync(path.join(repoDir, 'README.md'), 'utf8'), 'merged after stale lock\n');
+  assert.equal(existsSync(lockPath), false, 'expired owner lock is removed after recovery');
+  assert.equal(existsSync(`${lockPath}.reap`), false, 'reap guard is removed after recovery');
+
+  const emptyAgedTarget = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_empty_aged', worktreeBaseDir });
+  writeFileSync(lockPath, '');
+  const past = new Date(Date.now() - 5_000);
+  utimesSync(lockPath, past, past);
+  const agedDiscarded = await discardWorkerWorktree(emptyAgedTarget.worktree, { worktreeBaseDir, timeoutMs: 2_000 });
+  assert.equal(agedDiscarded.ok, true, agedDiscarded.error);
+  assert.equal(agedDiscarded.discarded, true);
+  assert.equal(existsSync(lockPath), false, 'aged empty lock is removed after recovery');
+  assert.equal(existsSync(`${lockPath}.reap`), false, 'reap guard is removed after recovery');
+});
+
+test('repository lock preserves a live owner lock and times out busy', { timeout: 60_000 }, async t => {
+  const root = await makeSandbox(t, 'agy-wt-lock-live-');
+  const repoDir = await initRepo({ root, files: { 'README.md': 'main\n' } });
+  const worktreeBaseDir = path.join(root, 'worktrees');
+  const lockPath = await repositoryLockPath(repoDir);
+  const { worktree } = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_live', worktreeBaseDir });
+  const live = await spawnLiveProcess();
+  const lockText = JSON.stringify({ pid: live.pid, createdAt: Date.now(), token: 'live-owner-token' });
+  writeFileSync(lockPath, lockText);
+  try {
+    await assertRejectsCode(
+      () => discardWorkerWorktree(worktree, { worktreeBaseDir, timeoutMs: 1_000 }),
+      'worktree-repository-busy',
+      'live owner lock'
+    );
+    assert.equal(existsSync(lockPath), true, 'live owner lock is preserved');
+    assert.equal(readFileSync(lockPath, 'utf8'), lockText, 'live owner lock content is untouched');
+    assert.equal(existsSync(`${lockPath}.reap`), false);
+
+    writeFileSync(lockPath, '');
+    const now = new Date();
+    utimesSync(lockPath, now, now);
+    await assertRejectsCode(
+      () => discardWorkerWorktree(worktree, { worktreeBaseDir, timeoutMs: 1_000 }),
+      'worktree-repository-busy',
+      'fresh empty lock within grace window'
+    );
+    assert.equal(existsSync(lockPath), true, 'fresh empty lock is not reaped during grace window');
+    assert.equal(readFileSync(lockPath, 'utf8'), '');
+    assert.equal(existsSync(`${lockPath}.reap`), false);
+  } finally {
+    await stopChildProcess(live);
+  }
+});
+
+test('repository lock treats EPERM from process.kill as a live owner', { timeout: 60_000 }, async t => {
+  const root = await makeSandbox(t, 'agy-wt-lock-eperm-');
+  const repoDir = await initRepo({ root, files: { 'README.md': 'main\n' } });
+  const worktreeBaseDir = path.join(root, 'worktrees');
+  const lockPath = await repositoryLockPath(repoDir);
+  const { worktree } = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_eperm', worktreeBaseDir });
+  const fakePid = 0x7ffffff0;
+  const lockText = JSON.stringify({ pid: fakePid, createdAt: Date.now(), token: 'eperm-owner-token' });
+  writeFileSync(lockPath, lockText);
+  const originalKill = process.kill;
+  const mock = t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === fakePid) {
+      const err = new Error('operation not permitted');
+      err.code = 'EPERM';
+      throw err;
+    }
+    return originalKill.call(process, pid, signal);
+  });
+  try {
+    await assertRejectsCode(
+      () => discardWorkerWorktree(worktree, { worktreeBaseDir, timeoutMs: 1_000 }),
+      'worktree-repository-busy',
+      'EPERM owner lock'
+    );
+    assert.equal(existsSync(lockPath), true, 'EPERM owner lock is preserved');
+    assert.equal(readFileSync(lockPath, 'utf8'), lockText, 'EPERM owner lock content is untouched');
+    assert.equal(existsSync(`${lockPath}.reap`), false);
+  } finally {
+    mock.mock.restore();
+  }
+});
+
+test('repository lock release retries EPERM unlink failures without masking discard results', { timeout: 60_000 }, async t => {
+  const root = await makeSandbox(t, 'agy-wt-lock-release-');
+  const repoDir = await initRepo({ root, files: { 'README.md': 'main\n' } });
+  const worktreeBaseDir = path.join(root, 'worktrees');
+  const lockPath = await repositoryLockPath(repoDir);
+  const { worktree } = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_unlink_retry', worktreeBaseDir });
+  const originalUnlinkSync = fs.unlinkSync;
+  let attempts = 0;
+  const mock = t.mock.method(fs, 'unlinkSync', target => {
+    if (samePath(target, lockPath)) {
+      attempts += 1;
+      const err = new Error('operation not permitted');
+      err.code = 'EPERM';
+      throw err;
+    }
+    return originalUnlinkSync(target);
+  });
+  syncBuiltinESMExports();
+  let result;
+  try {
+    result = await discardWorkerWorktree(worktree, { worktreeBaseDir, timeoutMs: 2_000 });
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.discarded, true);
+  assert.ok(attempts > 1, `expected unlinkSync to be retried, saw ${attempts} attempt(s)`);
+});
+
+test('repository lock release failures do not mask operation errors', { timeout: 60_000 }, async t => {
+  const root = await makeSandbox(t, 'agy-wt-lock-error-');
+  const repoDir = await initRepo({ root, files: { 'README.md': 'main\n' } });
+  const worktreeBaseDir = path.join(root, 'worktrees');
+  const lockPath = await repositoryLockPath(repoDir);
+  const { worktree } = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_error', worktreeBaseDir });
+  const customError = new Error('beforeWrite exploded');
+  customError.code = 'custom-before-write';
+  const originalUnlinkSync = fs.unlinkSync;
+  let attempts = 0;
+  const mock = t.mock.method(fs, 'unlinkSync', target => {
+    if (samePath(target, lockPath)) {
+      attempts += 1;
+      const err = new Error('resource busy');
+      err.code = 'EBUSY';
+      throw err;
+    }
+    return originalUnlinkSync(target);
+  });
+  syncBuiltinESMExports();
+  let caught;
+  try {
+    await mergeWorkerWorktree(worktree, {
+      worktreeBaseDir,
+      beforeWrite: () => { throw customError; }
+    });
+  } catch (err) {
+    caught = err;
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(caught, customError);
+  assert.ok(attempts > 1, `expected unlinkSync to be retried, saw ${attempts} attempt(s)`);
+});
+
+test('repository lock release does not remove a lock taken over by another owner', { timeout: 60_000 }, async t => {
+  const root = await makeSandbox(t, 'agy-wt-lock-takeover-');
+  const repoDir = await initRepo({ root, files: { 'README.md': 'main\n' } });
+  const worktreeBaseDir = path.join(root, 'worktrees');
+  const lockPath = await repositoryLockPath(repoDir);
+  const { worktree } = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_takeover', worktreeBaseDir });
+  const replacement = { pid: process.pid, createdAt: Date.now(), token: 'replacement-owner-token' };
+  const result = await discardWorkerWorktree(worktree, {
+    worktreeBaseDir,
+    afterWrite: () => {
+      writeFileSync(lockPath, JSON.stringify(replacement));
+    }
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.discarded, true);
+  assert.equal(existsSync(lockPath), true, 'replacement lock is preserved');
+  assert.deepEqual(JSON.parse(readFileSync(lockPath, 'utf8')), replacement);
+  assert.equal(existsSync(`${lockPath}.reap`), false);
 });
