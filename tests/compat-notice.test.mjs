@@ -297,7 +297,7 @@ function basePayload(overrides = {}) {
 test('buildCompatNoticeCopy localizes shared labels, title, guidance, close, and progress across all 13 languages without middle dots', () => {
   assert.equal(SUPPORTED_LANGUAGES.length, 13);
   const requiredKeys = [
-    'title', 'titleFallback', 'desc', 'close',
+    'title', 'titleFallback', 'desc', 'details', 'close',
     'copyDiag', 'copiedDiag', 'checkUpdate', 'checkingUpdate',
     'installUpdate', 'installUpdateEmpty', 'updating', 'openDownload',
     'upToDateCompat', 'available', 'availableEmpty',
@@ -314,10 +314,10 @@ test('buildCompatNoticeCopy localizes shared labels, title, guidance, close, and
       assert.equal(typeof copy.progress[key], 'string', `${language}: progress.${key}`);
       assert.ok(copy.progress[key].trim(), `${language}: empty progress.${key}`);
     }
-    assert.match(copy.title, /\{clientVersion\}/, language);
-    assert.match(copy.title, /\{pluginVersion\}/, language);
-    assert.match(copy.titleFallback, /\{pluginVersion\}/, language);
+    assert.equal(copy.title.includes('{clientVersion}'), false, language);
+    assert.equal(copy.title.includes('{pluginVersion}'), false, language);
     assert.equal(copy.titleFallback.includes('{clientVersion}'), false, language);
+    assert.equal(copy.titleFallback.includes('{pluginVersion}'), false, language);
     assert.match(copy.installUpdate, /\{version\}/, language);
     assert.match(copy.available, /\{version\}/, language);
     assert.ok(copy.desc.includes('Plugins -> Powertools'), `${language}: guidance must reference Plugins -> Powertools`);
@@ -335,24 +335,29 @@ test('buildCompatNoticeCopy localizes shared labels, title, guidance, close, and
       for (const key of progressKeys) {
         assert.equal(copy.progress[key], sidecar.progress[key], `${language}: progress.${key}`);
       }
+      assert.notEqual(copy.title, buildCompatNoticeCopy('en').title, language);
       assert.notEqual(copy.desc, buildCompatNoticeCopy('en').desc, language);
+      assert.notEqual(copy.details, buildCompatNoticeCopy('en').details, language);
       assert.notEqual(copy.close, buildCompatNoticeCopy('en').close, language);
       assert.notEqual(copy.pollDisconnected, buildCompatNoticeCopy('en').pollDisconnected, language);
     }
   }
   const zh = buildCompatNoticeCopy('zh-CN');
-  assert.equal(zh.title, 'Antigravity {clientVersion} 与当前 Powertools v{pluginVersion} 暂不兼容');
-  assert.equal(zh.titleFallback, 'Antigravity 升级导致当前 Powertools v{pluginVersion} 暂不兼容');
+  assert.equal(zh.title, 'Powertools 暂不兼容当前版本');
+  assert.equal(zh.titleFallback, 'Powertools 暂不兼容当前版本');
+  assert.equal(zh.details, '诊断详情');
   assert.equal(zh.close, '关闭');
   assert.ok(zh.desc.includes('Plugins -> Powertools'));
   const en = buildCompatNoticeCopy('en');
-  assert.equal(en.title, 'Antigravity {clientVersion} is not compatible with Powertools v{pluginVersion}');
-  assert.equal(en.titleFallback, 'Antigravity update is not compatible with Powertools v{pluginVersion}');
+  assert.equal(en.title, 'Powertools needs an update');
+  assert.equal(en.titleFallback, 'Powertools needs an update');
+  assert.equal(en.details, 'Diagnostic details');
   assert.equal(en.close, 'Close');
   assert.ok(en.desc.includes('Plugins -> Powertools'));
   const tw = buildCompatNoticeCopy('zh-TW');
   assert.notEqual(tw.title, zh.title);
-  assert.ok(tw.title.includes('Powertools v{pluginVersion}'));
+  assert.ok(tw.title.includes('Powertools'));
+  assert.equal(tw.details, '診斷詳情');
   assert.ok(tw.desc.includes('Plugins -> Powertools'));
   assert.equal(tw.close, '關閉');
   assert.equal(buildCompatNoticeCopy('unsupported-language').title, en.title);
@@ -433,8 +438,17 @@ test('renderer renders the floating fallback card with required attributes, styl
     assert.ok(style.includes(token), `host style missing ${token}`);
   }
   const text = root.textContent;
-  assert.ok(text.includes('Antigravity 2.41.1 与当前 Powertools v2.20.6 暂不兼容'));
+  assert.ok(text.includes('Powertools 暂不兼容当前版本'));
   assert.ok(text.includes('Plugins -> Powertools'));
+  const metaText = renderer.byTestId('agy-compat-notice-meta').textContent;
+  assert.ok(metaText.includes('Antigravity 2.41.1'));
+  assert.ok(metaText.includes('Powertools v2.20.6'));
+  const diagToggle = renderer.byTestId('agy-compat-notice-diag-toggle');
+  assert.equal(diagToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(renderer.byTestId('agy-compat-notice-error').style.display, 'none');
+  diagToggle.click();
+  assert.equal(diagToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(renderer.byTestId('agy-compat-notice-error').style.display, '');
   assert.equal(renderer.byTestId('agy-compat-notice-error').textContent, COMPAT_ERROR);
   assert.ok(renderer.byTestId('agy-compat-notice-feedback').textContent.includes('v2.20.7'));
   const close = renderer.byTestId('agy-compat-notice-close');
@@ -447,16 +461,18 @@ test('renderer renders the floating fallback card with required attributes, styl
   assert.equal(renderer.byTestId('agy-compat-notice-check').textContent, '检查插件更新');
   assert.equal(renderer.byTestId('agy-compat-notice-copy-diag').textContent, '复制诊断信息');
 
-  // Without clientVersion the fallback title names the plugin version.
+  // Without clientVersion the meta pills show only the plugin version.
   const fallback = renderNotice(basePayload({ clientVersion: '', language: 'en' }));
-  assert.ok(fallback.byTestId('agy-compat-fallback-notice').textContent.includes('Antigravity update is not compatible with Powertools v2.20.6'));
+  assert.ok(fallback.byTestId('agy-compat-fallback-notice').textContent.includes('Powertools needs an update'));
+  assert.ok(fallback.byTestId('agy-compat-notice-meta').textContent.includes('Powertools v2.20.6'));
+  assert.equal(fallback.byTestId('agy-compat-notice-meta').textContent.includes('Antigravity '), false);
   assert.ok(fallback.byTestId('agy-compat-notice-feedback').textContent.includes('Version v2.20.7 is available'));
 
   // Re-syncing an existing notice switches language in place.
   const firstNotice = renderer.context.__agyCompatNotice;
   renderer.evaluate(compatNoticeExpression(basePayload({ language: 'ja' })));
   assert.equal(renderer.context.__agyCompatNotice, firstNotice);
-  assert.ok(renderer.byTestId('agy-compat-fallback-notice').textContent.includes('Antigravity 2.41.1 は現在の Powertools v2.20.6 と互換性がありません'));
+  assert.ok(renderer.byTestId('agy-compat-fallback-notice').textContent.includes('Powertools の更新が必要です'));
   assert.ok(renderer.byTestId('agy-compat-fallback-notice').textContent.includes('Plugins -> Powertools'));
   assert.equal(renderer.byTestId('agy-compat-notice-close').getAttribute('aria-label'), '閉じる');
 });
@@ -1308,17 +1324,17 @@ test('end-to-end: healthy recovery and stop() cleanly dispose the fallback notic
 test('active-locale-only payload and lightweight compatNoticeSyncExpression avoid shipping all 13 locales or full runtime', () => {
   const zhBootstrap = compatNoticeExpression(basePayload({ language: 'zh-CN' }), { origin: 'http://127.0.0.1:41997' });
   assert.ok(zhBootstrap.includes('暂不兼容'));
-  assert.equal(zhBootstrap.includes('互換性チェック'), false, 'zh-CN payload must not embed Japanese dictionary');
-  assert.equal(zhBootstrap.includes('несовместим'), false, 'zh-CN payload must not embed Russian dictionary');
-  assert.equal(zhBootstrap.includes('vérification de compatibilité'), false, 'zh-CN payload must not embed French dictionary');
-  assert.equal(zhBootstrap.includes('ไม่รองรับ'), false, 'zh-CN payload must not embed Thai dictionary');
+  assert.equal(zhBootstrap.includes('更新が必要です'), false, 'zh-CN payload must not embed Japanese dictionary');
+  assert.equal(zhBootstrap.includes('Требуется обновление'), false, 'zh-CN payload must not embed Russian dictionary');
+  assert.equal(zhBootstrap.includes('Mise à jour Powertools requise'), false, 'zh-CN payload must not embed French dictionary');
+  assert.equal(zhBootstrap.includes('ต้องอัปเดต'), false, 'zh-CN payload must not embed Thai dictionary');
   assert.equal(zhBootstrap.includes('ALL_COMPAT_NOTICE_COPY'), false);
 
   const jaSync = compatNoticeSyncExpression(basePayload({ language: 'ja' }), { origin: 'http://127.0.0.1:41997' });
   assert.equal(jaSync.includes('createCompatNoticeRuntime'), false, 'lightweight sync must not embed bootstrap runtime');
   assert.equal(jaSync.includes('buildDom'), false);
   assert.ok(jaSync.length < 4000, `lightweight sync expression should stay small, got ${jaSync.length} chars`);
-  assert.ok(jaSync.includes('互換性チェック'));
+  assert.ok(jaSync.includes('更新が必要です'));
   assert.equal(jaSync.includes('暂不兼容'), false);
 
   const renderer = createRenderer();
@@ -1326,7 +1342,7 @@ test('active-locale-only payload and lightweight compatNoticeSyncExpression avoi
   assert.equal(renderer.evaluate(zhBootstrap), true);
   assert.ok(renderer.byTestId('agy-compat-fallback-notice').textContent.includes('暂不兼容'));
   assert.equal(renderer.evaluate(jaSync), true);
-  assert.ok(renderer.byTestId('agy-compat-fallback-notice').textContent.includes('互換性がありません'));
+  assert.ok(renderer.byTestId('agy-compat-fallback-notice').textContent.includes('Powertools の更新が必要です'));
   assert.equal(renderer.byTestId('agy-compat-notice-close').getAttribute('aria-label'), '閉じる');
   renderer.evaluate(disposeCompatNoticeExpression({ origin: 'http://127.0.0.1:41997' }));
   assert.equal(renderer.context.__agyCompatNotice, undefined);
@@ -1457,7 +1473,7 @@ test('end-to-end: unchanged signature skips CDP re-evaluation on repeated polls 
   assert.equal(afterLangEvals.length, 1);
   assert.equal(afterLangEvals[0].params.expression.includes('createCompatNoticeRuntime'), false, 'installed notice must update via lightweight sync');
   assert.ok(afterLangEvals[0].params.expression.includes('globalThis.__agyCompatNotice?.sync?.'));
-  assert.ok(h.renderer.byTestId('agy-compat-fallback-notice').textContent.includes('互換性がありません'));
+  assert.ok(h.renderer.byTestId('agy-compat-fallback-notice').textContent.includes('Powertools の更新が必要です'));
 
   // If the renderer loses __agyCompatNotice while host still thinks it is installed, lightweight sync returns undefined and falls back to bootstrap.
   h.renderer.evaluate(disposeCompatNoticeExpression());
@@ -1528,7 +1544,9 @@ test('end-to-end: native.compatBlocked clamps error to 500 chars and rejects inv
   assert.equal(reported.error, 'X'.repeat(500));
   assert.equal(reported.clientVersion, '');
   assert.equal(h.renderer.byTestId('agy-compat-notice-error').textContent.length, 500);
-  assert.ok(h.renderer.byTestId('agy-compat-fallback-notice').textContent.includes(`Antigravity update is not compatible with Powertools v${pkgVersion}`));
+  assert.ok(h.renderer.byTestId('agy-compat-fallback-notice').textContent.includes('Powertools needs an update'));
+  assert.ok(h.renderer.byTestId('agy-compat-notice-meta').textContent.includes(`Powertools v${pkgVersion}`));
+  assert.equal(h.renderer.byTestId('agy-compat-notice-meta').textContent.includes('Antigravity '), false);
 
   // Overlong (>32 chars) numeric clientVersion must also be rejected.
   h.compatErrorEvents.length = 0;
