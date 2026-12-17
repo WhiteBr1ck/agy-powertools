@@ -131,6 +131,8 @@ Agy Powertools 鼓励社区围绕 Antigravity 2.0 生态开发轻量、可独立
     "streaming": true,
     "resume": true,
     "images": false,
+    "steering": false,
+    "cleanup": false,
     "efforts": ["low", "medium", "high"],
     "permissions": ["read-only", "workspace-write", "workspace-exec"]
   }
@@ -142,9 +144,9 @@ Agy Powertools 鼓励社区围绕 Antigravity 2.0 生态开发轻量、可独立
 - **显式信任开关（默认不执行）**：Powertools 发现 `subagent-adapter.json` 后**不会**自动探测或运行适配器。用户必须在 **设置 -> 高级功能 -> 插件的插件** 中手动开启该插件卡片弹窗里的「启用为子智能体后端」开关（保存在本机 `trustedCompanionAdapters`，且不会随设置导出/导入或 WebDAV 跨设备同步）后，该适配器才会以 `mod:<id>::default` / `mod:<id>::<model>` 目标出现在子智能体模型选择器和 MCP 工具中。
 - **进程隔离与权限上限**：Powertools 以 `shell: false`、`ELECTRON_RUN_AS_NODE=1` 启动 Node 子进程，剔除 `ANTIGRAVITY_*` / `AGY_POWERTOOLS_*` / `AGY_SWITCH_*` / `NODE_OPTIONS` 等内部环境变量，并在执行前将请求的 `permission` 严格钳制在用户全局上限与适配器声明的 `capabilities.permissions` 交集之内。
 
-#### NDJSON Stdio 协议 (`probe` / `run`)
+#### NDJSON Stdio 协议 (`probe` / `run` / 可选 `delete`)
 
-Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一行 JSON 请求后立即关闭 `stdin`：
+Powertools 会以 `[entry, action]` 启动适配器，默认在 `stdin` 写入一行 JSON 请求后关闭 `stdin`（若声明 `capabilities.steering: true`，`run` 期间将保持 `stdin` 开启以转发运行中引导与问题回复）：
 
 1. **`probe` 探测请求**（4 秒超时，60 秒缓存）：
    - `stdin`: `{"protocolVersion":1,"action":"probe","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli"}`
@@ -156,7 +158,7 @@ Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一�
    - `stdin`: `{"protocolVersion":1,"action":"run","adapterId":"cursor-cli","prompt":"...","systemPrompt":"...","cwd":"/abs/project","permission":"read-only","model":"auto","reasoningEffort":"medium","sessionId":"","ephemeral":false}`
    - `stdout` 逐行输出 NDJSON 事件（单行上限 `4 MiB`）：
      - `{"type":"init","sessionId":"cur_123","model":"claude-sonnet-4","contextWindow":200000}`
-     - `{"type":"phase","phase":"thinking"}`（支持 `starting` / `thinking` / `tool` / `answering` / `finishing`）
+     - `{"type":"phase","phase":"thinking"}`（支持 `starting` / `thinking` / `tool` / `answering` / `finishing` / `waiting_parent`）
      - `{"type":"thinking","text":"..."}`
      - `{"type":"tool_start","id":"t1","name":"edit_file","path":"src/app.js"}`
      - `{"type":"tool_end","id":"t1","ok":true,"path":"src/app.js","added":12,"removed":3}`
@@ -164,6 +166,14 @@ Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一�
      - `{"type":"usage","inputTokens":1200,"outputTokens":340,"cachedInputTokens":400,"totalTokens":1540}`
      - `{"type":"done","text":"最终回答","sessionId":"cur_123","model":"claude-sonnet-4","resumeCommand":"cursor-agent --resume cur_123"}`
      - 异常时输出 `{"type":"error","code":"auth-required","message":"Please sign in first"}` 并以非 0 码退出。
+   - **可选运行中双向引导与提问（需声明 `"steering": true`）**：
+     - Powertools 统一读写 `external-steering` 通道并通过保持打开的 `stdin` 转发，适配器无需访问 Powertools 内部目录：
+       - 宿主打断/纠偏（`stdin`）：`{"type":"steer","id":"st_1","source":"parent","message":"请优先补单测","createdAt":1700000000000}`
+       - 适配器提问（`stdout`）：`{"type":"question","requestId":"r1","question":"保留旧接口吗？","options":["保留","移除"],"waitMs":180000}`
+       - 宿主回传答案（`stdin`）：`{"type":"question_reply","requestId":"r1","questionId":"q_1","ok":true,"answered":true,"status":"answered","answer":"保留"}`
+3. **可选 `delete` 会话清理请求**（需声明 `"cleanup": true`，6 秒超时，失败不阻塞本地清理）：
+   - `stdin`: `{"protocolVersion":1,"action":"delete","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli","sessionIds":["cur_123"]}`
+   - `stdout`: `{"ok":true,"deleted":["cur_123"],"notFound":[],"failed":[]}`
 
 #### 最小可运行适配器骨架 (`adapter.mjs`)
 
@@ -315,6 +325,8 @@ Regular file only (`<= 32 KiB`), no symlinks, entry strictly contained inside yo
     "streaming": true,
     "resume": true,
     "images": false,
+    "steering": false,
+    "cleanup": false,
     "efforts": ["low", "medium", "high"],
     "permissions": ["read-only", "workspace-write", "workspace-exec"]
   }
@@ -327,9 +339,9 @@ Regular file only (`<= 32 KiB`), no symlinks, entry strictly contained inside yo
 - **Target naming**: Once trusted, the adapter appears in the Subagents model picker and MCP tools as `mod:<id>::default` and `mod:<id>::<model>`.
 - **Subprocess isolation & permission clamping**: Powertools launches the adapter with `shell: false`, `ELECTRON_RUN_AS_NODE=1`, scrubs `ANTIGRAVITY_*` / `AGY_POWERTOOLS_*` / `AGY_SWITCH_*` / `NODE_OPTIONS` environment variables, and clamps every run's `permission` to the intersection of the user's configured ceiling and `capabilities.permissions`.
 
-#### NDJSON Stdio Contract (`probe` / `run`)
+#### NDJSON Stdio Contract (`probe` / `run` / optional `delete`)
 
-Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`, and closes `stdin`:
+Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`, and closes `stdin` (when `capabilities.steering` is `true`, `stdin` stays open during `run` for live steering and question replies):
 
 1. **`probe`** (4s timeout, cached 60s):
    - `stdin`: `{"protocolVersion":1,"action":"probe","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli"}`
@@ -337,3 +349,7 @@ Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`
 2. **`run`**:
    - `stdin`: `{"protocolVersion":1,"action":"run","adapterId":"cursor-cli","prompt":"...","systemPrompt":"...","cwd":"/abs/project","permission":"read-only","model":"auto","reasoningEffort":"medium","sessionId":"","ephemeral":false}`
    - `stdout`: NDJSON stream (`<= 4 MiB` per line) emitting `init`, `phase`, `thinking`, `tool_start`, `tool_end`, `delta`, `usage`, `done`, or `error` events (see the Chinese section above for the complete ~45-line runnable `adapter.mjs` starter skeleton).
+   - **Optional live steering & questioning (`capabilities.steering: true`)**: Powertools bridges its file-backed `external-steering` channel over stdio so adapters never touch Powertools internal directories — host writes `{"type":"steer",...}` and `{"type":"question_reply",...}` lines to `stdin`; adapter emits `{"type":"question","requestId":"...","question":"...","options":[...],"waitMs":180000}` on `stdout`.
+3. **Optional `delete`** (`capabilities.cleanup: true`, 6s timeout, best-effort):
+   - `stdin`: `{"protocolVersion":1,"action":"delete","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli","sessionIds":["cur_123"]}`
+   - `stdout`: `{"ok":true,"deleted":["cur_123"],"notFound":[],"failed":[]}`

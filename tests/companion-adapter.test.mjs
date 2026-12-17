@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync
@@ -24,9 +25,11 @@ import {
   buildCompanionAdapterEnv,
   clampCompanionPermission,
   clearCompanionAdapterCaches,
+  deleteCompanionAdapterSessions,
   probeCompanionAdapter,
   runCompanionAdapterExec
 } from '../lib/companion-adapter-bridge.mjs';
+import { enqueueSteeringMessage, getWorkerCommsState } from '../lib/external-steering.mjs';
 import {
   createExternalAgentService,
   parseExternalTarget
@@ -903,5 +906,317 @@ test('UI renders companion adapter trust toggle, picker rail, and 13-language lo
       assert.ok(val.trim().length > 0, `Empty "${key}" in ${lang}`);
       assert.equal(FORBIDDEN_DOT_RE.test(val), false, `Forbidden dot in ${lang} for "${key}": ${val}`);
     }
+  }
+});
+
+test('Subagent Adapter v1.1 manifest parses optional steering and cleanup capabilities with false defaults', () => {
+  const { dir, clean } = makeTempDir('agy-adapter-caps-');
+  const root = realpathSync(dir);
+  try {
+    writeFileSync(join(root, 'adapter.mjs'), 'export {};\n', 'utf8');
+    const v1 = validateSubagentAdapterManifest({
+      schemaVersion: 1,
+      id: 'v1-basic',
+      entry: 'adapter.mjs'
+    }, { realModRoot: root });
+    assert.equal(v1.ok, true);
+    assert.equal(v1.adapter.capabilities.steering, false);
+    assert.equal(v1.adapter.capabilities.cleanup, false);
+
+    const v11 = validateSubagentAdapterManifest({
+      schemaVersion: 1,
+      id: 'v11-full',
+      entry: 'adapter.mjs',
+      capabilities: {
+        streaming: true,
+        resume: true,
+        steering: true,
+        cleanup: true,
+        permissions: ['read-only', 'workspace-exec']
+      }
+    }, { realModRoot: root });
+    assert.equal(v11.ok, true);
+    assert.equal(v11.adapter.capabilities.steering, true);
+    assert.equal(v11.adapter.capabilities.cleanup, true);
+  } finally {
+    clean();
+  }
+});
+
+test('Subagent Adapter v1.1 bridges live steer messages and question/question_reply over open stdio', async () => {
+  const { dir, clean } = makeTempDir('agy-adapter-steer-');
+  const workspace = join(dir, 'ws');
+  const dataDir = join(dir, 'data');
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  try {
+    const adapterPath = join(dir, 'steer-adapter.mjs');
+    writeFileSync(adapterPath, `
+import readline from 'node:readline';
+const emit = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let initReq = null;
+let steered = [];
+let answer = '';
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (!initReq) {
+    initReq = msg;
+    emit({ type: 'init', sessionId: 'ext_adapt_1', model: msg.model || 'demo-1' });
+    emit({ type: 'question', requestId: 'rq_1', question: 'Use strict mode?', options: ['Yes', 'No'], waitMs: 5000 });
+    return;
+  }
+  if (msg.type === 'question_reply') {
+    answer = msg.answer || '';
+    emit({ type: 'phase', phase: 'thinking' });
+    return;
+  }
+  if (msg.type === 'steer') {
+    steered.push(msg.message);
+    emit({ type: 'done', sessionId: 'ext_adapt_1', model: 'demo-1', text: 'answer=' + answer + ';steer=' + steered.join('|') });
+    rl.close();
+    process.exit(0);
+  }
+});
+`, 'utf8');
+
+    const adapter = {
+      id: 'steer-demo',
+      modId: 'agy-powertools-mods-steer-demo',
+      displayName: 'Steer Demo',
+      entryPath: adapterPath,
+      defaultModel: 'demo-1',
+      capabilities: {
+        streaming: true,
+        resume: true,
+        images: false,
+        steering: true,
+        cleanup: true,
+        efforts: [],
+        permissions: ['read-only']
+      }
+    };
+
+    const workerSessionId = 'mod_steer_test_01';
+    const workerRunId = 'run_steer_test_01';
+    const seenQuestions = [];
+
+    const result = await runCompanionAdapterExec({
+      adapter,
+      prompt: 'Run interactive check',
+      cwd: workspace,
+      permission: 'read-only',
+      permissionCeiling: 'read-only',
+      commsDataDir: dataDir,
+      workerSessionId,
+      workerRunId,
+      steeringPollMs: 25,
+      timeoutMs: 10_000,
+      onQuestion: q => {
+        seenQuestions.push(q);
+        // Reply to the question, then enqueue a follow-up live steering message.
+        const replyRes = enqueueSteeringMessage({
+          dataDir,
+          sessionId: workerSessionId,
+          runId: workerRunId,
+          sender: 'parent',
+          body: 'Yes',
+          replyTo: q.id
+        });
+        assert.equal(replyRes.ok, true);
+        setTimeout(() => {
+          enqueueSteeringMessage({
+            dataDir,
+            sessionId: workerSessionId,
+            runId: workerRunId,
+            sender: 'user',
+            body: 'keep it concise'
+          });
+        }, 60);
+      }
+    });
+
+    assert.equal(seenQuestions.length, 1);
+    assert.equal(seenQuestions[0].question, 'Use strict mode?');
+    assert.deepEqual(seenQuestions[0].options, ['Yes', 'No']);
+    assert.equal(result.text, 'answer=Yes;steer=keep it concise');
+    assert.equal(result.adapterSessionId, 'ext_adapt_1');
+
+    const commsAfter = getWorkerCommsState({ dataDir, sessionId: workerSessionId, runId: workerRunId });
+    assert.equal(commsAfter.pendingQuestion, null);
+  } finally {
+    clean();
+  }
+});
+
+test('deleteCompanionAdapterSessions invokes optional delete action and skips non-cleanup adapters', async () => {
+  const { dir, clean } = makeTempDir('agy-adapter-cleanup-');
+  try {
+    const adapterPath = join(dir, 'cleanup-adapter.mjs');
+    writeFileSync(adapterPath, `
+let raw = '';
+for await (const chunk of process.stdin) raw += chunk;
+const req = JSON.parse(raw || '{}');
+if (req.action === 'delete') {
+  const deleted = (req.sessionIds || []).filter(id => id.startsWith('ok_'));
+  const notFound = (req.sessionIds || []).filter(id => !id.startsWith('ok_'));
+  process.stdout.write(JSON.stringify({ ok: true, deleted, notFound, failed: [] }) + '\\n');
+}
+`, 'utf8');
+
+    const noCleanup = await deleteCompanionAdapterSessions({
+      id: 'no-clean',
+      entryPath: adapterPath,
+      capabilities: { cleanup: false }
+    }, { sessionIds: ['ok_1'] });
+    assert.equal(noCleanup.ok, true);
+    assert.equal(noCleanup.skipped, true);
+
+    const res = await deleteCompanionAdapterSessions({
+      id: 'clean-demo',
+      modId: 'agy-powertools-mods-clean-demo',
+      entryPath: adapterPath,
+      capabilities: { cleanup: true }
+    }, { sessionIds: ['ok_1', 'missing_2', 'ok_1', '../bad'] });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.deleted, ['ok_1']);
+    assert.deepEqual(res.notFound, ['missing_2']);
+    assert.deepEqual(res.failed, []);
+  } finally {
+    clean();
+  }
+});
+
+test('external-agent service supports steering for steering-capable companions and returns companionCleanupTargets on delete/clear', async () => {
+  const { dir, clean } = makeTempDir('agy-adapter-service-v11-');
+  const dataDir = join(dir, 'data');
+  const pluginsDir = join(dir, 'plugins');
+  const workspace = join(dir, 'ws');
+  const modDir = join(pluginsDir, 'agy-powertools-mods-rpc-demo');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(modDir, { recursive: true });
+  mkdirSync(workspace, { recursive: true });
+
+  try {
+    writeFileSync(join(modDir, 'plugin.json'), JSON.stringify({
+      name: 'agy-powertools-mods-rpc-demo',
+      displayName: 'RPC Demo',
+      version: '1.0.0'
+    }), 'utf8');
+    const adapterPath = join(modDir, 'adapter.mjs');
+    writeFileSync(adapterPath, `
+import readline from 'node:readline';
+const action = process.argv[2] || '';
+const emit = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+if (action === 'probe') {
+  for await (const _ of process.stdin) {}
+  emit({ available: true, version: '1.0.0', defaultModel: 'rpc-1', models: [{ model: 'rpc-1' }] });
+  process.exit(0);
+}
+if (action === 'delete') {
+  let raw = '';
+  for await (const c of process.stdin) raw += c;
+  const req = JSON.parse(raw || '{}');
+  emit({ ok: true, deleted: req.sessionIds || [], notFound: [], failed: [] });
+  process.exit(0);
+}
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let started = false;
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (!started) {
+    started = true;
+    emit({ type: 'init', sessionId: 'rpc_thread_42', model: 'rpc-1' });
+    emit({ type: 'thinking', text: 'step ' });
+    emit({ type: 'thinking', text: 'one' });
+    return;
+  }
+  if (msg.type === 'steer') {
+    emit({ type: 'done', sessionId: 'rpc_thread_42', model: 'rpc-1', text: 'got:' + msg.message });
+    rl.close();
+    process.exit(0);
+  }
+});
+`, 'utf8');
+    writeFileSync(join(modDir, SUBAGENT_ADAPTER_FILENAME), JSON.stringify({
+      schemaVersion: 1,
+      id: 'rpc-demo',
+      displayName: 'RPC Demo',
+      runtime: 'node',
+      entry: 'adapter.mjs',
+      defaultModel: 'rpc-1',
+      capabilities: {
+        streaming: true,
+        resume: true,
+        steering: true,
+        cleanup: true,
+        permissions: ['read-only']
+      }
+    }), 'utf8');
+
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'mod:rpc-demo::rpc-1',
+      externalPermission: 'read-only',
+      trustedCompanionAdapters: ['agy-powertools-mods-rpc-demo']
+    }), 'utf8');
+
+    clearCompanionAdapterCaches();
+    const service = createExternalAgentService({ dataDir, pluginsDir });
+
+    const listed = await service.listWorkers({ includeCompanionCatalog: true, forceCompanionCatalog: true });
+    const listedAdapter = (listed.companions || []).find(c => c.id === 'rpc-demo');
+    assert.ok(listedAdapter);
+    assert.equal(listedAdapter.capabilities.steering, true);
+    assert.equal(listedAdapter.capabilities.cleanup, true);
+
+    let steeredOnce = false;
+    const runPromise = service.runWorker({
+      prompt: 'Wait for steer',
+      cwd: workspace,
+      permission: 'read-only',
+      parentConversationId: 'conv_rpc_1',
+      onProgress: evt => {
+        if (!steeredOnce && evt?.sessionId) {
+          const st = service.steerWorker({
+            sessionId: evt.sessionId,
+            message: 'finish now',
+            ownerConversationId: 'conv_rpc_1'
+          });
+          if (st.ok) steeredOnce = true;
+        }
+      }
+    });
+
+    const runRes = await runPromise;
+    assert.equal(steeredOnce, true);
+    assert.equal(runRes.status, 'completed');
+    assert.equal(runRes.text, 'got:finish now');
+    assert.equal(runRes.adapterSessionId, 'rpc_thread_42');
+    assert.equal(runRes.supportsSteering, true);
+    const detail = service.getSessionDetail({ sessionId: runRes.sessionId });
+    const thinkingSteps = (detail?.session?.turns?.[0]?.steps || detail?.turns?.[0]?.steps || []).filter(s => typeof s.thinking === 'string' && s.thinking);
+    assert.equal(thinkingSteps.length, 1);
+    assert.equal(thinkingSteps[0].thinking, 'step one');
+
+    const delRes = service.deleteSession({ sessionId: runRes.sessionId });
+    assert.equal(delRes.ok, true);
+    assert.equal(delRes.deleted, true);
+    assert.deepEqual(delRes.companionCleanupTargets, [{
+      adapterId: 'rpc-demo',
+      adapterModId: 'agy-powertools-mods-rpc-demo',
+      adapterSessionId: 'rpc_thread_42'
+    }]);
+
+    const cleanupRes = await service.cleanupCompanionSessions(delRes.companionCleanupTargets);
+    assert.equal(cleanupRes.ok, true);
+    assert.equal(cleanupRes.results.length, 1);
+    assert.deepEqual(cleanupRes.results[0].deleted, ['rpc_thread_42']);
+  } finally {
+    clearCompanionAdapterCaches();
+    clean();
   }
 });
