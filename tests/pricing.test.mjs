@@ -562,3 +562,63 @@ test('Issue #264: estimateCacheSavingsUsd computes cache savings respecting pric
   assert.equal(estimateCacheSavingsUsd([{ model: 'Unknown', cacheReadTokens: 500_000 }], rates), 0);
   assert.equal(estimateCacheSavingsUsd([{ model: 'Gemini 4 Neon', cacheReadTokens: 0 }], rates), 0);
 });
+
+test('parseOfficialPricing supports current AI Studio Markdown HTML tables with scheduled rates and storage prices', () => {
+  const md = `
+## Gemini 4 Carbon {#gemini-4-carbon}
+
+Standard
+
+<table>
+<tbody>
+<tr><th>Input price</th><th>Not available</th><th>$4.00</th></tr>
+<tr><td>Output price (including thinking tokens)</td><td>Not available</td><td>$20.00</td></tr>
+<tr><td>Context caching price</td><td>Not available</td><td>$0.20 Implicit caching only.</td></tr>
+</tbody>
+</table>
+
+## Gemini 3.8 Flash {#gemini-3.8-flash}
+
+Standard
+
+<table>
+<tbody>
+<tr><th>Input price</th><th>Free of charge</th><th>$0.75 through December 31, 2026. $1.50 starting January 1, 2027.</th></tr>
+<tr><td>Output price (including thinking tokens)</td><td>Free of charge</td><td>$3.75 through December 31, 2026. $7.50 starting January 1, 2027.</td></tr>
+<tr><td>Context caching price</td><td>Free of charge</td><td>$0.075 through December 31, 2026. $0.15 starting January 1, 2027. $0.50 / 1,000,000 tokens per hour (storage price) through December 31, 2026. $1.00 / 1,000,000 tokens per hour (storage price) starting January 1, 2027.</td></tr>
+</tbody>
+</table>
+
+## Gemini 3.5 Flash-Lite {#gemini-3.5-flash-lite}
+
+Standard
+
+<table>
+<tbody>
+<tr><th>Input price</th><th>Free of charge</th><th>$0.30 (text / image / video / audio)</th></tr>
+<tr><td>Output price</td><td>Free of charge</td><td>$2.50</td></tr>
+<tr><td>Context caching price</td><td>Free of charge</td><td>$0.03 $1.00 / 1,000,000 tokens per hour (storage price)</td></tr>
+</tbody>
+</table>
+
+## Gemini 3.1 Flash-Lite {#gemini-3.1-flash-lite}
+
+Standard
+
+<table>
+<tbody>
+<tr><th>Input price</th><th>Free of charge</th><th>$0.25 (text) $0.50 (audio)</th></tr>
+<tr><td>Output price</td><td>Free of charge</td><td>$1.50</td></tr>
+<tr><td>Context caching price</td><td>Free of charge</td><td>$0.025 (text) $0.05 (audio)</td></tr>
+</tbody>
+</table>
+`;
+  const rates = parseOfficialPricing(md, '2026-12-17');
+  assert.deepEqual(rates.map(r => r.model), ['gemini-4-carbon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual({ input: rates[0].input, output: rates[0].output, cache: rates[0].cache }, { input: 4, output: 20, cache: 0.2 });
+  assert.deepEqual(
+    { input: rates[1].input, output: rates[1].output, cache: rates[1].cache, until: rates[1].until, next: rates[1].next },
+    { input: 0.75, output: 3.75, cache: 0.075, until: '2027-01-01', next: { input: 1.5, output: 7.5, cache: 0.15 } }
+  );
+  assert.deepEqual({ input: rates[2].input, output: rates[2].output, cache: rates[2].cache }, { input: 0.3, output: 2.5, cache: 0.03 });
+});
