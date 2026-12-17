@@ -551,7 +551,12 @@ test('sidebarQuotaPanel mounts AccountSwitcher in read-only mode without multiAc
   };
   p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
   p.context.__agyNativeAdapter.installPage = () => true;
-  p.context.__agyNativeAdapter.capabilities = () => ({ email: 'solo@example.com', name: 'Solo User' });
+  p.context.__agyNativeAdapter.capabilities = () => ({
+    email: 'solo@example.com',
+    name: 'Solo User',
+    avatarUrl: 'https://lh3.googleusercontent.com/a/solo',
+    tier: { id: 'g1-pro-tier', name: 'Google AI Pro' }
+  });
   p.context.__agyNativeAdapter.retrieveUserQuotaSummary = async () => ({
     response: {
       groups: [{
@@ -600,7 +605,16 @@ test('sidebarQuotaPanel mounts AccountSwitcher in read-only mode without multiAc
   assert.equal(res.synced, true);
   assert.equal(calls.some(c => c.method === 'accounts.refreshLocalQuotas'), false);
   assert.equal(calls.some(c => c.method === 'quota.history'), true);
+  const observeCall = calls.find(c => c.method === 'quota.observe');
+  assert.deepEqual(observeCall?.profile, {
+    name: 'Solo User',
+    avatarUrl: 'https://lh3.googleusercontent.com/a/solo',
+    tier: { id: 'g1-pro-tier', name: 'Google AI Pro' }
+  });
   assert.ok(capturedEnv.quotaSnapshots()['other@example.com']);
+
+  await capturedEnv.betaDetectLocalProviders();
+  assert.equal(calls.some(c => c.method === 'beta.detectLocalProviders'), true);
 
   p.context.__agyPowertools.dispose();
   assert.equal(p.document.documentElement.hasAttribute('data-agy-account-switcher'), false);

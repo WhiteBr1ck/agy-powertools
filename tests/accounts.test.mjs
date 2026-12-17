@@ -555,6 +555,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     restartAntigravity: () => hooks.restartAntigravity?.(),
     betaProviders: () => (typeof hooks.betaProviders === 'function' ? hooks.betaProviders() : hooks.betaProviders),
     betaProvidersList: () => (hooks.betaProvidersList ? hooks.betaProvidersList() : Promise.resolve({ ok: true, providers: [] })),
+    betaDetectLocalProviders: hooks.betaDetectLocalProviders,
     betaProviderSave: payload => (hooks.betaProviderSave ? hooks.betaProviderSave(payload) : Promise.resolve({ ok: true, provider: payload, providers: [payload] })),
     betaProviderDelete: id => (hooks.betaProviderDelete ? hooks.betaProviderDelete(id) : Promise.resolve({ ok: true, removed: true, providers: [] })),
     betaAiListModels: params => (hooks.betaAiListModels ? hooks.betaAiListModels(params) : Promise.resolve({ ok: true, models: [] })),
@@ -11089,4 +11090,154 @@ test('unconfigured AiModelRow pickers stay clickable and let users add or edit c
   assert.equal(opt.props['data-model-ref'], 'prov-1::gpt-4o-mini');
   opt.props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaAiEnhanceModel: 'prov-1::gpt-4o-mini' });
+});
+
+test('PR #738: read-only AccountSwitcher renders avatar, alias, name, and plan badge from enriched snapshots and capabilities', () => {
+  const now = Date.now();
+  const snapshots = {
+    'alice@example.com': {
+      email: 'alice@example.com',
+      name: 'Alice Snapshot',
+      alias: '主力号',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/alice-snap',
+      tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
+      observedAt: now - 30_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.88, resetTimeMs: now + 3600_000 }] }
+      ]
+    },
+    'bob@example.com': {
+      email: 'bob@example.com',
+      name: 'Bob Pro',
+      alias: '备用B',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/bob-snap',
+      tier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+      observedAt: now - 90_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.72, resetTimeMs: now + 3600_000 }] }
+      ]
+    }
+  };
+  let historyLoads = 0;
+  const effects = [];
+  const ui = createPanelHarness(
+    null,
+    { multiAccount: false, sidebarQuotaPanel: true, accountQuotaWindow: '5h', language: 'zh-CN' },
+    {
+      useEffect: fn => effects.push(fn),
+      capabilities: { email: 'alice@example.com', name: '', avatarUrl: '', plan: '', planId: '' },
+      quotaSnapshots: snapshots,
+      onLoadQuotaHistory: () => { historyLoads++; }
+    }
+  );
+  let tree = ui.renderSwitcher();
+  const trigger = ui.find(tree, 'agy-account-switcher-trigger');
+  assert.ok(ui.collectText(trigger).includes('Alice Snapshot'));
+  assert.ok(ui.collectText(trigger).includes('主力号'));
+  assert.ok(ui.collectText(trigger).includes('Ultra'));
+  const triggerImg = ui.findAll(trigger, n => n.type === 'img')[0];
+  assert.equal(triggerImg?.props?.src, 'https://lh3.googleusercontent.com/a/alice-snap');
+
+  trigger.props.onClick();
+  tree = ui.renderSwitcher();
+  const bobRow = ui.find(tree, 'agy-account-row-offline:bob@example.com');
+  assert.ok(bobRow);
+  assert.ok(ui.collectText(bobRow).includes('Bob Pro'));
+  assert.ok(ui.collectText(bobRow).includes('备用B'));
+  assert.ok(ui.collectText(bobRow).includes('Pro'));
+  const bobImg = ui.findAll(bobRow, n => n.type === 'img')[0];
+  assert.equal(bobImg?.props?.src, 'https://lh3.googleusercontent.com/a/bob-snap');
+  assert.equal(historyLoads, 0);
+});
+
+test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI provider detection, fill, and import', async () => {
+  const changes = [];
+  let providers = [];
+  let detectCalls = 0;
+  const savedPayloads = [];
+  const detectedList = [
+    {
+      id: 'magpie',
+      name: 'Magpie',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      models: ['workbuddy-ai/deepseek-v4.1-flash'],
+      modelMeta: { 'workbuddy-ai/deepseek-v4.1-flash': { contextWindow: 1000000 } },
+      needsAuth: false,
+      latencyMs: 5
+    },
+    {
+      id: 'lm-studio',
+      name: 'LM Studio',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      models: [],
+      modelMeta: {},
+      needsAuth: true,
+      latencyMs: 8
+    }
+  ];
+
+  const ui = createPanelHarness(
+    null,
+    { enabled: true, language: 'zh-CN', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
+    {
+      onChange: patch => changes.push(patch),
+      betaProviders: () => providers,
+      betaProvidersList: async () => ({ ok: true, providers }),
+      betaDetectLocalProviders: async () => { detectCalls++; return { ok: true, providers: detectedList }; },
+      betaProviderSave: async payload => {
+        savedPayloads.push(payload);
+        const saved = {
+          id: `prov-local-${savedPayloads.length}`,
+          name: payload.name,
+          protocol: payload.protocol,
+          baseUrl: payload.baseUrl,
+          apiKey: payload.apiKey || '',
+          enableProviderWebSearch: payload.enableProviderWebSearch !== false,
+          models: payload.models || [],
+          ...(payload.modelMeta ? { modelMeta: payload.modelMeta } : {})
+        };
+        providers = [...providers, saved];
+        return { ok: true, provider: saved, providers };
+      }
+    }
+  );
+
+  // 1. UnifiedModelPicker empty state -> detect -> Import & select single-model Magpie
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = ui.renderSettings();
+  const emptyPicker = ui.find(tree, 'agy-model-assign-picker-enhance');
+  assert.ok(ui.find(emptyPicker, 'agy-model-picker-detect-local'));
+  await ui.find(emptyPicker, 'agy-model-picker-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(detectCalls, 1);
+  assert.ok(ui.find(tree, 'agy-model-picker-detected-item-magpie'));
+  assert.ok(ui.find(tree, 'agy-model-picker-prefill-lm-studio'));
+
+  await ui.find(tree, 'agy-model-picker-import-magpie').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 1);
+  assert.equal(savedPayloads[0].baseUrl, 'http://127.0.0.1:3425/v1');
+  assert.deepEqual({ ...changes.at(-1) }, { betaAiEnhanceModel: 'prov-local-1::workbuddy-ai/deepseek-v4.1-flash' });
+
+  // 2. BetaCustomAiSection detect button -> opens modal and populates detected list on manual click
+  ui.find(tree, 'agy-ai-provider-detect').props.onClick();
+  tree = ui.renderSettings();
+  const modal = ui.find(tree, 'agy-ai-provider-modal');
+  assert.ok(modal);
+  await ui.find(modal, 'agy-provider-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.ok(ui.find(tree, 'agy-provider-detected-list'));
+  ui.find(tree, 'agy-provider-detected-fill-lm-studio').props.onClick();
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-provider-name').props.value, 'LM Studio');
+  assert.equal(ui.find(tree, 'agy-provider-base-url').props.value, 'http://127.0.0.1:1234/v1');
+  assert.ok(ui.find(tree, 'agy-provider-detected-import-magpie'));
 });
