@@ -2228,7 +2228,7 @@ export function createExternalAgentMcpServer({
               || normalizeConversationId(env?.AGY_CONVERSATION_ID)
           });
         }
-      } else if (name === 'ui_get_worker_snapshot') {
+      } else if (clientSupportsUi && name === 'ui_get_worker_snapshot') {
         payload = handleUiGetWorkerSnapshot(args);
       } else {
         return {
@@ -2311,6 +2311,10 @@ export function createExternalAgentMcpServer({
     }
 
     if (method === 'resources/list') {
+      if (!clientSupportsUi) {
+        sendResult(id, { resources: [] });
+        return;
+      }
       sendResult(id, {
         resources: [{
           uri: MCP_APP_CARD_URI,
@@ -2323,6 +2327,10 @@ export function createExternalAgentMcpServer({
     }
 
     if (method === 'resources/read') {
+      if (!clientSupportsUi) {
+        sendError(id, -32601, 'MCP Apps UI extension not negotiated');
+        return;
+      }
       const uri = typeof params?.uri === 'string' ? params.uri.trim() : '';
       if (uri !== MCP_APP_CARD_URI) {
         sendError(id, -32602, `Unknown resource URI: ${uri}`);
