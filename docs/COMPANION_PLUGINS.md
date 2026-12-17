@@ -165,6 +165,23 @@ Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一�
      - `{"type":"done","text":"最终回答","sessionId":"cur_123","model":"claude-sonnet-4","resumeCommand":"cursor-agent --resume cur_123"}`
      - 异常时输出 `{"type":"error","code":"auth-required","message":"Please sign in first"}` 并以非 0 码退出。
 
+#### 可选扩展：通用嵌套孙代理协议 (`capabilities.nestedAgents`)
+
+当子智能体在运行过程中进一步派生内部孙代理（例如 Codex `collabAgentToolCall`、多智能体编排器或未来原生 `claude-bridge` 的 `parent_tool_use_id` 作用域）时，适配器可在 `subagent-adapter.json` 声明 `"nestedAgents": true` 并输出以下向后兼容事件：
+
+1. **声明或更新孙代理元数据 (`child_agent`)**：
+   ```json
+   {"type":"child_agent","childId":"ca_1","nickname":"Hooke","role":"explorer","path":"/root/ux01","model":"gpt-6-luna","reasoningEffort":"low","status":"running","prompt":"Inspect auth flow"}
+   ```
+   结束时发送终态更新：
+   ```json
+   {"type":"child_agent","childId":"ca_1","status":"completed","summary":"Found 2 edge cases","durationMs":4200}
+   ```
+2. **复用全部既有事件携带可选 `childId`**：
+   - `thinking` / `delta` / `tool_start` / `tool_end` / `usage` / `phase` 若带有 `childId`，将路由至对应孙代理独立记录（独立步骤、工具、文件变更、速度与上下文统计，不叠加到父会话总账）；不带 `childId` 时行为与 v1 完全一致。
+3. **隔离与只读边界**：
+   - 孙代理数据仅落盘供 Powertools 抽屉只读查看（绝不混入对外 MCP 工具返回值）；单会话最多保留 `32` 个孙代理、每个最多 `80` 步；父会话结束时未收敛的孙代理会自动转为终态。
+
 #### 最小可运行适配器骨架 (`adapter.mjs`)
 
 ```js
