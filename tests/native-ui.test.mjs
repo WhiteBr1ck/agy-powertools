@@ -534,6 +534,78 @@ test('accountSwitcher respects multiAccount master switch, toggles native settin
   assert.equal(p.document.documentElement.hasAttribute('data-agy-account-switcher'), false);
 });
 
+test('sidebarQuotaPanel mounts AccountSwitcher in read-only mode without multiAccount and refreshes active quota without accounts.refreshLocalQuotas', async () => {
+  const p = page(true);
+  const mountedNodes = [];
+  const calls = [];
+  let capturedEnv = null;
+  const settingsBtn = {
+    isConnected: true,
+    parentElement: {
+      children: [],
+      insertBefore(node, before) {
+        node.isConnected = true;
+        mountedNodes.push({ node, before });
+      }
+    }
+  };
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.capabilities = () => ({ email: 'solo@example.com', name: 'Solo User' });
+  p.context.__agyNativeAdapter.retrieveUserQuotaSummary = async () => ({
+    response: {
+      groups: [{
+        displayName: 'Gemini Models',
+        buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.75, resetTimeMs: Date.now() + 86_400_000 }]
+      }]
+    }
+  });
+  p.context.__agyPanels = env => {
+    capturedEnv = env;
+    return { Page: () => null, Sidebar: () => null, AccountSwitcher: () => null, dispose() {} };
+  };
+  p.document.querySelector = sel => sel === '[data-testid="settings-button"]' ? settingsBtn : null;
+  const snapshots = {
+    'other@example.com': {
+      email: 'other@example.com',
+      observedAt: Date.now() - 60_000,
+      groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.5, resetTimeMs: Date.now() + 172_800_000 }] }]
+    }
+  };
+  p.context.__agyPowertoolsHost = payload => {
+    const req = JSON.parse(payload);
+    calls.push(req);
+    queueMicrotask(() => {
+      if (req.method === 'quota.history' || req.method === 'quota.observe') {
+        p.context.__agyPowertoolsReceive(req.id, {
+          ok: true,
+          history: {},
+          estimates: [],
+          snapshots
+        });
+      } else {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true, snapshots });
+      }
+    });
+  };
+  p.context.__agyInitialSettings = { enabled: true, multiAccount: false, sidebarQuotaPanel: true, accountSwitcher: false };
+  vm.runInContext(source, p.context);
+  assert.equal(mountedNodes.length, 1);
+  assert.equal(mountedNodes[0].node.dataset.agyPowertoolsRoot, 'account-switcher');
+  assert.equal(mountedNodes[0].before, settingsBtn);
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-account-switcher'), true);
+
+  const res = await capturedEnv.refreshAccountQuotas('');
+  assert.equal(res.readOnly, true);
+  assert.equal(res.synced, true);
+  assert.equal(calls.some(c => c.method === 'accounts.refreshLocalQuotas'), false);
+  assert.equal(calls.some(c => c.method === 'quota.history'), true);
+  assert.ok(capturedEnv.quotaSnapshots()['other@example.com']);
+
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-account-switcher'), false);
+});
+
 test('renderRoot does not repeatedly call insertBefore when before equals existing mount', () => {
   const p = page(true);
   let insertCount = 0;

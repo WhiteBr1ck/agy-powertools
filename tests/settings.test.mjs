@@ -2602,3 +2602,21 @@ test('sidebarPinnedProject defaults off, validates boolean, persists, and is por
   assert.equal(sanitizeImportedSettings(exported).patch.sidebarPinnedProject, true);
   assert.equal(store.reset().sidebarPinnedProject, false);
 });
+
+test('sidebarQuotaPanel defaults off, validates boolean, persists, and is portable', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-sidebar-quota-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.sidebarQuotaPanel, false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('sidebarQuotaPanel'), false);
+  assert.equal(store.get().sidebarQuotaPanel, false);
+
+  store.set({ sidebarQuotaPanel: true });
+  assert.equal(createSettingsStore(directory).get().sidebarQuotaPanel, true);
+  assert.throws(() => store.set({ sidebarQuotaPanel: 'true' }), /设置/);
+
+  const exported = exportSettingsPayload(store.get());
+  assert.equal(exported.settings.sidebarQuotaPanel, true);
+  assert.equal(sanitizeImportedSettings(exported).patch.sidebarQuotaPanel, true);
+  assert.equal(store.reset().sidebarQuotaPanel, false);
+});

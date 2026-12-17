@@ -450,3 +450,29 @@ test('sidebarPinnedProject round-trips through WebDAV portable settings and stri
   assert.equal(settings.get().compact, false);
   assert.equal(settings.get().sidebarPinnedProject, true);
 });
+
+test('sidebarQuotaPanel round-trips through WebDAV portable settings and strict validation', async t => {
+  const portable = portableSettings({ ...DEFAULT_SETTINGS, sidebarQuotaPanel: true });
+  assert.equal(portable.sidebarQuotaPanel, true);
+  assert.deepEqual(portableSettings({ sidebarQuotaPanel: true }, { strict: true }), { sidebarQuotaPanel: true });
+  assert.deepEqual(portableSettings({ sidebarQuotaPanel: false }, { strict: true }), { sidebarQuotaPanel: false });
+  assert.throws(() => portableSettings({ sidebarQuotaPanel: 'true' }, { strict: true }), { code: 'webdavSnapshot' });
+
+  const { service, settings, puts, publish, preview } = fixture(t);
+  settings.set({ sidebarQuotaPanel: true });
+  assert.deepEqual(await service.dispatch('upload'), { duplicate: false });
+  const [[file]] = puts;
+
+  settings.set({ sidebarQuotaPanel: false });
+  const review = await preview(file);
+  assert.ok(review.modes.merge.diff.settings.includes('sidebarQuotaPanel'));
+  const applied = await service.dispatch('apply', { file, previewToken: review.previewToken, mode: 'merge' });
+  assert.equal(applied.restored, true);
+  assert.equal(settings.get().sidebarQuotaPanel, true);
+
+  const legacyFile = publish({ settings: { compact: false } });
+  const legacy = await preview(legacyFile);
+  await service.dispatch('apply', { file: legacyFile, previewToken: legacy.previewToken, mode: 'merge' });
+  assert.equal(settings.get().compact, false);
+  assert.equal(settings.get().sidebarQuotaPanel, true);
+});
