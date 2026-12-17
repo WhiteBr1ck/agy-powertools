@@ -14,9 +14,58 @@ import { checkProxyPortOpen, destroyProxyPools, inspectProxyRuntime } from '../.
 import { startSidecarWebUi } from '../../lib/sidecar-ui.mjs';
 import { createLocalHtmlPreviewStore } from '../../lib/local-html-preview.mjs';
 import { checkForUpdates, createUpdateCheckStore } from '../../lib/updates.mjs';
-import { createCompatibilityRecoveryCoordinator, startUpdate, updateStatus, consumeDetachedInstallRecoveryScheduled } from '../../lib/update-manager.mjs';
+import { createCompatibilityRecoveryCoordinator, startUpdate, updateStatus } from '../../lib/update-manager.mjs';
 
 export { getAppDataDir, listRecentConversations, resolveConversationId, parseSessionData, exportTranscript };
+
+const PLUGIN_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+
+function readOnDiskInstalledVersion(installDir) {
+  let pluginVersion = null;
+  let packageVersion = null;
+  try {
+    const parsed = JSON.parse(readFileSync(join(installDir, 'plugin.json'), 'utf8'));
+    if (typeof parsed?.version === 'string' && parsed.version) pluginVersion = parsed.version;
+  } catch {}
+  try {
+    const parsed = JSON.parse(readFileSync(join(installDir, 'package.json'), 'utf8'));
+    if (typeof parsed?.version === 'string' && parsed.version) packageVersion = parsed.version;
+  } catch {}
+  if (pluginVersion && packageVersion && pluginVersion !== packageVersion) return null;
+  return pluginVersion || packageVersion;
+}
+
+function isPluginEnabledInConfig(configPath) {
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, 'utf8'));
+    return parsed?.plugins?.['agy-powertools']?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function waitForStartupInstallRecovery(paths, {
+  loadedVersion = PLUGIN_VERSION,
+  timeoutMs = 4000,
+  pollIntervalMs = 100,
+  inspectRecovery = inspectPendingInstallRecovery,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  now = Date.now
+} = {}) {
+  const deadline = now() + timeoutMs;
+  while (now() < deadline && inspectRecovery(paths).needsRollback) {
+    await sleep(pollIntervalMs);
+  }
+  const stillPending = inspectRecovery(paths).needsRollback;
+  if (!isPluginEnabledInConfig(paths.config)) {
+    return { shouldExit: true, reason: 'disabled', stillPending };
+  }
+  const diskVersion = readOnDiskInstalledVersion(paths.installed);
+  if (!diskVersion || diskVersion !== loadedVersion) {
+    return { shouldExit: true, reason: 'version-mismatch', diskVersion, loadedVersion, stillPending };
+  }
+  return { shouldExit: false, reason: 'ok', diskVersion, loadedVersion, stillPending };
+}
 
 const isDirectRun = (() => {
   if (!process.argv[1]) return false;
@@ -31,12 +80,13 @@ const isDirectRun = (() => {
 if (isDirectRun) {
   const paths = installationPaths();
   markHostManagedSidecar(true);
-  await updateStatus(paths.home);
-  if (consumeDetachedInstallRecoveryScheduled()) {
-    const deadline = Date.now() + 4000;
-    while (Date.now() < deadline && inspectPendingInstallRecovery(paths).needsRollback) {
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
+  let recoveryScheduled = false;
+  await updateStatus(paths.home, '', undefined, {
+    onRecoveryScheduled: () => { recoveryScheduled = true; }
+  });
+  if (recoveryScheduled) {
+    const recoveryCheck = await waitForStartupInstallRecovery(paths, { loadedVersion: PLUGIN_VERSION });
+    if (recoveryCheck.shouldExit) process.exit(0);
   }
   const repairWakeup = attempts => {
     try {
@@ -113,7 +163,7 @@ if (isDirectRun) {
       void attemptBootProxy(0);
     }
   }
-  const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+  const version = PLUGIN_VERSION;
   const updateChecks = createUpdateCheckStore(paths.data, { check: opts => checkForUpdates({ ...opts, home: paths.home }) });
   updateChecks.setChannel(settings.get().updateChannel);
   const compatRecovery = createCompatibilityRecoveryCoordinator({

@@ -2069,3 +2069,83 @@ test('Issue #693: maintenance lock helper detects live owners and ignores stale 
   atomicJson(lockPath, { pid: child.pid, nonce: 'expired-owner', startedAt: Date.now() - 20 * 60 * 1000 });
   assert.equal(isMaintenanceLockBusy(paths), false);
 });
+
+test('PR #695 audit: inspectPendingInstallRecovery validates marker structure and missing backups cleanly', async t => {
+  const s = sandbox();
+  t.after(s.clean);
+  const paths = maintenancePaths(s.home);
+  const marker = join(paths.data, 'install-recovery.json');
+  const id = '11111111-2222-3333-4444-555555555555';
+
+  // Missing marker
+  assert.deepEqual(inspectPendingInstallRecovery(paths), {
+    exists: false, valid: true, recoverable: false, phase: null, id: null, markerKey: null, reason: null, needsRollback: false
+  });
+
+  // Malformed JSON syntax
+  mkdirSync(paths.data, { recursive: true });
+  writeFileSync(marker, '{broken json');
+  let pending = inspectPendingInstallRecovery(paths);
+  assert.equal(pending.exists, true);
+  assert.equal(pending.valid, false);
+  assert.equal(pending.recoverable, false);
+  assert.equal(pending.needsRollback, false);
+  assert.equal(pending.reason, 'malformed');
+
+  // Missing required fields / bad id / bad replacement / bad phase
+  for (const invalidRecord of [
+    null,
+    [],
+    { phase: 'verifying' },
+    { id: 'not-a-uuid', replacement: 'directory', hadInstallation: true, phase: 'verifying' },
+    { id, replacement: 'unknown', hadInstallation: true, phase: 'verifying' },
+    { id, replacement: 'directory', hadInstallation: 'yes', phase: 'verifying' },
+    { id, replacement: 'directory', hadInstallation: true, phase: 'corrupt-phase' }
+  ]) {
+    atomicJson(marker, invalidRecord);
+    pending = inspectPendingInstallRecovery(paths);
+    assert.equal(pending.exists, true);
+    assert.equal(pending.valid, false);
+    assert.equal(pending.recoverable, false);
+    assert.equal(pending.needsRollback, false);
+    assert.equal(pending.reason, 'malformed');
+  }
+
+  // Valid verifying marker with missing backup (hadInstallation: true)
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: newer.version });
+  atomicJson(marker, { id, previous: { enabled: true }, replacement: 'directory', hadInstallation: true, phase: 'verifying' });
+  pending = inspectPendingInstallRecovery(paths);
+  assert.equal(pending.exists, true);
+  assert.equal(pending.valid, true);
+  assert.equal(pending.recoverable, false);
+  assert.equal(pending.needsRollback, false);
+  assert.equal(pending.reason, 'missing-backup');
+
+  // Valid replacing marker with missing backup AND missing installed dir
+  rmSync(paths.installed, { recursive: true, force: true });
+  atomicJson(marker, { id, previous: { enabled: true }, replacement: 'directory', hadInstallation: true, phase: 'replacing' });
+  pending = inspectPendingInstallRecovery(paths);
+  assert.equal(pending.exists, true);
+  assert.equal(pending.valid, true);
+  assert.equal(pending.recoverable, false);
+  assert.equal(pending.needsRollback, false);
+  assert.equal(pending.reason, 'missing-backup');
+
+  // Valid replacing marker before backup was moved (installed dir still present) IS recoverable
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: older.version });
+  pending = inspectPendingInstallRecovery(paths);
+  assert.equal(pending.exists, true);
+  assert.equal(pending.valid, true);
+  assert.equal(pending.recoverable, true);
+  assert.equal(pending.needsRollback, true);
+  assert.equal(pending.reason, null);
+
+  // Fresh install (hadInstallation: false) without backup IS recoverable
+  atomicJson(marker, { id, previous: undefined, replacement: 'directory', hadInstallation: false, phase: 'verifying' });
+  pending = inspectPendingInstallRecovery(paths);
+  assert.equal(pending.exists, true);
+  assert.equal(pending.valid, true);
+  assert.equal(pending.recoverable, true);
+  assert.equal(pending.needsRollback, true);
+  assert.equal(pending.reason, null);
+});
