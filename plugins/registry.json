@@ -81,9 +81,9 @@
     {
       "id": "agy-powertools-mods-chat-images",
       "name": "agy-powertools-mods-chat-images",
-      "author": "ziyi-cai",
-      "repoUrl": "https://github.com/ziyi-cai/agy-powertools-mods-chat-images",
-      "releasesUrl": "https://github.com/ziyi-cai/agy-powertools-mods-chat-images/releases",
+      "author": "cccccczyi",
+      "repoUrl": "https://github.com/cccccczyi/agy-powertools-mods-chat-images",
+      "releasesUrl": "https://github.com/cccccczyi/agy-powertools-mods-chat-images/releases",
       "category": "extension",
       "summary": {
         "zh-CN": "汇总当前会话图片、安装包、代码与文档，支持顶栏文件墙、源码/大图预览与消息定位。",
