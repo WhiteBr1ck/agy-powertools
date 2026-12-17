@@ -676,6 +676,45 @@ test('custom-i18n.json overrides built-in Chinese entries (including keeping Eng
   }
 });
 
+test('Issue #708: custom-i18n.json supports up to 5000 entries, aligns WebDAV validation, and warns on truncation or oversize', async () => {
+  const { I18N_MAX_ENTRIES, validateWebdavI18n } = await import('../lib/webdav-snapshot.mjs');
+  assert.equal(I18N_MAX_ENTRIES, 5000);
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-custom-i18n-limit-'));
+  try {
+    const warnings = [];
+    const onWarn = msg => warnings.push(msg);
+
+    // 1. Exactly 5000 valid entries load cleanly without warning (and pass WebDAV validation)
+    const exact5000 = {};
+    for (let i = 0; i < 5000; i++) exact5000[`k${i}`] = `v${i}`;
+    writeFileSync(join(dir, 'custom-i18n.json'), JSON.stringify(exact5000));
+    const loaded5000 = loadCustomI18n(dir, 'zh-CN', { onWarn });
+    assert.equal(loaded5000.length, 5000);
+    assert.equal(warnings.length, 0);
+    assert.equal(Object.keys(validateWebdavI18n({ 'zh-CN': exact5000 }, { scan: false })['zh-CN']).length, 5000);
+
+    // 2. Exceeding 5000 valid entries truncates at 5000, warns with exact extra count, and rejects in WebDAV validation
+    const over5000 = { ...exact5000 };
+    for (let i = 5000; i < 5005; i++) over5000[`k${i}`] = `v${i}`;
+    writeFileSync(join(dir, 'custom-i18n.json'), JSON.stringify(over5000));
+    const loadedOver = loadCustomI18n(dir, 'zh-CN', { onWarn });
+    assert.equal(loadedOver.length, 5000);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /5000 entries \(5 extra entries ignored\)/);
+    assert.throws(() => validateWebdavI18n({ 'zh-CN': over5000 }, { scan: false }));
+
+    // 3. Oversized file (> 512 KB) skips load and warns without throwing
+    writeFileSync(join(dir, 'custom-i18n.json'), JSON.stringify({ big: 'a'.repeat(512 * 1024 + 100) }));
+    const loadedBig = loadCustomI18n(dir, 'zh-CN', { onWarn });
+    assert.deepEqual(loadedBig, []);
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[1], /exceeds 524288 bytes/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Settings translations and editable placeholders follow language changes and disposal', () => {
   const fields = ['INPUT', 'TEXTAREA'].map(tagName => {
     const attrs = new Map([['placeholder', 'Search shortcuts...']]);
