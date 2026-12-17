@@ -5039,3 +5039,35 @@ test('Issue #672: sshBin settings copy renders in all 13 languages without middl
     }
   }
 });
+
+test('sidebarPinnedProject settings copy renders in all 13 languages without middle dots', () => {
+  const labels = [
+    ['置顶会话副标题显示项目名', '置頂對話副標題顯示專案名稱', 'Show project name on pinned chats'],
+    [
+      '在侧栏置顶会话的主机名副标题前显示所属项目名，方便多项目并行时区分。',
+      '在側欄置頂對話的主機名稱副標題前顯示所屬專案名稱，方便多專案並行時區分。',
+      'Prepend the project name before the host subtitle on pinned sidebar conversations.'
+    ]
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of labels) {
+      const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.uiEntries[en];
+      assert.ok(expected?.trim(), `${language}: missing translation for ${en}`);
+      if (pack) assert.notEqual(expected, en, `${language}: untranslated ${en}`);
+      assert.doesNotMatch(zh, /[\u00b7\u2022\u2027\u30fb]/u, `zh-CN: forbidden dot in ${en}`);
+      assert.doesNotMatch(tw, /[\u00b7\u2022\u2027\u30fb]/u, `zh-TW: forbidden dot in ${en}`);
+      assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${en}`);
+      assert.equal(context.__agyI18n.uiText(zh, en, language), expected, `${language}: ${en}`);
+    }
+  }
+});

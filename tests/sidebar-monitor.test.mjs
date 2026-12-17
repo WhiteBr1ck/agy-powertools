@@ -4507,3 +4507,100 @@ test('ConversationContextMenu removes the clipboard fallback textarea when execC
   assert.deepEqual(copyAttempts, [{ command: 'copy', values: ['conv-uuid-42'] }]);
   assert.equal(menu.textareas.size, 0);
 });
+
+test('sidebarPinnedProject attaches data-agy-pinned-project only to unindented pinned host subtitles and cleans up when disabled or disposed', t => {
+  const { window } = new JSDOM('<!doctype html><html><body></body></html>');
+  const { document } = window;
+
+  const makeRow = (id, { indented = false, hostText = 'This computer', timeText = '2m' } = {}) => {
+    const row = document.createElement('div');
+    row.setAttribute('data-testid', 'conversation-row-sidebar');
+    row.setAttribute('data-cascade-id', id);
+    row.className = indented ? 'agy-sidebar-row pl-[30px]' : 'agy-sidebar-row px-2';
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'truncate';
+    titleSpan.textContent = `Title ${id}`;
+    titleSpan.getBoundingClientRect = () => ({ top: 10, bottom: 26, width: 140, height: 16 });
+    row.appendChild(titleSpan);
+
+    const timeSpan = document.createElement('span');
+    timeSpan.className = 'text-muted-foreground';
+    timeSpan.textContent = timeText;
+    timeSpan.getBoundingClientRect = () => ({ top: 10, bottom: 26, width: 20, height: 16 });
+    row.appendChild(timeSpan);
+
+    let hostLeaf = null;
+    if (hostText !== null) {
+      const hostWrap = document.createElement('div');
+      hostWrap.className = 'text-muted-foreground';
+      hostWrap.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 100, height: 14 });
+      const icon = document.createElement('svg');
+      hostLeaf = document.createElement('span');
+      hostLeaf.textContent = hostText;
+      hostLeaf.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 90, height: 14 });
+      hostWrap.appendChild(icon);
+      hostWrap.appendChild(hostLeaf);
+      row.appendChild(hostWrap);
+    }
+
+    document.body.appendChild(row);
+    return { row, timeSpan, hostLeaf };
+  };
+
+  const pinned = makeRow('c-pinned', { hostText: 'This computer', timeText: '2m' });
+  const unpinned = makeRow('c-unpinned', { hostText: 'This computer', timeText: '5m' });
+  const grouped = makeRow('c-grouped', { indented: true, hostText: 'This computer', timeText: '1h' });
+  const alreadyHasProj = makeRow('c-dup', { hostText: 'prompt_agent · This computer', timeText: '3d' });
+  const cloud = makeRow('c-cloud', { hostText: null, timeText: '16d' });
+
+  let enabled = true;
+  let storeListener = null;
+  let unsubCount = 0;
+  const infoById = new Map([
+    ['c-pinned', { project: 'prompt_agent', pinned: true }],
+    ['c-unpinned', { project: 'prompt_agent', pinned: false }],
+    ['c-grouped', { project: 'prompt_agent', pinned: true }],
+    ['c-dup', { project: 'prompt_agent', pinned: true }],
+    ['c-cloud', { project: 'prompt_agent', pinned: true }]
+  ]);
+
+  const context = vm.createContext({ document, window, setTimeout, clearTimeout });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window,
+    options: () => ({ enabled: true, sidebarPinnedProject: enabled, sidebarTitleContext: false, sidebarRunningBeam: false, sidebarRunningGroup: false }),
+    adapter: {
+      subscribeStore: fn => {
+        storeListener = fn;
+        return () => { unsubCount += 1; storeListener = null; };
+      },
+      sidebarPinnedProjects: ids => new Map(ids.filter(id => infoById.has(id)).map(id => [id, infoById.get(id)]))
+    }
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+
+  monitor.sync();
+  assert.equal(typeof storeListener, 'function');
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), 'prompt_agent');
+  assert.equal(pinned.timeSpan.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(unpinned.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(grouped.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(alreadyHasProj.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(cloud.timeSpan.getAttribute('data-agy-pinned-project'), null);
+
+  enabled = false;
+  monitor.sync();
+  assert.equal(unsubCount, 1);
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+
+  enabled = true;
+  monitor.sync();
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), 'prompt_agent');
+  monitor.dispose();
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+});
