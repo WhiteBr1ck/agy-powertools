@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
-import { buildCompatNoticeCopy, compatNoticeExpression, disposeCompatNoticeExpression } from '../lib/native-compat-notice.mjs';
+import { buildCompatNoticeCopy, compatNoticeExpression, compatNoticeSyncExpression, disposeCompatNoticeExpression } from '../lib/native-compat-notice.mjs';
 import { SUPPORTED_LANGUAGES, getLocalePack } from '../lib/locales/index.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
 import { createUpdateCheckStore } from '../lib/updates.mjs';
@@ -301,7 +301,7 @@ test('buildCompatNoticeCopy localizes shared labels, title, guidance, close, and
     'copyDiag', 'copiedDiag', 'checkUpdate', 'checkingUpdate',
     'installUpdate', 'installUpdateEmpty', 'updating', 'openDownload',
     'upToDateCompat', 'available', 'availableEmpty',
-    'checkFailed', 'rateLimited', 'noRelease'
+    'checkFailed', 'rateLimited', 'noRelease', 'pollDisconnected'
   ];
   const progressKeys = ['preparing', 'downloading', 'verifying', 'installing', 'completed', 'rolled-back', 'failed'];
   for (const language of SUPPORTED_LANGUAGES) {
@@ -337,6 +337,7 @@ test('buildCompatNoticeCopy localizes shared labels, title, guidance, close, and
       }
       assert.notEqual(copy.desc, buildCompatNoticeCopy('en').desc, language);
       assert.notEqual(copy.close, buildCompatNoticeCopy('en').close, language);
+      assert.notEqual(copy.pollDisconnected, buildCompatNoticeCopy('en').pollDisconnected, language);
     }
   }
   const zh = buildCompatNoticeCopy('zh-CN');
@@ -1032,6 +1033,9 @@ function createIntegrationHarness({
   const renderer = createRenderer({ silent: true });
   const origin = renderer.context.location.origin;
   const clients = [];
+  const compatErrorEvents = [];
+  const reportResults = [];
+  let syncCompatCallsFromReport = 0;
   const originalFetch = globalThis.fetch;
   let comprehensionRecoveredCalls = 0;
   let stop = null;
@@ -1130,9 +1134,14 @@ function createIntegrationHarness({
       },
       onStatus: message => statuses.push(message),
       onCompatibilityError(info) {
-        pendingReport = recovery.report(info).catch(() => {}).then(() => {
-          if (stop) void stop.syncCompatNotice?.().catch(() => {});
-        });
+        compatErrorEvents.push(info);
+        pendingReport = recovery.report(info).then(res => {
+          reportResults.push(res);
+          if (stop && res && res.action && res.action !== 'skip') {
+            syncCompatCallsFromReport += 1;
+            void stop.syncCompatNotice?.().catch(() => {});
+          }
+        }, () => {});
       },
       onCompatibilityRecovered() {
         comprehensionRecoveredCalls += 1;
@@ -1152,6 +1161,8 @@ function createIntegrationHarness({
     recovery,
     renderer,
     clients,
+    compatErrorEvents,
+    reportResults,
     statuses,
     checkCalls,
     installCalls,
@@ -1159,6 +1170,7 @@ function createIntegrationHarness({
     get stop() { return stop; },
     get pendingReport() { return pendingReport; },
     get recoveryCalls() { return comprehensionRecoveredCalls; },
+    get syncCompatCallsFromReport() { return syncCompatCallsFromReport; },
     async waitFor(predicate, timeoutMs = 2500) {
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
@@ -1291,4 +1303,241 @@ test('end-to-end: healthy recovery and stop() cleanly dispose the fallback notic
   assert.equal(h.renderer.byTestId('agy-compat-fallback-notice'), null);
   assert.equal(h.renderer.context.__agyCompatNotice, undefined);
   await assert.doesNotReject(() => h.stop.syncCompatNotice());
+});
+
+test('active-locale-only payload and lightweight compatNoticeSyncExpression avoid shipping all 13 locales or full runtime', () => {
+  const zhBootstrap = compatNoticeExpression(basePayload({ language: 'zh-CN' }), { origin: 'http://127.0.0.1:41997' });
+  assert.ok(zhBootstrap.includes('暂不兼容'));
+  assert.equal(zhBootstrap.includes('互換性チェック'), false, 'zh-CN payload must not embed Japanese dictionary');
+  assert.equal(zhBootstrap.includes('несовместим'), false, 'zh-CN payload must not embed Russian dictionary');
+  assert.equal(zhBootstrap.includes('vérification de compatibilité'), false, 'zh-CN payload must not embed French dictionary');
+  assert.equal(zhBootstrap.includes('ไม่รองรับ'), false, 'zh-CN payload must not embed Thai dictionary');
+  assert.equal(zhBootstrap.includes('ALL_COMPAT_NOTICE_COPY'), false);
+
+  const jaSync = compatNoticeSyncExpression(basePayload({ language: 'ja' }), { origin: 'http://127.0.0.1:41997' });
+  assert.equal(jaSync.includes('createCompatNoticeRuntime'), false, 'lightweight sync must not embed bootstrap runtime');
+  assert.equal(jaSync.includes('buildDom'), false);
+  assert.ok(jaSync.length < 4000, `lightweight sync expression should stay small, got ${jaSync.length} chars`);
+  assert.ok(jaSync.includes('互換性チェック'));
+  assert.equal(jaSync.includes('暂不兼容'), false);
+
+  const renderer = createRenderer();
+  assert.equal(renderer.evaluate(jaSync), undefined, 'lightweight sync returns undefined before notice is installed');
+  assert.equal(renderer.evaluate(zhBootstrap), true);
+  assert.ok(renderer.byTestId('agy-compat-fallback-notice').textContent.includes('暂不兼容'));
+  assert.equal(renderer.evaluate(jaSync), true);
+  assert.ok(renderer.byTestId('agy-compat-fallback-notice').textContent.includes('互換性がありません'));
+  assert.equal(renderer.byTestId('agy-compat-notice-close').getAttribute('aria-label'), '閉じる');
+  renderer.evaluate(disposeCompatNoticeExpression({ origin: 'http://127.0.0.1:41997' }));
+  assert.equal(renderer.context.__agyCompatNotice, undefined);
+});
+
+test('origin mismatch skips DOM injection for bootstrap and lightweight sync expressions', () => {
+  const renderer = createRenderer();
+  renderer.context.location.origin = 'https://evil.example';
+  const bootstrapExpr = compatNoticeExpression(basePayload(), { origin: 'http://127.0.0.1:41997' });
+  assert.equal(renderer.evaluate(bootstrapExpr), false);
+  assert.equal(renderer.byTestId('agy-compat-fallback-notice'), null);
+  assert.equal(renderer.context.__agyCompatNotice, undefined);
+
+  // Even if a notice already exists on the matching origin, a mismatched origin sync must no-op.
+  renderer.context.location.origin = 'http://127.0.0.1:41997';
+  assert.equal(renderer.evaluate(bootstrapExpr), true);
+  renderer.context.location.origin = 'https://evil.example';
+  const syncExpr = compatNoticeSyncExpression(basePayload({ language: 'ja' }), { origin: 'http://127.0.0.1:41997' });
+  assert.equal(renderer.evaluate(syncExpr), false);
+  assert.ok(renderer.byTestId('agy-compat-fallback-notice').textContent.includes('暂不兼容'));
+  renderer.context.location.origin = 'http://127.0.0.1:41997';
+  renderer.evaluate(disposeCompatNoticeExpression({ origin: 'http://127.0.0.1:41997' }));
+});
+
+test('pollStatus stops after 10 consecutive failures and switches UI to a retryable disconnected state', async () => {
+  let mode = 'throw';
+  let statusAttempts = 0;
+  const renderer = renderNotice(basePayload(), {
+    fakeIntervals: true,
+    onHost(message, context) {
+      if (message.method === 'update.install') {
+        context.__agyPowertoolsReceive?.(message.id, { status: 'preparing', version: '2.20.7' });
+      } else if (message.method === 'update.status') {
+        statusAttempts += 1;
+        if (mode === 'throw') throw new Error('sidecar disconnected');
+        if (mode === 'error-reply') {
+          context.__agyPowertoolsReceive?.(message.id, { error: 'host unavailable' });
+          return;
+        }
+        if (mode === 'downloading') {
+          context.__agyPowertoolsReceive?.(message.id, { status: 'downloading', version: '2.20.7' });
+          return;
+        }
+        context.__agyPowertoolsReceive?.(message.id, { status: 'completed', version: '2.20.7' });
+      }
+    }
+  });
+  renderer.byTestId('agy-compat-notice-install').click();
+  await settle();
+  // Initial poll inside startStatusPoll already counted as failure #1.
+  assert.equal(statusAttempts, 1);
+  assert.equal(renderer.intervals.size, 1);
+
+  // 3 more failures followed by a healthy response must reset consecutive failure counter.
+  for (let i = 0; i < 3; i++) await renderer.tickIntervals();
+  assert.equal(renderer.intervals.size, 1);
+  mode = 'downloading';
+  await renderer.tickIntervals();
+  assert.equal(renderer.byTestId('agy-compat-notice-feedback').textContent, '正在下载安装包…');
+  assert.equal(renderer.intervals.size, 1);
+
+  // Now simulate 9 consecutive failures (mix of throws and error replies) -> still polling.
+  mode = 'throw';
+  for (let i = 0; i < 5; i++) await renderer.tickIntervals();
+  mode = 'error-reply';
+  for (let i = 0; i < 4; i++) await renderer.tickIntervals();
+  assert.equal(renderer.intervals.size, 1);
+
+  // 10th consecutive failure stops polling and shows retryable disconnected UI.
+  await renderer.tickIntervals();
+  assert.equal(renderer.intervals.size, 0);
+  const feedback = renderer.byTestId('agy-compat-notice-feedback').textContent;
+  assert.ok(feedback.includes(buildCompatNoticeCopy('zh-CN').progress.failed));
+  assert.ok(feedback.includes(buildCompatNoticeCopy('zh-CN').pollDisconnected));
+  assert.equal(renderer.byTestId('agy-compat-notice-install').disabled, false);
+  assert.equal(renderer.byTestId('agy-compat-notice-check').disabled, false);
+  assert.ok(renderer.byTestId('agy-compat-notice-download'));
+
+  // Retry install recovers cleanly after disconnect.
+  mode = 'completed';
+  renderer.byTestId('agy-compat-notice-install').click();
+  await settle();
+  assert.equal(renderer.byTestId('agy-compat-notice-feedback').textContent, '更新完成，插件正在重新接入窗口…');
+  assert.equal(renderer.intervals.size, 0);
+  renderer.evaluate(disposeCompatNoticeExpression());
+});
+
+test('end-to-end: unchanged signature skips CDP re-evaluation on repeated polls and skip reports, while updates use lightweight sync with bootstrap fallback', async t => {
+  const h = createIntegrationHarness({
+    initialSettings: { enabled: true, autoCheckUpdates: true, autoInstallUpdates: false, updateChannel: 'stable', language: 'zh-CN' },
+    check: async ({ channel }) => ({ status: 'current', version: pkgVersion, channel, canInstall: false })
+  });
+  t.after(() => h.cleanup());
+  await h.start();
+  assert.equal(await h.waitFor(() => Boolean(h.renderer.byTestId('agy-compat-fallback-notice'))), true);
+  await h.pendingReport;
+  await settle(6);
+
+  const client = h.clients[0];
+  const isNoticeEval = call => {
+    if (call.method !== 'Runtime.evaluate') return false;
+    const expr = String(call.params?.expression || '');
+    return expr.includes('__agyCompatNotice') && !expr.includes('compatNoticeActive') && !expr.includes('__agyNativeBootPending');
+  };
+  const initialNoticeEvals = client.calls.filter(isNoticeEval);
+  assert.ok(initialNoticeEvals.length >= 1);
+  assert.ok(initialNoticeEvals[0].params.expression.includes('createCompatNoticeRuntime'));
+
+  const beforeRepeated = client.calls.filter(isNoticeEval).length;
+  const syncCallsBefore = h.syncCompatCallsFromReport;
+
+  // Repeated polls while cooldown returns action='skip' and signature is unchanged must not re-evaluate the notice.
+  await h.stop.check();
+  await h.pendingReport;
+  await h.stop.check();
+  await h.pendingReport;
+  await h.stop.syncCompatNotice();
+  await settle(6);
+  assert.equal(client.calls.filter(isNoticeEval).length, beforeRepeated, 'unchanged signature must not re-evaluate notice');
+  assert.equal(h.syncCompatCallsFromReport, syncCallsBefore, 'action=skip must not trigger syncCompatNotice');
+  assert.ok(h.reportResults.some(res => res?.action === 'skip'));
+
+  // Changing language uses the lightweight sync expression (no full bootstrap runtime).
+  h.settings.set({ language: 'ja' });
+  await h.stop.syncCompatNotice();
+  await settle();
+  const afterLangEvals = client.calls.filter(isNoticeEval).slice(beforeRepeated);
+  assert.equal(afterLangEvals.length, 1);
+  assert.equal(afterLangEvals[0].params.expression.includes('createCompatNoticeRuntime'), false, 'installed notice must update via lightweight sync');
+  assert.ok(afterLangEvals[0].params.expression.includes('globalThis.__agyCompatNotice?.sync?.'));
+  assert.ok(h.renderer.byTestId('agy-compat-fallback-notice').textContent.includes('互換性がありません'));
+
+  // If the renderer loses __agyCompatNotice while host still thinks it is installed, lightweight sync returns undefined and falls back to bootstrap.
+  h.renderer.evaluate(disposeCompatNoticeExpression());
+  assert.equal(h.renderer.byTestId('agy-compat-fallback-notice'), null);
+  const beforeFallback = client.calls.filter(isNoticeEval).length;
+  await h.stop.syncCompatNotice({ force: true });
+  await settle();
+  const fallbackEvals = client.calls.filter(isNoticeEval).slice(beforeFallback);
+  assert.equal(fallbackEvals.length, 2, 'should attempt lightweight sync then fall back to bootstrap');
+  assert.equal(fallbackEvals[0].params.expression.includes('createCompatNoticeRuntime'), false);
+  assert.equal(fallbackEvals[1].params.expression.includes('createCompatNoticeRuntime'), true);
+  assert.ok(h.renderer.byTestId('agy-compat-fallback-notice'));
+});
+
+test('end-to-end: native.compatBlocked replies before syncing notice so bootRecv cleans up and is not captured by restoreReceivers', async t => {
+  const h = createIntegrationHarness({
+    initialSettings: { enabled: true, autoCheckUpdates: false, autoInstallUpdates: false, updateChannel: 'stable', language: 'zh-CN' }
+  });
+  t.after(() => h.cleanup());
+  const sentinelReceiverCalls = [];
+  const sentinelReceiver = (id, payload) => { sentinelReceiverCalls.push([id, payload]); };
+  h.renderer.context.__agyPowertoolsReceive = sentinelReceiver;
+
+  await h.start();
+  assert.equal(await h.waitFor(() => Boolean(h.renderer.byTestId('agy-compat-fallback-notice'))), true);
+  await settle(6);
+
+  const evalExprs = h.clients[0].calls
+    .filter(call => call.method === 'Runtime.evaluate')
+    .map(call => String(call.params?.expression || ''));
+  const replyIdx = evalExprs.findIndex(expr => expr.includes('globalThis.__agyPowertoolsReceive?.(') && expr.includes('{"ok":true}'));
+  const noticeIdx = evalExprs.findIndex(expr => expr.includes('createCompatNoticeRuntime'));
+  assert.ok(replyIdx >= 0, 'native.compatBlocked must send host reply');
+  assert.ok(noticeIdx >= 0, 'compat notice must be injected');
+  assert.ok(replyIdx < noticeIdx, `host reply (${replyIdx}) must complete before notice sync (${noticeIdx})`);
+
+  // Disposing the notice must restore the original outer receiver, never a leaked bootRecv wrapper.
+  h.renderer.evaluate(disposeCompatNoticeExpression());
+  assert.equal(h.renderer.context.__agyPowertoolsReceive, sentinelReceiver);
+  h.renderer.context.__agyPowertoolsReceive(999, { ping: true });
+  assert.deepEqual(sentinelReceiverCalls, [[999, { ping: true }]]);
+});
+
+test('end-to-end: native.compatBlocked clamps error to 500 chars and rejects invalid clientVersion', async t => {
+  const h = createIntegrationHarness({
+    initialSettings: { enabled: true, autoCheckUpdates: false, autoInstallUpdates: false, updateChannel: 'stable', language: 'en' }
+  });
+  t.after(() => h.cleanup());
+  // Clear Antigravity version from UA so fallback probe does not supply a version.
+  h.renderer.context.navigator.userAgent = 'Mozilla/5.0 CustomHost';
+  await h.start();
+  assert.equal(await h.waitFor(() => Boolean(h.renderer.byTestId('agy-compat-fallback-notice'))), true);
+  await settle(6);
+
+  const client = h.clients[0];
+  const hugeError = 'X'.repeat(1200);
+  h.compatErrorEvents.length = 0;
+  client.emitBinding(JSON.stringify({
+    id: -4242,
+    method: 'native.compatBlocked',
+    error: hugeError,
+    clientVersion: '2.41.1<script>alert(1)</script>'
+  }));
+  assert.equal(await h.waitFor(() => h.compatErrorEvents.length >= 1), true);
+  await settle(6);
+  const reported = h.compatErrorEvents.at(-1);
+  assert.equal(reported.error.length, 500);
+  assert.equal(reported.error, 'X'.repeat(500));
+  assert.equal(reported.clientVersion, '');
+  assert.equal(h.renderer.byTestId('agy-compat-notice-error').textContent.length, 500);
+  assert.ok(h.renderer.byTestId('agy-compat-fallback-notice').textContent.includes(`Antigravity update is not compatible with Powertools v${pkgVersion}`));
+
+  // Overlong (>32 chars) numeric clientVersion must also be rejected.
+  h.compatErrorEvents.length = 0;
+  client.emitBinding(JSON.stringify({
+    id: -4243,
+    method: 'native.compatBlocked',
+    error: 'short err',
+    clientVersion: '1'.repeat(33)
+  }));
+  assert.equal(await h.waitFor(() => h.compatErrorEvents.length >= 1), true);
+  assert.equal(h.compatErrorEvents.at(-1).clientVersion, '');
 });

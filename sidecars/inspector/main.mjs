@@ -128,9 +128,11 @@ if (isDirectRun) {
     home: paths.home,
     onStatus: message => console.log(`[${new Date().toISOString()}] ${message}`),
     onCompatibilityError(info) {
-      void compatRecovery.report(info).catch(() => {}).then(() => {
-        void stop.syncCompatNotice?.().catch(() => {});
-      });
+      void compatRecovery.report(info).then(res => {
+        if (res && res.action && res.action !== 'skip') {
+          void stop.syncCompatNotice?.().catch(() => {});
+        }
+      }, () => {});
     },
     onCompatibilityRecovered() {
       compatRecovery.reset();

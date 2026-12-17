@@ -535,6 +535,7 @@ test('sidecar main wires createCompatibilityRecoveryCoordinator cleanly without 
   assert.match(mainSrc, /onCompatibilityRecovered\(/);
   assert.match(mainSrc, /compatRecovery\.dispose\(\)/);
   assert.match(mainSrc, /syncCompatNotice/);
+  assert.match(mainSrc, /action\s*!==\s*['"]skip['"]/);
 
   for (const rel of ['lib/native-host.mjs', 'lib/native-compat-notice.mjs', 'lib/update-manager.mjs', 'sidecars/inspector/main.mjs']) {
     const content = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
