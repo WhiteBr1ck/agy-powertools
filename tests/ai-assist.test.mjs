@@ -1095,7 +1095,7 @@ test('streamText streams OpenAI, OpenAI Responses, Anthropic, Gemini SSE (filter
       return makeWebStreamResponse([
         'data: {"candidates":[{"content":{"parts":[{"text":"thinking...","thought":true}]}}]}\n\n',
         'data: {"candidates":[{"content":{"parts":[{"text":"still thinking","thought":true},{"text":"第一段"}]}}]}\n\n',
-        'data: {"candidates":[{"content":{"parts":[{"text":"，第二段"}]}}]}\n\n'
+        'data: {"candidates":[{"content":{"parts":[{"text":"，第二段"}]},"finishReason":"STOP"}]}\n\n'
       ]);
     }
   });
@@ -1158,6 +1158,129 @@ test('streamText rejects cancellation from the JSON or SSE tail callback', async
     }), { name: 'AbortError', message: 'cancelled at tail' });
     assert.deepEqual(deltas, ['last']);
   }
+});
+
+test('Issue #725: streamText validates protocol completion across all 4 protocols', async () => {
+  const base = { model: 'test-model', prompt: 'Translate', apiKey: 'sk-test-key' };
+  const stream = (protocol, chunks) => streamText({
+    ...base,
+    protocol,
+    fetcher: async () => makeWebStreamResponse(chunks)
+  });
+  const expectStreamError = async (promise, code, check = () => {}) => {
+    await assert.rejects(promise, err => {
+      assert.equal(err?.code, code, err?.message);
+      check(err);
+      return true;
+    });
+  };
+
+  // Premature EOF without a protocol termination marker rejects for every protocol.
+  for (const [protocol, chunk] of [
+    ['openai', 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'],
+    ['openai-responses', 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n'],
+    ['anthropic', 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\n'],
+    ['gemini', 'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\n']
+  ]) {
+    await expectStreamError(stream(protocol, [chunk]), 'stream-truncated', err => {
+      assert.equal(err.malformedFrames, 0, protocol);
+    });
+  }
+
+  // Mid-frame truncated/malformed JSON rejects with malformedFrames counted, even if a terminator follows.
+  const malformedCases = [
+    ['openai', 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: {"cut":\n\n'],
+    ['openai-responses', 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\ndata: not-json\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n'],
+    ['anthropic', 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\ndata: [1,2,3]\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'],
+    ['gemini', 'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\ndata: null\n\ndata: [DONE]\n\n']
+  ];
+  for (const [protocol, payload] of malformedCases) {
+    await expectStreamError(stream(protocol, [payload]), 'stream-truncated', err => {
+      assert.ok(err.malformedFrames >= 1, protocol);
+    });
+  }
+
+  // [DONE] only terminates OpenAI Chat and Gemini streams.
+  await expectStreamError(stream('openai-responses', [
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\ndata: [DONE]\n\n'
+  ]), 'stream-truncated');
+  await expectStreamError(stream('anthropic', [
+    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\ndata: [DONE]\n\n'
+  ]), 'stream-truncated');
+
+  // OpenAI Responses rejects response.incomplete frames and JSON fallbacks with stream-incomplete.
+  await expectStreamError(stream('openai-responses', [
+    'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n'
+  ]), 'stream-incomplete', err => {
+    assert.equal(err.incompleteReason, 'max_output_tokens');
+  });
+  await expectStreamError(stream('openai-responses', [
+    'event: response.incomplete\ndata: {"response":{"incomplete_details":{"reason":"content_filter"}}}\n\n'
+  ]), 'stream-incomplete', err => {
+    assert.equal(err.incompleteReason, 'content_filter');
+  });
+  for (const [data, reason] of [
+    [{ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output_text: 'partial' }, 'max_output_tokens'],
+    [{ type: 'response.incomplete', reason: 'content_filter', output_text: 'partial' }, 'content_filter']
+  ]) {
+    await expectStreamError(streamText({
+      ...base,
+      protocol: 'openai-responses',
+      fetcher: async () => makeJsonResponse(data)
+    }), 'stream-incomplete', err => {
+      assert.equal(err.incompleteReason, reason);
+    });
+  }
+  assert.equal(await streamText({
+    ...base,
+    protocol: 'openai-responses',
+    fetcher: async () => makeJsonResponse({ output_text: 'json ok' })
+  }), 'json ok');
+
+  // Bare Responses snapshots only complete when status is explicitly completed.
+  const inProgressDeltas = [];
+  await expectStreamError(streamText({
+    ...base,
+    protocol: 'openai-responses',
+    onDelta: delta => inProgressDeltas.push(delta),
+    fetcher: async () => makeWebStreamResponse(['data: {"status":"in_progress","output_text":"partial"}\n\n'])
+  }), 'stream-truncated');
+  assert.deepEqual(inProgressDeltas, []);
+  assert.equal(await streamText({
+    ...base,
+    protocol: 'openai-responses',
+    fetcher: async () => makeWebStreamResponse(['data: {"status":"completed","output_text":"done"}\n\n'])
+  }), 'done');
+
+  // OpenAI Chat accepts finish_reason without [DONE] and does not throw on length here.
+  assert.equal(await stream('openai', [
+    'data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\n'
+  ]), 'done');
+  assert.equal(await stream('openai', [
+    'data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}\n\n'
+  ]), 'partial');
+
+  // Anthropic accepts message_delta stop_reason without message_stop and does not throw on max_tokens here.
+  assert.equal(await stream('anthropic', [
+    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"done"}}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+  ]), 'done');
+  assert.equal(await stream('anthropic', [
+    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\n'
+  ]), 'partial');
+
+  // Gemini accepts finishReason, finish_reason, or [DONE], but not FINISH_REASON_UNSPECIFIED.
+  for (const chunks of [
+    ['data: {"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}]}\n\n'],
+    ['data: {"candidates":[{"content":{"parts":[{"text":"done"}]},"finish_reason":"STOP"}]}\n\n'],
+    ['data: {"candidates":[{"content":{"parts":[{"text":"done"}]}}]}\n\ndata: [DONE]\n\n']
+  ]) {
+    assert.equal(await stream('gemini', chunks), 'done');
+  }
+  await expectStreamError(stream('gemini', [
+    'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]}\n\n'
+  ]), 'stream-truncated');
 });
 
 // ============================================================================
