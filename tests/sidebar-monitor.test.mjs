@@ -4551,7 +4551,7 @@ test('sidebarPinnedProject attaches data-agy-pinned-project only to unindented p
   const pinned = makeRow('c-pinned', { hostText: 'This computer', timeText: '2m' });
   const unpinned = makeRow('c-unpinned', { hostText: 'This computer', timeText: '5m' });
   const grouped = makeRow('c-grouped', { indented: true, hostText: 'This computer', timeText: '1h' });
-  const alreadyHasProj = makeRow('c-dup', { hostText: 'prompt_agent · This computer', timeText: '3d' });
+  const alreadyHasProj = makeRow('c-dup', { hostText: 'prompt_agent \u00b7 This computer', timeText: '3d' });
   const cloud = makeRow('c-cloud', { hostText: null, timeText: '16d' });
 
   let enabled = true;
@@ -4603,4 +4603,226 @@ test('sidebarPinnedProject attaches data-agy-pinned-project only to unindented p
   assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), 'prompt_agent');
   monitor.dispose();
   assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+});
+
+test('sidebarPinnedProject avoids layout reads on unpinned rows and skips DOM cleanup scan when default-off', t => {
+  const { window } = new JSDOM('<!doctype html><html><body></body></html>');
+  const { document } = window;
+
+  const rectCounts = new Map();
+  const trackRect = (id, el, rect) => {
+    el.getBoundingClientRect = () => {
+      rectCounts.set(id, (rectCounts.get(id) || 0) + 1);
+      return rect;
+    };
+  };
+
+  const makeRow = id => {
+    const row = document.createElement('div');
+    row.setAttribute('data-testid', 'conversation-row-sidebar');
+    row.setAttribute('data-cascade-id', id);
+    row.className = 'agy-sidebar-row px-2';
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'truncate';
+    titleSpan.textContent = `Title ${id}`;
+    trackRect(id, titleSpan, { top: 10, bottom: 26, width: 140, height: 16 });
+    row.appendChild(titleSpan);
+
+    const hostWrap = document.createElement('div');
+    hostWrap.className = 'text-muted-foreground';
+    trackRect(id, hostWrap, { top: 30, bottom: 44, width: 100, height: 14 });
+    const icon = document.createElement('svg');
+    const hostLeaf = document.createElement('span');
+    hostLeaf.textContent = 'This computer';
+    trackRect(id, hostLeaf, { top: 30, bottom: 44, width: 90, height: 14 });
+    hostWrap.appendChild(icon);
+    hostWrap.appendChild(hostLeaf);
+    row.appendChild(hostWrap);
+
+    document.body.appendChild(row);
+    return { row, hostLeaf };
+  };
+
+  const pinned = makeRow('c-pin-only');
+  makeRow('c-unpin-1');
+  makeRow('c-unpin-2');
+
+  const originalQsa = document.querySelectorAll.bind(document);
+  let pinnedAttrQueries = 0;
+  document.querySelectorAll = selector => {
+    if (selector === '[data-agy-pinned-project]') pinnedAttrQueries += 1;
+    return originalQsa(selector);
+  };
+
+  let enabled = false;
+  const infoById = new Map([
+    ['c-pin-only', { project: 'alpha', pinned: true }],
+    ['c-unpin-1', { project: 'beta', pinned: false }],
+    ['c-unpin-2', { project: 'gamma', pinned: false }]
+  ]);
+
+  const context = vm.createContext({ document, window, setTimeout, clearTimeout });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window,
+    options: () => ({ enabled: true, sidebarPinnedProject: enabled, sidebarTitleContext: false, sidebarRunningBeam: false, sidebarRunningGroup: false }),
+    adapter: {
+      sidebarPinnedProjects: ids => new Map(ids.filter(id => infoById.has(id)).map(id => [id, infoById.get(id)]))
+    }
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+
+  // Default-off must never scan the document for [data-agy-pinned-project] or call getBoundingClientRect
+  monitor.sync();
+  monitor.sync();
+  assert.equal(pinnedAttrQueries, 0);
+  assert.equal(rectCounts.size, 0);
+
+  // Enabling must measure ONLY the pinned row, never unpinned rows
+  enabled = true;
+  monitor.sync();
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), 'alpha');
+  assert.ok((rectCounts.get('c-pin-only') || 0) > 0);
+  assert.equal(rectCounts.get('c-unpin-1') || 0, 0);
+  assert.equal(rectCounts.get('c-unpin-2') || 0, 0);
+
+  // Disabling after attaching runs cleanup once, then subsequent disabled syncs skip the DOM scan
+  enabled = false;
+  monitor.sync();
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+  const queriesAfterDisable = pinnedAttrQueries;
+  monitor.sync();
+  assert.equal(pinnedAttrQueries, queriesAfterDisable);
+});
+
+test('sidebarPinnedProject clamps long project names, protects bare-text icon containers, and skips localized relative timestamps across all 13 locales', t => {
+  const { window } = new JSDOM('<!doctype html><html><body></body></html>');
+  const { document } = window;
+
+  const makeRow = (id, { bareIconHost = false, multiSpanHost = false, hostText = 'This computer', subTimeText = null } = {}) => {
+    const row = document.createElement('div');
+    row.setAttribute('data-testid', 'conversation-row-sidebar');
+    row.setAttribute('data-cascade-id', id);
+    row.className = 'agy-sidebar-row px-2';
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'truncate';
+    titleSpan.textContent = `Title ${id}`;
+    titleSpan.getBoundingClientRect = () => ({ top: 10, bottom: 26, width: 140, height: 16 });
+    row.appendChild(titleSpan);
+
+    let subTimeEl = null;
+    if (subTimeText !== null) {
+      subTimeEl = document.createElement('span');
+      subTimeEl.className = 'text-muted-foreground';
+      subTimeEl.textContent = subTimeText;
+      subTimeEl.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 60, height: 14 });
+      row.appendChild(subTimeEl);
+    }
+
+    let hostWrap = null;
+    let hostLeaf = null;
+    if (hostText !== null) {
+      hostWrap = document.createElement('div');
+      hostWrap.className = 'flex items-center gap-1 text-muted-foreground';
+      hostWrap.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 120, height: 14 });
+      const icon = document.createElement('svg');
+      hostWrap.appendChild(icon);
+      if (bareIconHost) {
+        hostWrap.appendChild(document.createTextNode(hostText));
+      } else if (multiSpanHost) {
+        hostLeaf = document.createElement('span');
+        hostLeaf.textContent = hostText;
+        hostLeaf.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 70, height: 14 });
+        const badge = document.createElement('span');
+        badge.textContent = 'SSH';
+        hostWrap.appendChild(hostLeaf);
+        hostWrap.appendChild(badge);
+      } else {
+        hostLeaf = document.createElement('span');
+        hostLeaf.textContent = hostText;
+        hostLeaf.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 90, height: 14 });
+        hostWrap.appendChild(hostLeaf);
+      }
+      row.appendChild(hostWrap);
+    }
+
+    document.body.appendChild(row);
+    return { row, hostWrap, hostLeaf, subTimeEl };
+  };
+
+  const longProj = makeRow('c-long', { hostText: 'This computer' });
+  const bareIcon = makeRow('c-bare-icon', { bareIconHost: true, hostText: 'This computer' });
+  const multiSpan = makeRow('c-multi-span', { multiSpanHost: true, hostText: 'prod-server-1' });
+
+  const localeTimeSamples = [
+    '5m ago', 'just now',
+    '5 分钟前', '刚刚',
+    '5 分鐘前', '2 小時前', '1 週前', '3 個月前', '剛剛',
+    '5分前', '2時間前', '3日前', '1週間前', '2か月前', 'たった今',
+    '5분 전', '2시간 전', '3일 전', '1주 전', '2개월 전', '방금',
+    'vor 5 Min.', 'gerade eben',
+    'il y a 5 min', 'à l’instant',
+    'hace 5 min', 'ahora mismo',
+    '5 мин назад', 'только что',
+    '5 phút trước', 'vừa xong',
+    'há 5 min', 'agora mesmo',
+    '5 dk önce', 'az önce',
+    '5 นาทีที่แล้ว', 'เมื่อสักครู่'
+  ];
+  const timeRows = localeTimeSamples.map((sample, idx) =>
+    makeRow(`c-time-${idx}`, { hostText: null, subTimeText: sample })
+  );
+
+  const infoById = new Map([
+    ['c-long', { project: 'super-long-enterprise-workspace-repository', pinned: true }],
+    ['c-bare-icon', { project: 'prompt_agent', pinned: true }],
+    ['c-multi-span', { project: 'deploy_hub', pinned: true }],
+    ...timeRows.map((_, idx) => [`c-time-${idx}`, { project: 'locale_proj', pinned: true }])
+  ]);
+
+  const context = vm.createContext({ document, window, setTimeout, clearTimeout });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window,
+    options: () => ({ enabled: true, sidebarPinnedProject: true, sidebarTitleContext: false, sidebarRunningBeam: false, sidebarRunningGroup: false }),
+    adapter: {
+      sidebarPinnedProjects: ids => new Map(ids.filter(id => infoById.has(id)).map(id => [id, infoById.get(id)]))
+    }
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+
+  monitor.sync();
+
+  // Long project names are clamped cleanly with ellipsis and no middle dots
+  const clamped = longProj.hostLeaf.getAttribute('data-agy-pinned-project');
+  assert.equal(clamped, 'super-long-enterpris\u2026');
+  assert.doesNotMatch(clamped, /[\u00b7\u2022\u2027\u30fb]/u);
+
+  // Leading <svg> + bare text node must NOT receive ::before ahead of <svg> and must NOT mutate React text nodes
+  assert.equal(bareIcon.hostWrap.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(bareIcon.hostWrap.childNodes.length, 2);
+  assert.equal(bareIcon.hostWrap.childNodes[1].nodeValue, 'This computer');
+
+  // Leading <svg> + multiple text spans attaches cleanly to the first text span after <svg>
+  assert.equal(multiSpan.hostWrap.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(multiSpan.hostLeaf.getAttribute('data-agy-pinned-project'), 'deploy_hub');
+
+  // Every relative timestamp across all 13 supported locales is skipped
+  for (let idx = 0; idx < timeRows.length; idx += 1) {
+    assert.equal(
+      timeRows[idx].subTimeEl.getAttribute('data-agy-pinned-project'),
+      null,
+      `relative time sample should be skipped: ${localeTimeSamples[idx]}`
+    );
+  }
 });

@@ -21612,3 +21612,10 @@ test('SubagentWorkspaceView in SSH mode never leaks local full-access ceiling wh
   assert.equal(findById(tree, 'agy-subws-perm-option-full-access').props.disabled, true);
   panels.dispose();
 });
+
+test('sidebarPinnedProject densityStyle rule uses slash separator without forbidden middle dots', () => {
+  const match = source.match(/\[data-agy-pinned-project\]::before\{[^}]+\}/);
+  assert.ok(match, 'densityStyle must define [data-agy-pinned-project]::before');
+  assert.equal(match[0], '[data-agy-pinned-project]::before{content:attr(data-agy-pinned-project) " / "}');
+  assert.doesNotMatch(match[0], /[\u00b7\u2022\u2027\u30fb]|\\u00b7|\\u2022|\\u2027|\\u30fb/iu);
+});
