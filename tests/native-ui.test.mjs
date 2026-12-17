@@ -10177,7 +10177,7 @@ test('PR #149 cherry-picks: ContextDetails hover-linked segments + 2-color step 
 });
 
 test('Issue #135 long paste auto-attaches unique .txt files with strict safety guards and rejection recovery, and env exposes detectProxies', async () => {
-  const setup = (initialSettings = {}, { attachImpl, existingAttachments = () => [], supportedMimeTypes, sshRemote = null, execCommandImpl, pasteError, pasteFileMaxBytes } = {}) => {
+  const setup = (initialSettings = {}, { attachImpl, existingAttachments = () => [], supportedMimeTypes, sshRemote = null, execCommandImpl, pasteError, pasteFileMaxBytes, composerSupportsTextAttach } = {}) => {
     const p = page(true);
     let env = null;
     const hostCalls = [];
@@ -10228,6 +10228,7 @@ test('Issue #135 long paste auto-attaches unique .txt files with strict safety g
     const lexicalEditor = { focused: false, focus() { this.focused = true; } };
     p.context.__agyNativeAdapter.findComposer = el => (el === composerEditable ? { box, editor: lexicalEditor } : null);
     p.context.__agyNativeAdapter.canAttachMention = el => el === composerEditable;
+    if (typeof composerSupportsTextAttach === 'function') p.context.__agyNativeAdapter.composerSupportsTextAttach = composerSupportsTextAttach;
     p.context.__agyNativeAdapter.attachFileToComposer = async (file, el) => {
       assert.equal(el, composerEditable);
       fileReferences.push(file);
@@ -10410,12 +10411,38 @@ test('Issue #135 long paste auto-attaches unique .txt files with strict safety g
     s.p.context.__agyPowertools.dispose();
   }
 
-  // 9. SSH remote window or supportedMimeTypes rejecting text/plain falls back to native paste
+  // 9. SSH remote window attaches <= 1 MiB plain text; unsupported text attach falls back to native paste
   {
-    const sshSetup = setup({ pasteCollapse: true, pasteCollapseThreshold: 2000 }, { sshRemote: { kind: 'ssh' } });
-    assert.equal(sshSetup.firePaste({ text: 'r'.repeat(3000) }).prevented, false);
-    assert.equal(sshSetup.attachedBatches.length, 0);
+    const sshSetup = setup({ pasteCollapse: true, pasteCollapseThreshold: 1000 }, { sshRemote: { kind: 'ssh' } });
+    const sshPasted = 'r'.repeat(1000);
+    const sshEvt = sshSetup.firePaste({ text: sshPasted });
+    assert.equal(sshEvt.prevented, true);
+    assert.equal(sshEvt.stopped, true);
+    assert.equal(sshSetup.attachedBatches.length, 1);
+    assert.equal(sshSetup.attachedBatches[0][0].name, 'pasted-1.txt');
+    assert.equal(sshSetup.attachedBatches[0][0].type, 'text/plain');
+    assert.equal(await sshSetup.attachedBatches[0][0].text(), sshPasted);
     sshSetup.p.context.__agyPowertools.dispose();
+
+    const sshNoTextMime = setup(
+      { pasteCollapse: true, pasteCollapseThreshold: 1000 },
+      { sshRemote: { kind: 'ssh' }, supportedMimeTypes: new Map([['text/plain', false]]) }
+    );
+    const sshNoTextMimeEvt = sshNoTextMime.firePaste({ text: 'm'.repeat(3000) });
+    assert.equal(sshNoTextMimeEvt.prevented, false);
+    assert.equal(sshNoTextMimeEvt.stopped, false);
+    assert.equal(sshNoTextMime.attachedBatches.length, 0);
+    sshNoTextMime.p.context.__agyPowertools.dispose();
+
+    const sshNoTextAttach = setup(
+      { pasteCollapse: true, pasteCollapseThreshold: 1000 },
+      { sshRemote: { kind: 'ssh' }, composerSupportsTextAttach: () => false }
+    );
+    const sshNoTextAttachEvt = sshNoTextAttach.firePaste({ text: 's'.repeat(3000) });
+    assert.equal(sshNoTextAttachEvt.prevented, false);
+    assert.equal(sshNoTextAttachEvt.stopped, false);
+    assert.equal(sshNoTextAttach.attachedBatches.length, 0);
+    sshNoTextAttach.p.context.__agyPowertools.dispose();
 
     const noTextMime = setup({ pasteCollapse: true, pasteCollapseThreshold: 2000 }, { supportedMimeTypes: new Map([['text/plain', false]]) });
     assert.equal(noTextMime.firePaste({ text: 'm'.repeat(3000) }).prevented, false);
