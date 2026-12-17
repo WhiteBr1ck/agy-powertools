@@ -1622,7 +1622,7 @@ test('repository lock recovers stale locks left by dead or expired processes', {
   const deadPid = await deadProcessPid();
   const discardTarget = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_dead', worktreeBaseDir });
   writeFileSync(lockPath, JSON.stringify({ pid: deadPid, createdAt: Date.now(), token: 'dead-owner-token' }));
-  const discarded = await discardWorkerWorktree(discardTarget.worktree, { worktreeBaseDir, timeoutMs: 2_000 });
+  const discarded = await discardWorkerWorktree(discardTarget.worktree, { worktreeBaseDir });
   assert.equal(discarded.ok, true, discarded.error);
   assert.equal(discarded.discarded, true);
   assert.equal(existsSync(lockPath), false, 'dead owner lock is removed after recovery');
@@ -1635,7 +1635,7 @@ test('repository lock recovers stale locks left by dead or expired processes', {
     createdAt: Date.now() - 11 * 60_000,
     token: 'expired-owner-token'
   }));
-  const merged = await mergeWorkerWorktree(mergeTarget.worktree, { worktreeBaseDir, timeoutMs: 2_000 });
+  const merged = await mergeWorkerWorktree(mergeTarget.worktree, { worktreeBaseDir });
   assert.equal(merged.ok, true, merged.error);
   assert.equal(merged.merged, true);
   assert.equal(readFileSync(path.join(repoDir, 'README.md'), 'utf8'), 'merged after stale lock\n');
@@ -1646,7 +1646,7 @@ test('repository lock recovers stale locks left by dead or expired processes', {
   writeFileSync(lockPath, '');
   const past = new Date(Date.now() - 5_000);
   utimesSync(lockPath, past, past);
-  const agedDiscarded = await discardWorkerWorktree(emptyAgedTarget.worktree, { worktreeBaseDir, timeoutMs: 2_000 });
+  const agedDiscarded = await discardWorkerWorktree(emptyAgedTarget.worktree, { worktreeBaseDir });
   assert.equal(agedDiscarded.ok, true, agedDiscarded.error);
   assert.equal(agedDiscarded.discarded, true);
   assert.equal(existsSync(lockPath), false, 'aged empty lock is removed after recovery');
@@ -1740,7 +1740,7 @@ test('repository lock release retries EPERM unlink failures without masking disc
   syncBuiltinESMExports();
   let result;
   try {
-    result = await discardWorkerWorktree(worktree, { worktreeBaseDir, timeoutMs: 2_000 });
+    result = await discardWorkerWorktree(worktree, { worktreeBaseDir });
   } finally {
     mock.mock.restore();
     syncBuiltinESMExports();
