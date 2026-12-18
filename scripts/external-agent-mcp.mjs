@@ -817,10 +817,39 @@ export function createExternalAgentMcpServer({
     return { ...res, runId: fallbackRunId };
   }
 
+  function isBackgroundJobSuperseded(sessionId, job, live = null, disk = null) {
+    if (!job?.done) return false;
+    const jobRunIds = new Set([job.runId, job.serviceRunId, job.result?.runId].filter(Boolean));
+    const activeLive = live ?? readLiveWorker(sessionId);
+    if (activeLive && (activeLive.status === 'running' || activeLive.status === 'starting')) {
+      if (jobRunIds.size === 0 || !activeLive.runId || !jobRunIds.has(activeLive.runId)) return true;
+    }
+    const diskSession = disk ?? readDiskDetail(sessionId, activeLive);
+    if (diskSession?.runId && jobRunIds.size > 0 && !jobRunIds.has(diskSession.runId)) {
+      const diskUpdatedAt = Number(diskSession.updatedAt);
+      const jobStartedAt = Number(job.startedAt);
+      if (Number.isFinite(diskUpdatedAt) && diskUpdatedAt > 0 && Number.isFinite(jobStartedAt) && diskUpdatedAt < jobStartedAt) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function getFreshBackgroundJob(sessionId) {
+    const job = backgroundJobs.get(sessionId);
+    if (!job) return null;
+    if (isBackgroundJobSuperseded(sessionId, job)) {
+      backgroundJobs.delete(sessionId);
+      return null;
+    }
+    return job;
+  }
+
   function collectMemberStatusForWake(member) {
     const sid = normalizeSafeSessionId(member?.sessionId);
     if (!sid) return null;
-    const job = backgroundJobs.get(sid);
+    const job = getFreshBackgroundJob(sid);
     if (job) {
       if (job.done) {
         const res = job.result || {};
@@ -1181,7 +1210,7 @@ export function createExternalAgentMcpServer({
 
     for (const member of members) {
       const sid = member.sessionId;
-      const job = backgroundJobs.get(sid);
+      const job = getFreshBackgroundJob(sid);
       if (job) {
         if (job.done) {
           results.push(attachRunId(job.result, job.runId));
@@ -1238,7 +1267,7 @@ export function createExternalAgentMcpServer({
     const trackedJobs = [];
     let hasDiskPending = false;
     for (const m of members) {
-      const job = backgroundJobs.get(m.sessionId);
+      const job = getFreshBackgroundJob(m.sessionId);
       if (job && !job.done) {
         trackedJobs.push(job);
       } else if (!job) {
@@ -1334,7 +1363,7 @@ export function createExternalAgentMcpServer({
       const sid = normalizeSafeSessionId(m?.sessionId);
       if (!sid) continue;
       const prev = bySession.get(sid);
-      const job = backgroundJobs.get(sid);
+      const job = getFreshBackgroundJob(sid);
       const live = !job ? readLiveWorker(sid) : null;
       bySession.set(sid, {
         sessionId: sid,
@@ -1345,7 +1374,7 @@ export function createExternalAgentMcpServer({
 
     // Refresh runId/role from live in-memory jobs when missing
     for (const [sid, m] of bySession.entries()) {
-      const job = backgroundJobs.get(sid);
+      const job = getFreshBackgroundJob(sid);
       if (job) {
         if (!m.runId && job.runId) m.runId = job.runId;
         if (job.role) m.role = job.role;
@@ -1422,11 +1451,11 @@ export function createExternalAgentMcpServer({
     const finalBatchId = cleanBatchId || allocateBatchId();
     ownedBatchIds.add(finalBatchId);
 
-    if (snap.conditionMet) {
-      if (!existingBatch) {
+    function finalizeCompletedBatch(batchIdToUse, currentSnap, { ensureBatch = false } = {}) {
+      if (ensureBatch) {
         createOrUpdateBatch({
           dataDir,
-          batchId: finalBatchId,
+          batchId: batchIdToUse,
           members: effectiveMembers,
           until,
           ownerConversationId: effectiveOwnerId,
@@ -1436,8 +1465,8 @@ export function createExternalAgentMcpServer({
           now
         });
       }
-      markBatchAcked({ dataDir, batchId: finalBatchId, now });
-      for (const res of snap.results) {
+      markBatchAcked({ dataDir, batchId: batchIdToUse, now });
+      for (const res of currentSnap.results) {
         if (res?.sessionId) {
           try { markBatchAcked({ dataDir, sessionId: res.sessionId, runId: res.runId || '', now }); } catch {}
         }
@@ -1445,31 +1474,37 @@ export function createExternalAgentMcpServer({
       if (until === 'all') {
         supersedeAutoSingleBatches({
           dataDir,
-          excludeBatchId: finalBatchId,
+          excludeBatchId: batchIdToUse,
           sessionIds: effectiveMembers.map(m => m.sessionId),
           now
         });
       }
 
-      const doneMsg = snap.pendingCount === 0
-        ? `All ${snap.completedCount} worker(s) in batch ${finalBatchId} have finished.`
-        : `${snap.completedCount} worker(s) finished and ${snap.pendingCount} remain pending in batch ${finalBatchId}. Call external_wait_workers({ batchId: "${finalBatchId}", until: "all", waitMs: 0 }) to await the rest.`;
+      const doneMsg = currentSnap.pendingCount === 0
+        ? `All ${currentSnap.completedCount} worker(s) in batch ${batchIdToUse} have finished.`
+        : currentSnap.pending.some(worker => worker.pendingQuestion)
+          ? `${currentSnap.completedCount} worker(s) finished and ${currentSnap.pendingCount} remain pending in batch ${batchIdToUse}. A worker needs your input. Reply with external_steer_worker using its sessionId and the pending question ID as replyTo.`
+          : `${currentSnap.completedCount} worker(s) finished and ${currentSnap.pendingCount} remain pending in batch ${batchIdToUse}. Call external_wait_workers({ batchId: "${batchIdToUse}", until: "all", waitMs: 0 }) to await the rest.`;
 
       return {
         ok: true,
-        batchId: finalBatchId,
+        batchId: batchIdToUse,
         until,
         ready: true,
-        pendingCount: snap.pendingCount,
-        completedCount: snap.completedCount,
-        results: snap.results,
-        pending: snap.pending,
-        missing: snap.missing,
+        pendingCount: currentSnap.pendingCount,
+        completedCount: currentSnap.completedCount,
+        results: currentSnap.results,
+        pending: currentSnap.pending,
+        missing: currentSnap.missing,
         wakeArmed: false,
         wakeMode: 'completed',
         wakeFallbackReason: '',
         message: doneMsg
       };
+    }
+
+    if (snap.conditionMet) {
+      return finalizeCompletedBatch(finalBatchId, snap, { ensureBatch: !existingBatch });
     }
 
     // Still pending: arm coalesced batch wakeup (superseding individual auto single-worker batches) or return schedule fallback
@@ -1483,13 +1518,19 @@ export function createExternalAgentMcpServer({
       autoSingleWorker: false
     });
 
+    const resolvedBatchId = wakeInfo.batchId || finalBatchId;
+    snap = snapshotBatchMembers(effectiveMembers, until, verifiedOwnerId);
+    if (snap.conditionMet) {
+      return finalizeCompletedBatch(resolvedBatchId, snap, { ensureBatch: false });
+    }
+
     const pendingMessage = wakeInfo.wakeArmed
-      ? `Batch ${wakeInfo.batchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") has native wakeup armed. Stop polling and end your turn now; Antigravity will automatically send one coalesced <SYSTEM_MESSAGE> when ready, then call external_wait_workers({ batchId: "${wakeInfo.batchId}" }).`
-      : `Batch ${wakeInfo.batchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") is running; native push wakeup is unavailable (${wakeInfo.wakeFallbackReason}). Use Antigravity native schedule (a single timer) or bounded wait, then call external_wait_workers({ batchId: "${wakeInfo.batchId}" }).`;
+      ? `Batch ${resolvedBatchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") has native wakeup armed. Stop polling and end your turn now; Antigravity will automatically send one coalesced <SYSTEM_MESSAGE> when ready, then call external_wait_workers({ batchId: "${resolvedBatchId}" }).`
+      : `Batch ${resolvedBatchId} (${snap.pendingCount} pending, ${snap.completedCount} completed, until: "${until}") is running; native push wakeup is unavailable (${wakeInfo.wakeFallbackReason}). Use Antigravity native schedule (a single timer) or bounded wait, then call external_wait_workers({ batchId: "${resolvedBatchId}" }).`;
 
     return {
       ok: true,
-      batchId: wakeInfo.batchId || finalBatchId,
+      batchId: resolvedBatchId,
       until,
       ready: false,
       pendingCount: snap.pendingCount,
@@ -1670,7 +1711,7 @@ export function createExternalAgentMcpServer({
         now
       });
 
-      const existingJob = backgroundJobs.get(cleanSessionId);
+      const existingJob = getFreshBackgroundJob(cleanSessionId);
       if (existingJob) {
         if (waitOwner.verified && !existingJob.ownerVerified) {
           existingJob.ownerVerified = true;

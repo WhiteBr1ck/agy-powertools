@@ -686,3 +686,45 @@ test('Issue #617: idle quota.observe polls skip rewriting quota-samples.json and
   assert.notEqual(statSync(samplesPath).mtimeMs, flushedSamplesMtime);
   assert.notEqual(statSync(snapshotsPath).mtimeMs, firstSnapshotsMtime);
 });
+
+test('PR #738: quota snapshots persist sanitized name, avatarUrl, and tier enrichment across reloads', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-profile-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now();
+  const groups = [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.8, resetTimeMs: now + 86_400_000 }] }];
+
+  const tracker1 = createQuotaTracker(dir);
+  tracker1.observe(groups, [], RATES, now, EMAIL, {
+    profile: {
+      name: 'Alice Chen',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/avatar-123',
+      tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra', multiplier: 20 }
+    }
+  });
+
+  // Subsequent observation without profile or with unsafe avatarUrl preserves valid profile and tier enrichment.
+  tracker1.observe(groups, [], RATES, now + 60_000, EMAIL, {
+    profile: {
+      name: '',
+      avatarUrl: 'javascript:alert(1)',
+      tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' }
+    }
+  });
+
+  const tracker2 = createQuotaTracker(dir);
+  const snap = tracker2.snapshots(now + 120_000)[EMAIL];
+  assert.equal(snap.name, 'Alice Chen');
+  assert.equal(snap.avatarUrl, 'https://lh3.googleusercontent.com/a/avatar-123');
+  assert.deepEqual(snap.tier, { id: 'g1-ultra-tier', name: 'Google AI Ultra', multiplier: 20 });
+
+  // Unsafe http:// and svg data URIs are stripped.
+  tracker2.recordSnapshot('other@example.com', groups, now + 130_000, {
+    name: 'Other\nUser',
+    avatarUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    tier: { id: 'free-tier', name: 'Free' }
+  });
+  const otherSnap = tracker2.snapshots(now + 130_000)['other@example.com'];
+  assert.equal(otherSnap.name, 'Other User');
+  assert.equal(otherSnap.avatarUrl, undefined);
+  assert.deepEqual(otherSnap.tier, { id: 'free-tier', name: 'Free' });
+});

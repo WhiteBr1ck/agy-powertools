@@ -36,9 +36,10 @@ test('Issue #138: repository sidecars/inspector/sidecar.json stays untouched wit
   assert.equal(repoSidecar.command, 'node');
 });
 
-test('collectPackage includes non-VBS Windows relaunch/launcher runtime files, custom-css-themes module, and zero .vbs scripts', () => {
+test('collectPackage includes non-VBS Windows relaunch/launcher runtime files, custom-css-themes module, ai-provider-detect module, and zero .vbs scripts', () => {
   const paths = new Set(bundle.files.map(f => f.path));
   assert.equal(paths.has('lib/custom-css-themes.mjs'), true);
+  assert.equal(paths.has('lib/ai-provider-detect.mjs'), true);
   assert.equal(paths.has('lib/relaunch-worker.mjs'), true);
   assert.equal(paths.has('scripts/relaunch-worker.mjs'), true);
   assert.equal(paths.has('scripts/relaunch-antigravity.cmd'), true);
