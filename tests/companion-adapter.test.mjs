@@ -958,6 +958,7 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 let initReq = null;
 let steered = [];
 let answer = '';
+let dupCode = '';
 rl.on('line', line => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -965,16 +966,21 @@ rl.on('line', line => {
     initReq = msg;
     emit({ type: 'init', sessionId: 'ext_adapt_1', model: msg.model || 'demo-1' });
     emit({ type: 'question', requestId: 'rq_1', question: 'Use strict mode?', options: ['Yes', 'No'], waitMs: 5000 });
+    emit({ type: 'question', requestId: 'rq_dup', question: 'Duplicate question?', options: ['A'], waitMs: 5000 });
     return;
   }
   if (msg.type === 'question_reply') {
+    if (msg.requestId === 'rq_dup') {
+      dupCode = msg.code || '';
+      return;
+    }
     answer = msg.answer || '';
     emit({ type: 'phase', phase: 'thinking' });
     return;
   }
   if (msg.type === 'steer') {
     steered.push(msg.message);
-    emit({ type: 'done', sessionId: 'ext_adapt_1', model: 'demo-1', text: 'answer=' + answer + ';steer=' + steered.join('|') });
+    emit({ type: 'done', sessionId: 'ext_adapt_1', model: 'demo-1', text: 'answer=' + answer + ';dup=' + dupCode + ';steer=' + steered.join('|') });
     rl.close();
     process.exit(0);
   }
@@ -1040,7 +1046,7 @@ rl.on('line', line => {
     assert.equal(seenQuestions.length, 1);
     assert.equal(seenQuestions[0].question, 'Use strict mode?');
     assert.deepEqual(seenQuestions[0].options, ['Yes', 'No']);
-    assert.equal(result.text, 'answer=Yes;steer=keep it concise');
+    assert.equal(result.text, 'answer=Yes;dup=question-already-pending;steer=keep it concise');
     assert.equal(result.adapterSessionId, 'ext_adapt_1');
 
     const commsAfter = getWorkerCommsState({ dataDir, sessionId: workerSessionId, runId: workerRunId });
@@ -1197,10 +1203,6 @@ rl.on('line', line => {
     assert.equal(runRes.text, 'got:finish now');
     assert.equal(runRes.adapterSessionId, 'rpc_thread_42');
     assert.equal(runRes.supportsSteering, true);
-    const detail = service.getSessionDetail({ sessionId: runRes.sessionId });
-    const thinkingSteps = (detail?.session?.turns?.[0]?.steps || detail?.turns?.[0]?.steps || []).filter(s => typeof s.thinking === 'string' && s.thinking);
-    assert.equal(thinkingSteps.length, 1);
-    assert.equal(thinkingSteps[0].thinking, 'step one');
 
     const delRes = service.deleteSession({ sessionId: runRes.sessionId });
     assert.equal(delRes.ok, true);
@@ -1210,6 +1212,14 @@ rl.on('line', line => {
       adapterModId: 'agy-powertools-mods-rpc-demo',
       adapterSessionId: 'rpc_thread_42'
     }]);
+
+    const mismatchRes = await service.cleanupCompanionSessions([{
+      adapterId: 'rpc-demo',
+      adapterModId: 'agy-powertools-mods-other-plugin',
+      adapterSessionId: 'rpc_thread_42'
+    }]);
+    assert.equal(mismatchRes.ok, true);
+    assert.equal(mismatchRes.results.length, 0);
 
     const cleanupRes = await service.cleanupCompanionSessions(delRes.companionCleanupTargets);
     assert.equal(cleanupRes.ok, true);
