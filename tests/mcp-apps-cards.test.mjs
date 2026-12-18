@@ -402,7 +402,7 @@ test('ui_get_worker_snapshot stays read-only, bounds payload fields, and enforce
 });
 
 test('native-ui.js read-only postMessage listener enforces iframe ownership, origin allowlist, and read-only actions', () => {
-  const src = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const start = src.indexOf("if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {\n      const readMcpCardTypography =");
   assert.ok(start > 0, 'Expected read-only MCP card postMessage block in lib/native-ui.js');
   const end = src.indexOf('try { applyOptions({initialRender:true}); } catch {}', start);
