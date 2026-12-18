@@ -21,6 +21,7 @@ import {
   validateSubagentAdapterManifest
 } from '../lib/companion-mods.mjs';
 import {
+  COMPANION_MAX_THINKING_CHARS,
   buildCompanionAdapterEnv,
   clampCompanionPermission,
   clearCompanionAdapterCaches,
@@ -1085,6 +1086,117 @@ if (req.prompt === 'multi-step') {
     assert.equal(totalOnlyRes.contextWindow.usedTokens, 3200);
     assert.equal(totalOnlyRes.contextWindow.cachedTokens, 0);
     assert.equal(totalOnlyRes.contextWindow.usageSource, 'reported');
+  } finally {
+    tmp.clean();
+  }
+});
+
+test('companion adapter bridge coalesces streamed thinking chunks, splits on tools, and caps thinking length', async () => {
+  const tmp = makeTempDir('agy-adapter-thinking-');
+  try {
+    const pluginsDir = join(tmp.dir, 'plugins');
+    const workspaceDir = join(tmp.dir, 'workspace');
+    mkdirSync(pluginsDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+
+    const thinkingAdapterCode = `
+const emit = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+let raw = '';
+for await (const chunk of process.stdin) raw += chunk;
+const req = JSON.parse(raw || '{}');
+if (req.action !== 'run') process.exit(0);
+
+emit({ type: 'init', sessionId: 'think_sess_1', model: req.model || 'test-model' });
+
+if (req.prompt === 'coalesce') {
+  for (const text of ['Let', ' me', ' inspect.', '\\n\\n', 'Ready.']) {
+    emit({ type: 'thinking', text });
+  }
+  emit({ type: 'done', text: 'coalesced complete' });
+} else if (req.prompt === 'separated') {
+  emit({ type: 'thinking', text: 'First' });
+  emit({ type: 'thinking', text: ' block' });
+  emit({ type: 'tool_start', id: 't1', name: 'read_file', path: 'src/a.js' });
+  emit({ type: 'tool_end', id: 't1', ok: true, path: 'src/a.js' });
+  emit({ type: 'thinking', text: 'Second' });
+  emit({ type: 'thinking', text: ' block' });
+  emit({ type: 'done', text: 'separated complete' });
+} else if (req.prompt === 'long-thinking') {
+  emit({ type: 'thinking', text: 'a'.repeat(10000) });
+  emit({ type: 'thinking', text: 'b'.repeat(10000) });
+  emit({ type: 'thinking', text: 'c'.repeat(10000) });
+  emit({ type: 'done', text: 'long complete' });
+}
+`;
+
+    createFixtureMod(pluginsDir, 'agy-powertools-mods-thinking', {
+      adapterManifest: {
+        schemaVersion: 1,
+        id: 'thinking-test',
+        displayName: 'Thinking Test Adapter',
+        runtime: 'node',
+        entry: 'adapter.mjs',
+        defaultModel: 'test-model',
+        capabilities: {
+          streaming: true,
+          resume: true,
+          permissions: ['read-only']
+        }
+      },
+      adapterCode: thinkingAdapterCode
+    });
+
+    const adapter = discoverCompanionSubagentAdapters({
+      pluginsDir,
+      trustedModIds: ['agy-powertools-mods-thinking']
+    }).adapters[0];
+    assert.ok(adapter);
+
+    // 1. Consecutive thinking chunks coalesce verbatim and throttle progress emissions
+    const coalesceSnapshots = [];
+    const coalesceRes = await runCompanionAdapterExec({
+      adapter,
+      prompt: 'coalesce',
+      cwd: workspaceDir,
+      permission: 'read-only',
+      permissionCeiling: 'read-only',
+      onProgress: snap => coalesceSnapshots.push(snap)
+    });
+    const expectedThought = 'Let me inspect.\n\nReady.';
+    assert.equal(coalesceRes.steps[0].thinking, expectedThought);
+    assert.equal(coalesceRes.steps[0].thinkingDurationMs >= 0, true);
+    assert.equal(coalesceRes.steps.length, 2);
+    assert.equal(coalesceRes.steps[1].text, 'coalesced complete');
+    const thinkingSnapshots = coalesceSnapshots.filter(snap => snap.eventType === 'thinking');
+    assert.ok(thinkingSnapshots.length >= 1);
+    assert.ok(thinkingSnapshots.length < 5, `Expected throttled thinking emissions, got ${thinkingSnapshots.length}`);
+    assert.equal(coalesceSnapshots.at(-1).steps[0].thinking, expectedThought);
+
+    // 2. Tool calls split thinking into distinct coalesced steps
+    const separatedRes = await runCompanionAdapterExec({
+      adapter,
+      prompt: 'separated',
+      cwd: workspaceDir,
+      permission: 'read-only',
+      permissionCeiling: 'read-only'
+    });
+    assert.equal(separatedRes.steps.length, 4);
+    assert.equal(separatedRes.steps[0].thinking, 'First block');
+    assert.equal(separatedRes.steps[1].toolCalls[0].id, 't1');
+    assert.equal(separatedRes.steps[2].thinking, 'Second block');
+    assert.equal(separatedRes.steps[3].text, 'separated complete');
+
+    // 3. Coalesced thinking is capped at COMPANION_MAX_THINKING_CHARS
+    const longRes = await runCompanionAdapterExec({
+      adapter,
+      prompt: 'long-thinking',
+      cwd: workspaceDir,
+      permission: 'read-only',
+      permissionCeiling: 'read-only'
+    });
+    assert.equal(COMPANION_MAX_THINKING_CHARS, 24 * 1024);
+    assert.equal(longRes.steps[0].thinking.length, COMPANION_MAX_THINKING_CHARS);
+    assert.equal(longRes.steps[0].thinking, ('a'.repeat(10000) + 'b'.repeat(10000) + 'c'.repeat(10000)).slice(0, COMPANION_MAX_THINKING_CHARS));
   } finally {
     tmp.clean();
   }

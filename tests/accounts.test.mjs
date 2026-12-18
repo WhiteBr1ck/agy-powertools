@@ -4611,21 +4611,23 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   assert.ok(summaryText.includes('12.4K tok'));
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(summaryText), false);
 
+  assert.equal(ui.find(wsTree, 'agy-subws-tool-group-list-0-tg-0'), null, 'Completed tool group starts auto-collapsed like main conversation');
+  assert.equal(ui.find(wsTree, 'agy-subws-thinking-toggle-0-0'), null, 'Thinking is consolidated inside collapsed tool group');
+  const groupToggle = ui.find(wsTree, 'agy-subws-tool-group-toggle-0-tg-0');
+  assert.ok(groupToggle, 'Completed tool steps are grouped into a single native collapsible');
+  assert.ok(ui.collectText(groupToggle).includes('已探索 1 个文件，编辑 1 个文件'), `Unexpected group summary: ${ui.collectText(groupToggle)}`);
+  groupToggle.props.onClick();
+  wsTree = ui.renderPage();
+
   assert.equal(ui.find(wsTree, 'agy-subws-thinking-body-0-0'), null, 'Thinking starts collapsed');
   ui.find(wsTree, 'agy-subws-thinking-toggle-0-0').props.onClick();
   wsTree = ui.renderPage();
   assert.ok(ui.collectText(ui.find(wsTree, 'agy-subws-thinking-body-0-0')).includes('font-weight declarations'));
 
-  assert.equal(ui.find(wsTree, 'agy-subws-tool-group-list-0-tg-0'), null, 'Completed tool group starts auto-collapsed like main conversation');
-  const groupToggle = ui.find(wsTree, 'agy-subws-tool-group-toggle-0-tg-0');
-  assert.ok(groupToggle, 'Completed tool steps are grouped into a single native collapsible');
-  assert.ok(ui.collectText(groupToggle).includes('探索文件，编辑文件'), `Unexpected group summary: ${ui.collectText(groupToggle)}`);
-  groupToggle.props.onClick();
-  wsTree = ui.renderPage();
-
   assert.equal(ui.find(wsTree, 'agy-subws-tool-detail-0-0-1'), null, 'Tool call detail starts collapsed');
   const toolToggle = ui.find(wsTree, 'agy-subws-tool-toggle-0-0-1');
-  assert.ok(ui.collectText(toolToggle).includes('edit_file'));
+  assert.equal(toolToggle.props['data-tool-name'], 'edit_file');
+  assert.ok(ui.collectText(toolToggle).includes('已编辑'));
   assert.ok(ui.collectText(toolToggle).includes('native-panels.js'));
   assert.ok(ui.collectText(toolToggle).includes('+18'));
   assert.ok(ui.collectText(toolToggle).includes('-6'));
@@ -4679,7 +4681,8 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   ui.find(sidebar, 'agy-subws-side-row-sub_active').props.onClick();
   wsTree = ui.renderPage();
   assert.equal(ui.collectText(ui.find(wsTree, 'agy-subws-title')).trim(), 'Frontend UX Streamlining Engineer');
-  assert.ok(ui.find(wsTree, 'agy-subws-live-status'));
+  assert.ok(ui.find(wsTree, 'agy-subws-thinking-toggle-0-0'), 'Active thinking node is rendered on the timeline');
+  assert.equal(ui.find(wsTree, 'agy-subws-live-status'), null, 'Bottom live status hides when timeline already has an active thinking node');
   assert.ok(ui.find(wsTree, 'agy-ext-subagent-stop'), 'Stop button appears while running');
   assert.equal(ui.find(wsTree, 'agy-ext-subagent-send'), null, 'Send button hidden while running');
 
@@ -6548,7 +6551,7 @@ test('SubagentWorkspaceView merges consecutive silent tool steps into native k0 
   const doneFullText = ui.collectText(tree);
   const doneGroup = k0Records.find(r => r.dataTestId === 'agy-subws-tool-group-toggle-0-tg-0');
   assert.equal(doneGroup.isActive, false, 'Completed tool group flips isActive to false for native auto-collapse');
-  assert.ok(doneFullText.includes('探索文件，运行命令，编辑文件'), `Expected combined label, got: ${doneFullText}`);
+  assert.ok(doneFullText.includes('已探索 2 个文件，运行 1 条命令，编辑 1 个文件'), `Expected combined label, got: ${doneFullText}`);
   assert.ok(doneFullText.includes('1 项失败'), `Expected failure badge on collapsed group, got: ${doneFullText}`);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(doneFullText), false);
 });
@@ -6820,13 +6823,24 @@ test('Subagent drawer isolates manual tool groups across sessions with NativeK0 
     const nativeGroups = new Map();
     const MockK0 = ({ key, dataTestId, defaultExpanded, isActive, trigger, children }) => {
       let group = nativeGroups.get(dataTestId);
+      const nextActive = Boolean(isActive);
       if (!group || group.key !== key) {
-        group = { key, open: defaultExpanded };
+        group = { key, open: Boolean(defaultExpanded), lastActive: nextActive, mounts: (group?.mounts || 0) + 1 };
         nativeGroups.set(dataTestId, group);
+      } else if (nextActive !== group.lastActive) {
+        group.lastActive = nextActive;
+        group.open = nextActive;
       }
       return {
         type: 'native-k0',
-        props: { 'data-testid': dataTestId, 'aria-expanded': group.open, isActive, onClick: () => { group.open = !group.open; } },
+        props: {
+          'data-testid': dataTestId,
+          'data-k0-key': key,
+          'data-k0-mounts': group.mounts,
+          'aria-expanded': group.open,
+          isActive,
+          onClick: () => { group.open = !group.open; }
+        },
         children: [trigger(group.open), group.open && children]
       };
     };
@@ -6869,6 +6883,980 @@ test('Subagent drawer isolates manual tool groups across sessions with NativeK0 
     assert.equal(toggle(tree).props['aria-expanded'], true, `A must not collapse B (${native ? 'NativeK0' : 'details'})`);
     switchTo(tree, a.role);
     assert.equal(toggle(render()).props['aria-expanded'], true, 'A also starts fresh when reselected');
+    ui.unmountComponent('subagent-workspace');
+  }
+});
+
+test('Subagent workspace coalesces consecutive pure-thinking steps per reasoning phase', () => {
+  const click = node => node.props.onClick({ preventDefault() {} });
+  const listThinkingToggles = (ui, root) => ui.findAll(
+    root,
+    n => String(n?.props?.['data-testid'] || '').startsWith('agy-subws-thinking-toggle-')
+  );
+
+  // (a) Legacy fragmented pure-thinking steps merge into a single collapsible node, preserving internal spaces and paragraph breaks
+  {
+    const worker = { sessionId: 'sub_think_legacy', role: 'Legacy Worker', status: 'completed' };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [worker] }),
+      externalWorkerDetail: () => ({
+        ...worker,
+        turns: [{
+          id: 't-legacy',
+          status: 'completed',
+          steps: [
+            { index: 1, startedAt: 1000, thinking: 'Let' },
+            { index: 2, startedAt: 1500, thinking: ' me check' },
+            { index: 3, startedAt: 2000, thinking: '\n\n' },
+            { index: 4, startedAt: 3200, thinking: 'All good.' },
+            { index: 5, startedAt: 3500, thinking: '\n' }
+          ]
+        }]
+      })
+    });
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    const toggles = listThinkingToggles(ui, tree);
+    assert.equal(toggles.length, 1, 'consecutive fragmented pure-thinking steps must coalesce into one toggle');
+    assert.equal(toggles[0].props['data-testid'], 'agy-subws-thinking-toggle-0-0');
+    assert.ok(ui.collectText(toggles[0]).includes('思考了 3 秒'), 'fallback duration computed from timestamp span');
+    assert.equal(ui.find(tree, 'agy-subws-thinking-body-0-0'), null, 'completed thinking starts collapsed');
+    click(toggles[0]);
+    tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Let me check\n\nAll good.');
+    ui.unmountComponent('subagent-workspace');
+  }
+
+  // (b) Leading thinking + tool call + trailing thinking before final text consolidate into one default-collapsed tool group
+  {
+    const worker = { sessionId: 'sub_think_split', role: 'Split Worker', status: 'completed' };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [worker] }),
+      externalWorkerDetail: () => ({
+        ...worker,
+        turns: [{
+          id: 't-split',
+          status: 'completed',
+          steps: [
+            { startedAt: 1000, thinking: 'Phase' },
+            { startedAt: 1020, thinking: ' one' },
+            { startedAt: 1040, thinking: '\n' },
+            { startedAt: 1100, toolCalls: [{ name: 'read_file', ok: true }] },
+            { startedAt: 1200, thinking: 'Phase' },
+            { startedAt: 1220, thinking: ' two' },
+            { startedAt: 1300, text: 'Final summary' }
+          ]
+        }]
+      })
+    });
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    assert.equal(listThinkingToggles(ui, tree).length, 0, 'completed thinking is hidden inside the single collapsed tool group');
+    const groupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+    assert.ok(groupToggle, 'all consecutive thinking and tool steps consolidate into one tool group');
+    assert.equal(groupToggle.props['aria-expanded'], false, 'consolidated group starts collapsed');
+    assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), null);
+    click(groupToggle);
+    tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    const list = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+    assert.ok(list);
+    const orderedIds = ui.findAll(
+      list,
+      n => ['agy-subws-thinking-toggle-0-0', 'agy-subws-tool-0-3-0', 'agy-subws-thinking-toggle-0-4'].includes(n?.props?.['data-testid'])
+    ).map(n => n.props['data-testid']);
+    assert.deepEqual(
+      orderedIds,
+      ['agy-subws-thinking-toggle-0-0', 'agy-subws-tool-0-3-0', 'agy-subws-thinking-toggle-0-4'],
+      'expanding tool group reveals both coalesced reasoning phases and the tool call in chronological order'
+    );
+    const toggles = listThinkingToggles(ui, list);
+    click(toggles[0]);
+    click(toggles[1]);
+    tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Phase one');
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-4')), 'Phase two');
+    ui.unmountComponent('subagent-workspace');
+  }
+
+  // (c) Trailing fragmented pure-thinking steps on a running turn stay inside the active tool group as one active thinking node
+  {
+    const worker = { sessionId: 'sub_think_live', role: 'Live Worker', status: 'running' };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [worker], recent: [] }),
+      externalWorkerDetail: () => ({
+        ...worker,
+        turns: [{
+          id: 't-live',
+          status: 'running',
+          steps: [
+            { startedAt: 1000, toolCalls: [{ name: 'run_command', status: 'running', ok: null }] },
+            { startedAt: 1100, thinking: 'Checking' },
+            { startedAt: 1120, thinking: ' output' },
+            { startedAt: 1140, thinking: '\n\n' },
+            { startedAt: 1160, thinking: 'Next...' }
+          ]
+        }]
+      })
+    });
+    const tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    const list = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+    assert.ok(list, 'active tool group is expanded');
+    const allToggles = listThinkingToggles(ui, tree);
+    const groupToggles = listThinkingToggles(ui, list);
+    assert.equal(allToggles.length, 1, 'trailing fragmented thinking produces a single toggle');
+    assert.equal(groupToggles.length, 1, 'trailing fragmented thinking stays inside the active tool group');
+    assert.equal(groupToggles[0].props['data-testid'], 'agy-subws-thinking-toggle-0-1');
+    assert.equal(groupToggles[0].props['aria-expanded'], true, 'active trailing thinking starts expanded');
+    assert.equal(ui.collectText(ui.find(list, 'agy-subws-thinking-body-0-1')), 'Checking output\n\nNext...');
+    ui.unmountComponent('subagent-workspace');
+  }
+});
+
+test('Subagent workspace thinking block defaults expanded while live and auto-collapses when thinking finishes across NativeK0 and details', async () => {
+  const click = node => node.props.onClick({ preventDefault() {} });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const createStatefulHarness = (native, getSession) => {
+    const nativeGroups = new Map();
+    const effects = [];
+    let queued = [];
+    const intervals = new Map();
+    let nextTimerId = 1;
+    const MockK0 = ({ key, dataTestId, defaultExpanded, isActive, trigger, children }) => {
+      let group = nativeGroups.get(dataTestId);
+      const nextActive = Boolean(isActive);
+      if (!group || group.key !== key) {
+        group = { key, open: Boolean(defaultExpanded), lastActive: nextActive, mounts: (group?.mounts || 0) + 1 };
+        nativeGroups.set(dataTestId, group);
+      } else if (nextActive !== group.lastActive) {
+        group.lastActive = nextActive;
+        group.open = nextActive;
+      }
+      return {
+        type: 'native-k0',
+        props: {
+          'data-testid': dataTestId,
+          'data-k0-key': key,
+          'data-k0-mounts': group.mounts,
+          'aria-expanded': group.open,
+          isActive,
+          onClick: () => { group.open = !group.open; }
+        },
+        children: [trigger(group.open), group.open && children]
+      };
+    };
+    const buildList = () => {
+      const s = getSession();
+      return s.status === 'running' ? { active: [s], recent: [] } : { active: [], recent: [s] };
+    };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      ...(native ? { bindings: { k0: MockK0 }, k0: MockK0 } : {}),
+      useEffect: (effect, deps) => queued.push({ effect, deps }),
+      setInterval: fn => {
+        const id = nextTimerId++;
+        intervals.set(id, fn);
+        return id;
+      },
+      clearInterval: id => intervals.delete(id),
+      externalWorkers: buildList,
+      externalWorkerDetail: () => getSession(),
+      getExternalWorkerStatus: async () => ({ ok: true, ...buildList() }),
+      getExternalWorkerDetail: async () => ({ ok: true, session: getSession() })
+    });
+    const flushEffects = () => {
+      queued.forEach(({ effect, deps }, i) => {
+        const prev = effects[i];
+        if (deps && prev?.deps?.length === deps.length && deps.every((dep, j) => Object.is(dep, prev.deps[j]))) return;
+        prev?.cleanup?.();
+        effects[i] = { deps, cleanup: effect() };
+      });
+      queued = [];
+    };
+    const render = () => {
+      const tree = ui.renderSubagentWorkspace({ initialSessionId: getSession().sessionId });
+      flushEffects();
+      return tree;
+    };
+    const syncAndRender = async () => {
+      await tick();
+      for (const fn of [...intervals.values()]) fn();
+      await tick();
+      await tick();
+      return render();
+    };
+    const cleanup = () => {
+      effects.forEach(entry => entry?.cleanup?.());
+      intervals.clear();
+      ui.unmountComponent('subagent-workspace');
+    };
+    return { ui, render, syncAndRender, cleanup };
+  };
+
+  for (const native of [true, false]) {
+    const mode = native ? 'NativeK0' : 'details';
+
+    // (a1) Active thinking starts expanded, auto-collapses when a tool call starts (even if toggled while live), and can be re-expanded after completion
+    {
+      let session = {
+        sessionId: 'sub_think_tool_finish',
+        role: 'Tool Finish Worker',
+        status: 'running',
+        phase: 'thinking',
+        turns: [{
+          id: 't-tool',
+          status: 'running',
+          steps: [{ startedAt: 1000, thinking: 'Planning file reads' }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      let toggle = ui.find(tree, 'agy-subws-thinking-toggle-0-0');
+      const liveThinkKey = toggle.props['data-k0-key'];
+      assert.equal(toggle.props['aria-expanded'], true, `live thinking starts expanded (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Planning file reads');
+
+      // Toggle off then back on while live to ensure live manual state never leaks into finished phase
+      click(toggle);
+      tree = render();
+      click(ui.find(tree, 'agy-subws-thinking-toggle-0-0'));
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true, `re-expanded while live (${mode})`);
+
+      // Tool call starts -> thinking enters expanded live toolGroup and auto-collapses
+      session = {
+        ...session,
+        phase: 'tool',
+        turns: [{
+          id: 't-tool',
+          status: 'running',
+          steps: [
+            { startedAt: 1000, thinking: 'Planning file reads' },
+            { startedAt: 1500, toolCalls: [{ name: 'read_file', status: 'running', ok: null }] }
+          ]
+        }]
+      };
+      tree = await syncAndRender();
+      const liveGroupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      const liveGroupKey = liveGroupToggle.props['data-k0-key'];
+      assert.equal(liveGroupToggle.props['aria-expanded'], true, `live toolGroup starts expanded (${mode})`);
+      const liveList = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+      assert.ok(liveList, `live toolGroup list is visible (${mode})`);
+      toggle = ui.find(liveList, 'agy-subws-thinking-toggle-0-0');
+      assert.equal(toggle.props['aria-expanded'], false, `thinking auto-collapses on tool start (${mode})`);
+      assert.equal(ui.find(liveList, 'agy-subws-thinking-body-0-0'), null, `thinking body hidden on tool start (${mode})`);
+      if (native) {
+        assert.equal(toggle.props['data-k0-key'], liveThinkKey, 'NativeK0 thinking key stays stable across live->done');
+        assert.equal(toggle.props['data-k0-mounts'], 1, 'NativeK0 thinking does not remount on tool start');
+      }
+
+      // Turn completes -> entire outer toolGroup auto-collapses; expanding it reveals collapsed thinking that can be expanded manually
+      session = {
+        ...session,
+        status: 'completed',
+        phase: 'completed',
+        turns: [{
+          id: 't-tool',
+          status: 'completed',
+          steps: [
+            { startedAt: 1000, thinking: 'Planning file reads' },
+            { startedAt: 1500, toolCalls: [{ name: 'read_file', ok: true }] }
+          ]
+        }]
+      };
+      tree = await syncAndRender();
+      const doneGroupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      assert.equal(doneGroupToggle.props['aria-expanded'], false, `outer toolGroup auto-collapses after completion (${mode})`);
+      if (native) {
+        assert.equal(doneGroupToggle.props['data-k0-key'], liveGroupKey, 'NativeK0 toolGroup key stays stable across live->done');
+        assert.equal(doneGroupToggle.props['data-k0-mounts'], 1, 'NativeK0 toolGroup does not remount on completion');
+      }
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), null);
+      click(doneGroupToggle);
+      tree = render();
+      const doneList = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+      assert.ok(doneList);
+      toggle = ui.find(doneList, 'agy-subws-thinking-toggle-0-0');
+      assert.equal(toggle.props['aria-expanded'], false, `thinking stays collapsed inside expanded group after completion (${mode})`);
+      assert.equal(ui.find(doneList, 'agy-subws-thinking-body-0-0'), null);
+      click(toggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true, `manual expand works after completion (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Planning file reads');
+      cleanup();
+    }
+
+    // (a2) Active thinking auto-collapses when answer text starts streaming with phase: 'answering'
+    {
+      let session = {
+        sessionId: 'sub_think_answer_finish',
+        role: 'Answer Finish Worker',
+        status: 'running',
+        phase: 'thinking',
+        turns: [{
+          id: 't-ans',
+          status: 'running',
+          steps: [{ startedAt: 1000, thinking: 'Drafting summary' }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true, `starts expanded (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Drafting summary');
+
+      session = {
+        ...session,
+        phase: 'answering',
+        turns: [{
+          id: 't-ans',
+          status: 'running',
+          steps: [{ startedAt: 1000, thinking: 'Drafting summary' }],
+          finalText: 'Streaming answer text...'
+        }]
+      };
+      tree = await syncAndRender();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], false, `auto-collapses when answering starts (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-thinking-body-0-0'), null);
+
+      click(ui.find(tree, 'agy-subws-thinking-toggle-0-0'));
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true, `manual expand works after answering starts (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Drafting summary');
+      cleanup();
+    }
+
+    // (a3) Active thinking auto-collapses directly on turn completion and can be manually expanded
+    {
+      let session = {
+        sessionId: 'sub_think_turn_complete',
+        role: 'Complete Finish Worker',
+        status: 'running',
+        phase: 'thinking',
+        turns: [{
+          id: 't-done',
+          status: 'running',
+          steps: [{ startedAt: 1000, thinking: 'Final verification thought' }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true, `starts expanded before completion (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Final verification thought');
+
+      session = {
+        ...session,
+        status: 'completed',
+        phase: 'completed',
+        turns: [{
+          id: 't-done',
+          status: 'completed',
+          steps: [{ startedAt: 1000, thinking: 'Final verification thought' }]
+        }]
+      };
+      tree = await syncAndRender();
+      const toggle = ui.find(tree, 'agy-subws-thinking-toggle-0-0');
+      assert.equal(toggle.props['aria-expanded'], false, `auto-collapses on turn completion (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-thinking-body-0-0'), null);
+      click(toggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Final verification thought');
+      cleanup();
+    }
+
+    // (b1) Multi-step running turn with earlier finalText keeps trailing pure-thinking inside active tool group expanded during phase:'thinking', then auto-collapses on phase:'answering'
+    {
+      let session = {
+        sessionId: 'sub_think_multi_group',
+        role: 'Multi Step Group Worker',
+        status: 'running',
+        phase: 'thinking',
+        turns: [{
+          id: 't-multi-group',
+          status: 'running',
+          finalText: 'Earlier intermediate delta text',
+          steps: [
+            { startedAt: 1000, toolCalls: [{ name: 'read_file', ok: true }] },
+            { startedAt: 1200, thinking: 'Second reasoning wave' }
+          ]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      const list = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+      assert.ok(list, `tool group stays expanded for active trailing thinking despite earlier finalText (${mode})`);
+      const liveToggle = ui.find(list, 'agy-subws-thinking-toggle-0-1');
+      assert.equal(liveToggle.props['aria-expanded'], true, `trailing thinking inside tool group starts expanded (${mode})`);
+      assert.equal(ui.collectText(ui.find(list, 'agy-subws-thinking-body-0-1')), 'Second reasoning wave');
+
+      session = {
+        ...session,
+        phase: 'answering',
+        turns: [{
+          ...session.turns[0],
+          finalText: 'Earlier intermediate delta text\nFinal answer text'
+        }]
+      };
+      tree = await syncAndRender();
+      const doneGroupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      assert.equal(doneGroupToggle.props['aria-expanded'], false, `outer toolGroup auto-collapses when phase switches to answering (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), null);
+      click(doneGroupToggle);
+      tree = render();
+      const doneToggle = ui.find(tree, 'agy-subws-thinking-toggle-0-1');
+      assert.equal(doneToggle.props['aria-expanded'], false, `trailing thinking auto-collapses when phase switches to answering (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-thinking-body-0-1'), null);
+      click(doneToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-1').props['aria-expanded'], true, `trailing thinking expands manually after answering starts (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-1')), 'Second reasoning wave');
+      cleanup();
+    }
+
+    // (b2) Multi-step running turn with earlier finalText and top-level trailing pure-thinking expands during phase:'thinking' and auto-collapses on turn completion
+    {
+      let session = {
+        sessionId: 'sub_think_multi_top',
+        role: 'Multi Step Top Worker',
+        status: 'running',
+        phase: 'thinking',
+        turns: [{
+          id: 't-multi-top',
+          status: 'running',
+          finalText: 'Earlier intermediate delta text',
+          steps: [
+            { startedAt: 1000, text: 'Intermediate note' },
+            { startedAt: 1200, thinking: 'Follow-up top-level reasoning' }
+          ]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-1').props['aria-expanded'], true, `top-level trailing thinking starts expanded despite earlier finalText (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-1')), 'Follow-up top-level reasoning');
+
+      session = {
+        ...session,
+        status: 'completed',
+        phase: 'completed',
+        turns: [{
+          ...session.turns[0],
+          status: 'completed'
+        }]
+      };
+      tree = await syncAndRender();
+      const doneToggle = ui.find(tree, 'agy-subws-thinking-toggle-0-1');
+      assert.equal(doneToggle.props['aria-expanded'], false, `top-level trailing thinking auto-collapses on turn completion (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-thinking-body-0-1'), null);
+      click(doneToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-1').props['aria-expanded'], true, `top-level trailing thinking can be manually expanded after completion (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-1')), 'Follow-up top-level reasoning');
+      cleanup();
+    }
+  }
+});
+
+test('Subagent workspace tool groups and running tool calls auto-expand while live and auto-collapse when finished across NativeK0 and details', async () => {
+  const click = node => node.props.onClick({ preventDefault() {} });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const createStatefulHarness = (native, getSession) => {
+    const nativeGroups = new Map();
+    const effects = [];
+    let queued = [];
+    const intervals = new Map();
+    let nextTimerId = 1;
+    const MockK0 = ({ key, dataTestId, defaultExpanded, isActive, trigger, children }) => {
+      let group = nativeGroups.get(dataTestId);
+      const nextActive = Boolean(isActive);
+      if (!group || group.key !== key) {
+        group = { key, open: Boolean(defaultExpanded), lastActive: nextActive, mounts: (group?.mounts || 0) + 1 };
+        nativeGroups.set(dataTestId, group);
+      } else if (nextActive !== group.lastActive) {
+        group.lastActive = nextActive;
+        group.open = nextActive;
+      }
+      return {
+        type: 'native-k0',
+        props: {
+          'data-testid': dataTestId,
+          'data-k0-key': key,
+          'data-k0-mounts': group.mounts,
+          'aria-expanded': group.open,
+          isActive,
+          onClick: () => { group.open = !group.open; }
+        },
+        children: [trigger(group.open), group.open && children]
+      };
+    };
+    const buildList = () => {
+      const s = getSession();
+      return s.status === 'running' ? { active: [s], recent: [] } : { active: [], recent: [s] };
+    };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      ...(native ? { bindings: { k0: MockK0 }, k0: MockK0 } : {}),
+      useEffect: (effect, deps) => queued.push({ effect, deps }),
+      setInterval: fn => {
+        const id = nextTimerId++;
+        intervals.set(id, fn);
+        return id;
+      },
+      clearInterval: id => intervals.delete(id),
+      externalWorkers: buildList,
+      externalWorkerDetail: () => getSession(),
+      getExternalWorkerStatus: async () => ({ ok: true, ...buildList() }),
+      getExternalWorkerDetail: async () => ({ ok: true, session: getSession() })
+    });
+    const flushEffects = () => {
+      queued.forEach(({ effect, deps }, i) => {
+        const prev = effects[i];
+        if (deps && prev?.deps?.length === deps.length && deps.every((dep, j) => Object.is(dep, prev.deps[j]))) return;
+        prev?.cleanup?.();
+        effects[i] = { deps, cleanup: effect() };
+      });
+      queued = [];
+    };
+    const render = () => {
+      const tree = ui.renderSubagentWorkspace({ initialSessionId: getSession().sessionId });
+      flushEffects();
+      return tree;
+    };
+    const syncAndRender = async () => {
+      await tick();
+      for (const fn of [...intervals.values()]) fn();
+      await tick();
+      await tick();
+      return render();
+    };
+    const cleanup = () => {
+      effects.forEach(entry => entry?.cleanup?.());
+      intervals.clear();
+      ui.unmountComponent('subagent-workspace');
+    };
+    return { ui, render, syncAndRender, cleanup };
+  };
+
+  for (const native of [true, false]) {
+    const mode = native ? 'NativeK0' : 'details';
+
+    // (a1) Active tool group (探索文件 / 运行命令) starts expanded while live, isolates live manual toggles, auto-collapses when tools finish + answering starts, and can be manually expanded afterward
+    {
+      let session = {
+        sessionId: 'sub_tg_answer_finish',
+        role: 'Tool Group Answer Worker',
+        status: 'running',
+        phase: 'tool',
+        turns: [{
+          id: 't-tg-ans',
+          status: 'running',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [
+              { name: 'read_file', path: 'lib/native-panels.js', status: 'running', ok: null },
+              { name: 'run_command', args: { command: 'npm test' }, status: 'running', ok: null }
+            ]
+          }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      let groupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      assert.equal(groupToggle.props['aria-expanded'], true, `live tool group starts expanded (${mode})`);
+      assert.ok(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), `live tool group list visible (${mode})`);
+
+      // Toggle off then back on while live to ensure live manual state does not leak into done state
+      click(groupToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], false, `manual collapse works while live (${mode})`);
+      click(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0'));
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], true, `re-expanded while live (${mode})`);
+
+      // Tools complete + answer text starts -> tool group auto-collapses
+      session = {
+        ...session,
+        phase: 'answering',
+        turns: [{
+          id: 't-tg-ans',
+          status: 'running',
+          finalText: 'All checks passed, summarizing results...',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [
+              { name: 'read_file', path: 'lib/native-panels.js', status: 'completed', ok: true },
+              { name: 'run_command', args: { command: 'npm test' }, status: 'completed', ok: true }
+            ]
+          }]
+        }]
+      };
+      tree = await syncAndRender();
+      groupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      assert.equal(groupToggle.props['aria-expanded'], false, `tool group auto-collapses when answering starts (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), null, `tool group list hidden when answering starts (${mode})`);
+
+      // Manual expand works after collapsing into done phase
+      click(groupToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], true, `manual expand works after answering starts (${mode})`);
+      assert.ok(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'));
+      cleanup();
+    }
+
+    // (a2) Active tool group auto-collapses directly on turn completion and can be manually expanded afterward
+    {
+      let session = {
+        sessionId: 'sub_tg_turn_complete',
+        role: 'Tool Group Complete Worker',
+        status: 'running',
+        phase: 'tool',
+        turns: [{
+          id: 't-tg-done',
+          status: 'running',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [{ name: 'read_file', path: 'README.md', status: 'running', ok: null }]
+          }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], true, `starts expanded before turn completion (${mode})`);
+
+      session = {
+        ...session,
+        status: 'completed',
+        phase: 'completed',
+        turns: [{
+          id: 't-tg-done',
+          status: 'completed',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [{ name: 'read_file', path: 'README.md', status: 'completed', ok: true }]
+          }]
+        }]
+      };
+      tree = await syncAndRender();
+      const doneToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      assert.equal(doneToggle.props['aria-expanded'], false, `tool group auto-collapses on turn completion (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), null);
+
+      click(doneToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], true, `manual expand works after turn completion (${mode})`);
+      assert.ok(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'));
+      cleanup();
+    }
+
+    // (b) Running individual tool call with args/output starts expanded and auto-collapses as soon as it completes even while the turn is still running
+    {
+      let session = {
+        sessionId: 'sub_tc_live_to_done',
+        role: 'Tool Call Lifecycle Worker',
+        status: 'running',
+        phase: 'tool',
+        turns: [{
+          id: 't-tc',
+          status: 'running',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [
+              { name: 'run_command', args: { command: 'node --test' }, output: 'running suite...', status: 'running', ok: null }
+            ]
+          }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      let toolToggle = ui.find(tree, 'agy-subws-tool-toggle-0-0-0');
+      const liveToolKey = toolToggle.props['data-k0-key'];
+      assert.equal(toolToggle.props['aria-expanded'], true, `running tool call starts expanded (${mode})`);
+      assert.ok(ui.collectText(ui.find(tree, 'agy-subws-tool-detail-0-0-0')).includes('running suite...'), `running tool detail visible (${mode})`);
+
+      // Toggle off then back on while live to verify live toggle does not leak into done phase
+      click(toolToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-toggle-0-0-0').props['aria-expanded'], false, `running tool call can be manually collapsed (${mode})`);
+      click(ui.find(tree, 'agy-subws-tool-toggle-0-0-0'));
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-toggle-0-0-0').props['aria-expanded'], true, `running tool call re-expanded while live (${mode})`);
+
+      // First tool call completes while a second tool call starts running -> first auto-collapses while turn & group remain running
+      session = {
+        ...session,
+        turns: [{
+          id: 't-tc',
+          status: 'running',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [
+              { name: 'run_command', args: { command: 'node --test' }, output: 'all tests passed', status: 'completed', ok: true },
+              { name: 'read_file', args: { path: 'lib/native-panels.js' }, status: 'running', ok: null }
+            ]
+          }]
+        }]
+      };
+      tree = await syncAndRender();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], true, `tool group stays expanded while next tool runs (${mode})`);
+      const doneToolToggle = ui.find(tree, 'agy-subws-tool-toggle-0-0-0');
+      assert.equal(doneToolToggle.props['aria-expanded'], false, `completed tool call auto-collapses while turn is still running (${mode})`);
+      if (native) {
+        assert.equal(doneToolToggle.props['data-k0-key'], liveToolKey, 'NativeK0 tool call key stays stable across live->done');
+        assert.equal(doneToolToggle.props['data-k0-mounts'], 1, 'NativeK0 tool call does not remount on completion');
+      }
+      assert.equal(ui.find(tree, 'agy-subws-tool-detail-0-0-0'), null, `completed tool detail hidden after auto-collapse (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-tool-toggle-0-0-1').props['aria-expanded'], true, `next running tool call starts expanded (${mode})`);
+      assert.ok(ui.collectText(ui.find(tree, 'agy-subws-tool-detail-0-0-1')).includes('lib/native-panels.js'));
+
+      // Manual expand still works on the completed tool call
+      click(doneToolToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-toggle-0-0-0').props['aria-expanded'], true, `completed tool call can be manually expanded (${mode})`);
+      assert.ok(ui.collectText(ui.find(tree, 'agy-subws-tool-detail-0-0-0')).includes('all tests passed'));
+      cleanup();
+    }
+
+    // (c) Multi-step turn with pre-existing finalText keeps trailing running tool group expanded during phase:'tool' / running tool calls and auto-collapses once finished
+    {
+      let session = {
+        sessionId: 'sub_tg_multi_final',
+        role: 'Multi Step Tool Worker',
+        status: 'running',
+        phase: 'tool',
+        turns: [{
+          id: 't-tg-multi',
+          status: 'running',
+          finalText: 'Earlier intermediate summary text',
+          steps: [
+            { startedAt: 1000, text: 'Initial note' },
+            { startedAt: 1200, toolCalls: [{ name: 'run_command', args: { command: 'git status' }, status: 'running', ok: null }] }
+          ]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-1').props['aria-expanded'], true, `trailing tool group stays expanded during phase:tool despite earlier finalText (${mode})`);
+      assert.ok(ui.find(tree, 'agy-subws-tool-group-list-0-tg-1'));
+
+      // Even if phase shifts before tool finishes, a still-running tool call keeps the trailing tool group expanded
+      session = {
+        ...session,
+        phase: 'running'
+      };
+      tree = await syncAndRender();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-1').props['aria-expanded'], true, `trailing tool group stays expanded while tool call is running despite earlier finalText (${mode})`);
+
+      // Once tool finishes and phase moves to answering, trailing tool group auto-collapses
+      session = {
+        ...session,
+        phase: 'answering',
+        turns: [{
+          ...session.turns[0],
+          finalText: 'Earlier intermediate summary text\nFinal verified answer',
+          steps: [
+            { startedAt: 1000, text: 'Initial note' },
+            { startedAt: 1200, toolCalls: [{ name: 'run_command', args: { command: 'git status' }, output: 'clean', status: 'completed', ok: true }] }
+          ]
+        }]
+      };
+      tree = await syncAndRender();
+      const doneToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-1');
+      assert.equal(doneToggle.props['aria-expanded'], false, `trailing tool group auto-collapses once finished (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-1'), null);
+
+      click(doneToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-1').props['aria-expanded'], true, `trailing tool group can be manually expanded after auto-collapse (${mode})`);
+      assert.ok(ui.find(tree, 'agy-subws-tool-group-list-0-tg-1'));
+      cleanup();
+    }
+  }
+});
+
+test('Subagent workspace consolidates continuous thinking and tool workflow into one collapsible group and splits around assistant text', async () => {
+  const click = node => node.props.onClick({ preventDefault() {} });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const listGroupToggles = (ui, root) => ui.findAll(
+    root,
+    n => String(n?.props?.['data-testid'] || '').startsWith('agy-subws-tool-group-toggle-')
+  );
+  const listThinkingToggles = (ui, root) => ui.findAll(
+    root,
+    n => String(n?.props?.['data-testid'] || '').startsWith('agy-subws-thinking-toggle-')
+  );
+
+  // 1. Live intermediate thinking after tools + final completed workflow consolidation
+  {
+    let session = {
+      sessionId: 'sub_unified_workflow',
+      role: 'Unified Workflow Worker',
+      status: 'running',
+      phase: 'thinking',
+      turns: [{
+        id: 't-unified',
+        status: 'running',
+        steps: [
+          { startedAt: 1000, thinking: 'Thinking 1: inspect files' },
+          { startedAt: 1100, toolCalls: [{ name: 'read_file', path: 'lib/native-panels.js', ok: true, args: { path: 'lib/native-panels.js' }, output: 'ok' }] },
+          { startedAt: 1200, thinking: 'Thinking 2: prepare test run' },
+          { startedAt: 1300, toolCalls: [{ name: 'run_command', args: { command: 'npm test' }, ok: true, output: 'pass' }] },
+          { startedAt: 1400, thinking: 'Thinking 3: analyze test output' }
+        ]
+      }]
+    };
+    const effects = [];
+    let queued = [];
+    const intervals = new Map();
+    let nextTimerId = 1;
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      useEffect: (effect, deps) => queued.push({ effect, deps }),
+      setInterval: fn => {
+        const id = nextTimerId++;
+        intervals.set(id, fn);
+        return id;
+      },
+      clearInterval: id => intervals.delete(id),
+      externalWorkers: () => (session.status === 'running' ? { active: [session], recent: [] } : { active: [], recent: [session] }),
+      externalWorkerDetail: () => session,
+      getExternalWorkerStatus: async () => ({ ok: true, ...(session.status === 'running' ? { active: [session], recent: [] } : { active: [], recent: [session] }) }),
+      getExternalWorkerDetail: async () => ({ ok: true, session })
+    });
+    const flushEffects = () => {
+      queued.forEach(({ effect, deps }, i) => {
+        const prev = effects[i];
+        if (deps && prev?.deps?.length === deps.length && deps.every((dep, j) => Object.is(dep, prev.deps[j]))) return;
+        prev?.cleanup?.();
+        effects[i] = { deps, cleanup: effect() };
+      });
+      queued = [];
+    };
+    const render = () => {
+      const tree = ui.renderSubagentWorkspace({ initialSessionId: session.sessionId });
+      flushEffects();
+      return tree;
+    };
+    const syncAndRender = async () => {
+      await tick();
+      for (const fn of [...intervals.values()]) fn();
+      await tick();
+      await tick();
+      return render();
+    };
+
+    // (a) While running during intermediate thinking after tools
+    let tree = render();
+    const liveGroups = listGroupToggles(ui, tree);
+    assert.equal(liveGroups.length, 1, 'live workflow renders in a single toolGroup');
+    assert.equal(liveGroups[0].props['data-testid'], 'agy-subws-tool-group-toggle-0-tg-0');
+    assert.equal(liveGroups[0].props['aria-expanded'], true, 'live toolGroup starts expanded');
+    assert.ok(ui.collectText(liveGroups[0]).includes('正在思考'), `Expected 正在思考 outer label when trailing thinking is active, got: ${ui.collectText(liveGroups[0])}`);
+
+    const liveList = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+    assert.ok(liveList);
+    assert.equal(ui.find(liveList, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], false, 'earlier thinking1 is collapsed');
+    assert.equal(ui.find(liveList, 'agy-subws-thinking-toggle-0-2').props['aria-expanded'], false, 'earlier thinking2 is collapsed');
+    assert.equal(ui.find(liveList, 'agy-subws-thinking-toggle-0-4').props['aria-expanded'], true, 'trailing active thinking3 is expanded');
+    assert.equal(ui.collectText(ui.find(liveList, 'agy-subws-thinking-body-0-4')), 'Thinking 3: analyze test output');
+
+    // (b) Completed workflow collapses into 1 single top-level toolGroup row
+    session = {
+      ...session,
+      status: 'completed',
+      phase: 'completed',
+      turns: [{
+        id: 't-unified',
+        status: 'completed',
+        finalText: 'All done cleanly.',
+        steps: [
+          ...session.turns[0].steps,
+          { startedAt: 1500, toolCalls: [{ name: 'edit_file', path: 'lib/native-panels.js', ok: true, args: { path: 'lib/native-panels.js' }, output: 'edited' }] },
+          { startedAt: 1600, thinking: 'Thinking 4: final check' }
+        ]
+      }]
+    };
+    tree = await syncAndRender();
+    const doneGroups = listGroupToggles(ui, tree);
+    assert.equal(doneGroups.length, 1, 'completed workflow collapses into 1 top-level toolGroup');
+    assert.equal(doneGroups[0].props['aria-expanded'], false, 'completed toolGroup starts collapsed');
+    assert.ok(ui.collectText(doneGroups[0]).includes('已探索 1 个文件，运行 1 条命令，编辑 1 个文件'), `Unexpected completed summary: ${ui.collectText(doneGroups[0])}`);
+    assert.equal(listThinkingToggles(ui, tree).length, 0, 'zero stray top-level thinking rows when collapsed');
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-final-0')), 'All done cleanly.');
+
+    click(doneGroups[0]);
+    tree = render();
+    const expandedList = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+    assert.ok(expandedList);
+    const expectedOrder = [
+      'agy-subws-thinking-toggle-0-0',
+      'agy-subws-tool-0-1-0',
+      'agy-subws-thinking-toggle-0-2',
+      'agy-subws-tool-0-3-0',
+      'agy-subws-thinking-toggle-0-4',
+      'agy-subws-tool-0-5-0',
+      'agy-subws-thinking-toggle-0-6'
+    ];
+    const actualOrder = ui.findAll(
+      expandedList,
+      n => expectedOrder.includes(n?.props?.['data-testid'])
+    ).map(n => n.props['data-testid']);
+    assert.deepEqual(actualOrder, expectedOrder, 'all 4 thinking nodes and 3 tool calls appear in chronological order');
+
+    for (const [tid, expectedBody] of [
+      ['0-0', 'Thinking 1: inspect files'],
+      ['0-2', 'Thinking 2: prepare test run'],
+      ['0-4', 'Thinking 3: analyze test output'],
+      ['0-6', 'Thinking 4: final check']
+    ]) {
+      const thToggle = ui.find(tree, `agy-subws-thinking-toggle-${tid}`);
+      assert.equal(thToggle.props['aria-expanded'], false, `thinking ${tid} starts collapsed inside expanded group`);
+      click(thToggle);
+      tree = render();
+      assert.equal(ui.find(tree, `agy-subws-thinking-toggle-${tid}`).props['aria-expanded'], true);
+      assert.equal(ui.collectText(ui.find(tree, `agy-subws-thinking-body-${tid}`)), expectedBody);
+    }
+
+    effects.forEach(entry => entry?.cleanup?.());
+    intervals.clear();
+    ui.unmountComponent('subagent-workspace');
+  }
+
+  // 2. Intermediate assistant step.text cleanly splits workflow into two tool groups
+  {
+    const worker = { sessionId: 'sub_split_around_text', role: 'Split Around Text Worker', status: 'completed' };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [worker] }),
+      externalWorkerDetail: () => ({
+        ...worker,
+        turns: [{
+          id: 't-split-text',
+          status: 'completed',
+          steps: [
+            { startedAt: 1000, thinking: 'First phase thinking' },
+            { startedAt: 1100, toolCalls: [{ name: 'read_file', path: 'a.js', ok: true }] },
+            { startedAt: 1200, text: 'Intermediate assistant update' },
+            { startedAt: 1300, thinking: 'Second phase thinking' },
+            { startedAt: 1400, toolCalls: [{ name: 'edit_file', path: 'a.js', ok: true }] },
+            { startedAt: 1500, text: 'Final assistant reply' }
+          ]
+        }]
+      })
+    });
+    const tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    const groups = listGroupToggles(ui, tree);
+    assert.deepEqual(
+      groups.map(g => g.props['data-testid']),
+      ['agy-subws-tool-group-toggle-0-tg-0', 'agy-subws-tool-group-toggle-0-tg-3'],
+      'intermediate assistant step.text splits workflow into two tool groups'
+    );
+    assert.ok(ui.collectText(groups[0]).includes('已探索 1 个文件'));
+    assert.ok(ui.collectText(groups[1]).includes('已编辑 1 个文件'));
+    assert.equal(listThinkingToggles(ui, tree).length, 0, 'both groups keep their thinking collapsed inside');
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-step-text-0-2')), 'Intermediate assistant update');
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-step-text-0-5')), 'Final assistant reply');
     ui.unmountComponent('subagent-workspace');
   }
 });
@@ -10857,4 +11845,311 @@ test('accountSupportsModel and rankAutoSwitchCandidates allow paid accounts wher
     }).map(r => r.acct.id),
     ['pro-shared-argon']
   );
+});
+
+test('SubagentWorkspaceView aligns live and completed thinking, toolGroup, and bottom status durations with Antigravity native UI', () => {
+  const MockK0 = props => {
+    const trig = typeof props.trigger === 'function' ? props.trigger(Boolean(props.isActive)) : props.trigger;
+    return { type: 'native-k0', props: { 'data-testid': props.dataTestId, isActive: props.isActive }, children: [trig, ...(props.children || [])] };
+  };
+
+  // 1. Live thinking renders concise '正在思考' + thinking-elapsed in both NativeK0 and <details>
+  {
+    const nowTs = Date.now();
+    const liveWorker = {
+      sessionId: 'sub_live_think_dur',
+      role: 'Live Thinker',
+      status: 'running',
+      phase: 'thinking',
+      startedAt: nowTs - 13_500,
+      turns: [{
+        id: 't-live-think',
+        status: 'running',
+        startedAt: nowTs - 13_500,
+        steps: [{ index: 0, startedAt: nowTs - 13_500, thinking: 'Inspecting workspace state' }]
+      }]
+    };
+
+    const uiK0 = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      bindings: { k0: MockK0 },
+      k0: MockK0,
+      externalWorkers: () => ({ active: [liveWorker], recent: [] }),
+      externalWorkerDetail: () => liveWorker
+    });
+    const k0Tree = uiK0.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId, mode: 'docked' });
+    const k0Toggle = uiK0.find(k0Tree, 'agy-subws-thinking-toggle-0-0');
+    assert.ok(k0Toggle);
+    assert.ok(uiK0.collectText(k0Toggle).includes('正在思考'));
+    assert.equal(uiK0.collectText(k0Toggle).includes('正在思考…'), false);
+    const k0ThinkElapsed = uiK0.find(k0Toggle, 'thinking-elapsed');
+    assert.ok(k0ThinkElapsed, 'NativeK0 live thinking must render thinking-elapsed');
+    assert.match(uiK0.collectText(k0ThinkElapsed), /^1[34]s$/);
+
+    const uiDetails = createPanelHarness(null, { enabled: true, language: 'en', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [liveWorker], recent: [] }),
+      externalWorkerDetail: () => liveWorker
+    });
+    const detailsTree = uiDetails.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId });
+    const detailsToggle = uiDetails.find(detailsTree, 'agy-subws-thinking-toggle-0-0');
+    assert.ok(detailsToggle);
+    assert.ok(uiDetails.collectText(detailsToggle).includes('Thinking'));
+    assert.equal(uiDetails.collectText(detailsToggle).includes('Thinking…'), false);
+    const detailsThinkElapsed = uiDetails.find(detailsToggle, 'thinking-elapsed');
+    assert.ok(detailsThinkElapsed, '<details> live thinking must render thinking-elapsed');
+    assert.match(uiDetails.collectText(detailsThinkElapsed), /^1[34]s$/);
+
+    // Redundant bottom live status is suppressed when an active thinking node is already on the timeline
+    assert.equal(uiDetails.find(detailsTree, 'agy-subws-live-status'), null, 'Bottom live status must not duplicate active timeline thinking node');
+    assert.equal(uiK0.find(k0Tree, 'agy-subws-live-status'), null, 'NativeK0 bottom live status must not duplicate active timeline thinking node');
+    assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(uiDetails.collectText(detailsTree)), false);
+  }
+
+  // 2. Completed single-chunk thinking infers duration from next step / turn.finishedAt, supports >=60s format, and avoids inflating mixed thinking+toolCalls step
+  {
+    const doneThinkWorker = {
+      sessionId: 'sub_done_think_infer',
+      role: 'Completed Thinker',
+      status: 'completed',
+      phase: 'completed',
+      turns: [{
+        id: 't-done-think',
+        status: 'completed',
+        startedAt: 100_000,
+        finishedAt: 225_000,
+        steps: [
+          { startedAt: 100_000, thinking: 'Single chunk short think' },
+          { startedAt: 108_000, text: 'Intermediate reply' },
+          { startedAt: 110_000, thinking: 'Mixed step thinking', toolCalls: [{ name: 'read_file', path: 'a.js', ok: true }] },
+          { startedAt: 140_000, text: 'After tool reply' },
+          { startedAt: 150_000, thinking: 'Long final thinking' }
+        ]
+      }]
+    };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [doneThinkWorker] }),
+      externalWorkerDetail: () => doneThinkWorker
+    });
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: doneThinkWorker.sessionId });
+    assert.ok(ui.collectText(ui.find(tree, 'agy-subws-thinking-toggle-0-0')).includes('思考了 8 秒'), 'Single-chunk thinking infers 8s from next step startedAt');
+    assert.ok(ui.collectText(ui.find(tree, 'agy-subws-thinking-toggle-0-4')).includes('思考了 1m 15s'), 'Final single-chunk thinking >= 60s infers 1m 15s from turn.finishedAt');
+
+    const groupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-2');
+    assert.ok(groupToggle);
+    assert.equal(ui.collectText(ui.find(groupToggle, 'tool-group-elapsed')), '30s', 'Tool group flushed by subsequent step.text infers 30s');
+    groupToggle.props.onClick({ preventDefault() {} });
+    tree = ui.renderSubagentWorkspace({ initialSessionId: doneThinkWorker.sessionId });
+    const mixedThinkToggle = ui.find(tree, 'agy-subws-thinking-toggle-0-2');
+    assert.equal(ui.collectText(mixedThinkToggle).trim(), '思考过程', 'Mixed thinking+toolCalls step with thinkingDurationMs=0 must not inflate from next step');
+  }
+
+  // 3. Completed toolGroup shows total elapsed (1m 43s from span, and item duration sum fallback when timestamps absent)
+  {
+    const spanGroupWorker = {
+      sessionId: 'sub_done_tg_span',
+      role: 'Span Group Worker',
+      status: 'completed',
+      turns: [{
+        id: 't-tg-span',
+        status: 'completed',
+        startedAt: 100_000,
+        finishedAt: 203_000,
+        steps: [
+          { startedAt: 100_000, thinking: 'First phase' },
+          { startedAt: 120_000, toolCalls: [{ name: 'read_file', path: 'lib/native-panels.js', ok: true }] }
+        ]
+      }]
+    };
+    const uiSpan = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [spanGroupWorker] }),
+      externalWorkerDetail: () => spanGroupWorker
+    });
+    const spanTree = uiSpan.renderSubagentWorkspace({ initialSessionId: spanGroupWorker.sessionId });
+    const spanGroup = uiSpan.find(spanTree, 'agy-subws-tool-group-toggle-0-tg-0');
+    assert.equal(uiSpan.collectText(uiSpan.find(spanGroup, 'tool-group-elapsed')), '1m 43s');
+    assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(uiSpan.collectText(spanGroup)), false);
+
+    const sumGroupWorker = {
+      sessionId: 'sub_done_tg_sum',
+      role: 'Sum Group Worker',
+      status: 'completed',
+      turns: [{
+        id: 't-tg-sum',
+        status: 'completed',
+        steps: [
+          { thinking: 'Think without timestamp', thinkingDurationMs: 2500 },
+          { toolCalls: [{ name: 'run_command', durationMs: 1800, ok: true }, { name: 'edit_file', path: 'a.js', durationMs: 1200, ok: true }] }
+        ]
+      }]
+    };
+    const uiSum = createPanelHarness(null, { enabled: true, language: 'en', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [sumGroupWorker] }),
+      externalWorkerDetail: () => sumGroupWorker
+    });
+    const sumTree = uiSum.renderSubagentWorkspace({ initialSessionId: sumGroupWorker.sessionId });
+    const sumGroup = uiSum.find(sumTree, 'agy-subws-tool-group-toggle-0-tg-0');
+    assert.equal(uiSum.collectText(uiSum.find(sumGroup, 'tool-group-elapsed')), '5s');
+    assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(uiSum.collectText(sumGroup)), false);
+  }
+
+  // 4. Bottom live status omits agy-subws-live-elapsed when no startedAt is present, supports session.runStartedAt fallback, and hides when switching to a session with a live toolGroup
+  {
+    const nowTs = Date.now();
+    let liveWorker = {
+      sessionId: 'sub_live_status_fallback',
+      role: 'Status Worker',
+      status: 'running',
+      phase: 'tool',
+      turns: [{ prompt: 'No timestamps', steps: [] }]
+    };
+    const liveToolWorker = {
+      sessionId: 'sub_live_tool_step',
+      role: 'Live Tool Worker',
+      status: 'running',
+      phase: 'tool',
+      turns: [{
+        id: 't-live-tool',
+        prompt: 'Inspect file',
+        status: 'running',
+        steps: [{ startedAt: nowTs - 2000, toolCalls: [{ name: 'read_file', path: 'lib/native-panels.js', status: 'running', ok: null }] }]
+      }]
+    };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [liveWorker, liveToolWorker], recent: [] }),
+      externalWorkerDetail: id => (id === liveToolWorker.sessionId ? liveToolWorker : liveWorker)
+    });
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId });
+    assert.equal(ui.find(tree, 'agy-subws-live-elapsed'), null);
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-live-status')).trim(), '正在执行工具…');
+
+    liveWorker = { ...liveWorker, runStartedAt: nowTs - 7_500 };
+    ui.unmountComponent('subagent-workspace');
+    tree = ui.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId });
+    const elapsedEl = ui.find(tree, 'agy-subws-live-elapsed');
+    assert.ok(elapsedEl);
+    assert.match(ui.collectText(elapsedEl), /^[78]s$/);
+    assert.ok(ui.find(tree, 'agy-subws-live-status'));
+
+    // Switching from a session with steps: [] (shows agy-subws-live-status) to a session with a live toolGroup hides agy-subws-live-status
+    ui.find(tree, 'agy-subws-side-row-sub_live_tool_step').props.onClick();
+    tree = ui.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId });
+    assert.ok(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0'));
+    assert.equal(ui.find(tree, 'agy-subws-live-status'), null, 'Bottom live status hides once timeline shows an active toolGroup');
+  }
+});
+
+test('Subagent tool groups and rows replicate native main-UI counted summaries, natural-language verbs, Markdown badge, line ranges, exit codes, and running progressives', () => {
+  // 1. Completed session with OMP short names (read, glob, grep, bash, edit, write) + AGY read_file + failed command
+  const doneWorker = {
+    sessionId: 'sub_native_tool_rows_done',
+    role: 'Native Row Polish Worker',
+    status: 'completed',
+    turns: [{
+      id: 't-done-polish',
+      status: 'completed',
+      steps: [{
+        startedAt: 1000,
+        toolCalls: [
+          { name: 'read_file', args: { Path: 'docs/GEMINI.md', StartLine: 1, EndLine: 56 }, ok: true, durationMs: 120 },
+          { name: 'read', args: { path: 'src/app.js', offset: 10, limit: 21 }, ok: true, durationMs: 90 },
+          { name: 'glob', args: { pattern: '*.mjs', path: 'lib' }, ok: true, durationMs: 80 },
+          { name: 'grep', args: { query: 'renderToolCall', path: 'lib/native-panels.js' }, ok: true, durationMs: 110 },
+          { name: 'bash', args: { command: 'pwsh.exe -Command "npm test"' }, summary: 'exit 1', ok: false, durationMs: 1500 },
+          { name: 'edit', args: { file_path: 'src/app.js', start_line: 12, end_line: 20 }, added: 4, removed: 2, ok: true, durationMs: 60 },
+          { name: 'write', args: { target_file: 'notes/CHANGELOG.md' }, added: 15, removed: 0, ok: true, durationMs: 50 }
+        ]
+      }]
+    }]
+  };
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    externalWorkers: () => ({ active: [], recent: [doneWorker] }),
+    externalWorkerDetail: () => doneWorker
+  });
+  let tree = ui.renderSubagentWorkspace({ initialSessionId: doneWorker.sessionId });
+  const groupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+  const groupText = ui.collectText(groupToggle);
+  assert.ok(groupText.includes('已探索 4 个文件，运行 1 条命令，编辑 2 个文件'), `Unexpected OMP counted group label: ${groupText}`);
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(groupText), false);
+
+  groupToggle.props.onClick({ preventDefault() {} });
+  tree = ui.renderSubagentWorkspace({ initialSessionId: doneWorker.sessionId });
+  const list = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+  assert.ok(list);
+
+  // read_file on GEMINI.md with StartLine/EndLine -> 已分析 + M↓ markdown SVG + GEMINI.md + #L1-56
+  const mdRow = ui.find(list, 'agy-subws-tool-0-0-0');
+  assert.equal(mdRow.props['data-tool-name'], 'read_file');
+  const mdRowText = ui.collectText(mdRow);
+  assert.ok(mdRowText.includes('已分析'));
+  assert.ok(mdRowText.includes('GEMINI.md'));
+  assert.ok(mdRowText.includes('#L1-56'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(mdRowText), false);
+  const mdSvg = ui.findAll(mdRow, n => n.type === 'svg' && n.props?.['data-icon'] === 'markdown');
+  assert.equal(mdSvg.length, 1, 'Markdown file renders compact M↓ SVG icon');
+
+  // OMP read with offset/limit -> 已分析 + app.js + #L10-30
+  const ompReadRow = ui.find(list, 'agy-subws-tool-0-0-1');
+  const ompReadText = ui.collectText(ompReadRow);
+  assert.ok(ompReadText.includes('已分析'));
+  assert.ok(ompReadText.includes('app.js'));
+  assert.ok(ompReadText.includes('#L10-30'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ompReadText), false);
+
+  // glob & grep -> 已搜索
+  const globText = ui.collectText(ui.find(list, 'agy-subws-tool-0-0-2'));
+  assert.ok(globText.includes('已搜索'));
+  assert.ok(globText.includes('*.mjs in lib'));
+  const grepText = ui.collectText(ui.find(list, 'agy-subws-tool-0-0-3'));
+  assert.ok(grepText.includes('已搜索'));
+  assert.ok(grepText.includes('renderToolCall in native-panels.js'));
+
+  // Failed bash command -> 已运行 + npm test + Exited with code 1
+  const bashRow = ui.find(list, 'agy-subws-tool-0-0-4');
+  assert.equal(bashRow.props['data-ok'], 'false');
+  const bashText = ui.collectText(bashRow);
+  assert.ok(bashText.includes('已运行'));
+  assert.ok(bashText.includes('npm test'));
+  assert.ok(bashText.includes('Exited with code 1'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(bashText), false);
+
+  // edit & write -> 已编辑 + line range / Markdown icon
+  const editText = ui.collectText(ui.find(list, 'agy-subws-tool-0-0-5'));
+  assert.ok(editText.includes('已编辑'));
+  assert.ok(editText.includes('app.js'));
+  assert.ok(editText.includes('#L12-20'));
+  const writeRow = ui.find(list, 'agy-subws-tool-0-0-6');
+  const writeText = ui.collectText(writeRow);
+  assert.ok(writeText.includes('已编辑'));
+  assert.ok(writeText.includes('CHANGELOG.md'));
+  assert.equal(ui.findAll(writeRow, n => n.type === 'svg' && n.props?.['data-icon'] === 'markdown').length, 1);
+  ui.unmountComponent('subagent-workspace');
+
+  // 2. Running tool calls render progressive verbs (正在分析 / 正在运行 / 正在编辑)
+  const liveWorker = {
+    sessionId: 'sub_native_tool_rows_live',
+    role: 'Live Row Worker',
+    status: 'running',
+    phase: 'tool',
+    turns: [{
+      id: 't-live-polish',
+      status: 'running',
+      steps: [{
+        startedAt: Date.now() - 2000,
+        toolCalls: [
+          { name: 'read', args: { path: 'README.md' }, status: 'running', ok: null },
+          { name: 'bash', args: { command: 'npm run lint' }, status: 'running', ok: null },
+          { name: 'edit', args: { path: 'lib/native-panels.js' }, status: 'running', ok: null }
+        ]
+      }]
+    }]
+  };
+  const liveUi = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    externalWorkers: () => ({ active: [liveWorker], recent: [] }),
+    externalWorkerDetail: () => liveWorker
+  });
+  const liveTree = liveUi.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId });
+  const liveList = liveUi.find(liveTree, 'agy-subws-tool-group-list-0-tg-0');
+  assert.ok(liveUi.collectText(liveUi.find(liveList, 'agy-subws-tool-0-0-0')).includes('正在分析'));
+  assert.ok(liveUi.collectText(liveUi.find(liveList, 'agy-subws-tool-0-0-1')).includes('正在运行'));
+  assert.ok(liveUi.collectText(liveUi.find(liveList, 'agy-subws-tool-0-0-2')).includes('正在编辑'));
+  liveUi.unmountComponent('subagent-workspace');
 });

@@ -157,7 +157,7 @@ Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一�
    - `stdout` 逐行输出 NDJSON 事件（单行上限 `4 MiB`）：
      - `{"type":"init","sessionId":"cur_123","model":"claude-sonnet-4","contextWindow":200000}`
      - `{"type":"phase","phase":"thinking"}`（支持 `starting` / `thinking` / `tool` / `answering` / `finishing`）
-     - `{"type":"thinking","text":"..."}`
+     - `{"type":"thinking","text":"..."}`（连续的 `thinking` 事件——无论是流式 token 分片还是完整思考块——都会合并到同一个思考步骤中，直到出现工具调用或文本输出才开始新的步骤；单步思考文本上限为 24 KiB）
      - `{"type":"tool_start","id":"t1","name":"edit_file","path":"src/app.js"}`
      - `{"type":"tool_end","id":"t1","ok":true,"path":"src/app.js","added":12,"removed":3}`
      - `{"type":"delta","text":"部分输出..."}`
@@ -339,6 +339,7 @@ Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`
 2. **`run`**:
    - `stdin`: `{"protocolVersion":1,"action":"run","adapterId":"cursor-cli","prompt":"...","systemPrompt":"...","cwd":"/abs/project","permission":"read-only","model":"auto","reasoningEffort":"medium","sessionId":"","ephemeral":false}`
    - `stdout`: NDJSON stream (`<= 4 MiB` per line) emitting `init`, `phase`, `thinking`, `tool_start`, `tool_end`, `delta`, `usage`, `done`, or `error` events (see the Chinese section above for the complete ~45-line runnable `adapter.mjs` starter skeleton).
+   - **`thinking` coalescing**: `{"type":"thinking","text":"..."}` events are coalesced into a single thinking step until a tool call or text output starts a new step. Consecutive `thinking` events may therefore be streamed token chunks or full blocks; the coalesced thinking text is capped at 24 KiB per step.
    - **Usage & context window semantics (`usage` / `done`)**:
      - Top-level token fields on `usage` (or nested `usage: { ... }` on `usage` / `done`) represent **cumulative** token usage for the run.
      - Multi-step tool-calling adapters should also emit optional `lastUsage` (alias `contextUsage`) with the **latest single-step LLM call** usage so Powertools computes `contextWindow.usedTokens` and cache hit rate from the current prompt window rather than cumulative totals (when omitted, Powertools falls back to cumulative `usage.inputTokens`, or `totalTokens` if `inputTokens` is `0`).
