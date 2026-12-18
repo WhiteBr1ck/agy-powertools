@@ -4005,6 +4005,18 @@ test('Issue #443 & #447: all Antigravity v2.38 start-screen greetings/personas a
       assert.notEqual(voiceLabel, 'Hide composer voice mode button', `${lang}: missing Hide composer voice mode button`);
       assert.notEqual(voiceDesc, 'Off by default. Hide the dark Voice mode pill button in the composer (active voice sessions remain visible).', `${lang}: missing Hide composer voice mode button desc`);
     }
+    const hideMachineLabel = uiText('隐藏侧栏本机标签', 'Hide sidebar "This computer" label', lang);
+    const hideMachineDesc = uiText(
+      '默认关闭。隐藏左侧边栏项目标题和会话副标题中的“This computer”或“本机”后缀，释放项目名显示空间（远端设备与离线标识保留显示）。',
+      'Off by default. Hide the "This computer" suffix on local project headers and conversation subtitles in the left sidebar to reclaim project title width (remote devices and offline badges stay visible).',
+      lang
+    );
+    assert.doesNotMatch(hideMachineLabel, forbiddenDot);
+    assert.doesNotMatch(hideMachineDesc, forbiddenDot);
+    if (lang !== 'en' && !lang.startsWith('zh')) {
+      assert.notEqual(hideMachineLabel, 'Hide sidebar "This computer" label', `${lang}: missing Hide sidebar "This computer" label`);
+      assert.notEqual(hideMachineDesc, 'Off by default. Hide the "This computer" suffix on local project headers and conversation subtitles in the left sidebar to reclaim project title width (remote devices and offline badges stay visible).', `${lang}: missing Hide sidebar "This computer" label desc`);
+    }
   }
   ctx.__agyLocalization.dispose();
   assert.deepEqual(nodes.map(n => n.nodeValue), originals);

@@ -20459,3 +20459,82 @@ test('Issue #654: keepOverviewOpen skips auto-opening Overview in overlay/dropdo
     p.context.__agyPowertools?.dispose?.();
   }
 });
+
+test('sidebarHideLocalMachine toggles data-agy-hide-local-machine, injects safe non-nested CSS, respects localized machine label, and cleans up on dispose', async () => {
+  const p = page(true);
+  const settings = { enabled: true, sidebarHideLocalMachine: false };
+  p.context.__agyInitialSettings = settings;
+  p.context.chrome = { i18n: { getMessage: id => (id === '7003307161657259458' ? '本机' : '') } };
+  let change;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => { change = env.change; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyPowertoolsHost = raw => {
+    const { id, method, settings: patch } = JSON.parse(raw);
+    if (method === 'settings.set') Object.assign(settings, patch);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { ...settings }));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const styleNode = p.nodes.find(n => 'agyDensityStyle' in (n.dataset || {}));
+  const css = styleNode?.textContent || '';
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="project-header"\]\[data-location-id="local"\] \[data-testid="project-header-machine"\]\{display:none!important\}/);
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="project-header"\]\[data-location-id="local"\] \[data-testid="project-header-name"\]\{max-width:none!important;flex-shrink:1!important\}/);
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="conversation-row-sidebar"\]\[data-subtext="This computer" i\]/);
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="conversation-row-sidebar"\]\[data-subtext\$=" \/ This computer" i\]/);
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="conversation-row-sidebar"\]\[data-subtext="本机" i\]/);
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="conversation-row-sidebar"\]\[data-subtext\$=" \/ 本机" i\]/);
+
+  // Ensure none of the hide-local-machine rules nest :has() inside :has().
+  for (const line of css.split('\n').filter(l => l.includes('html[data-agy-hide-local-machine]'))) {
+    const scopes = [];
+    let depth = 0;
+    for (let i = 0; i < line.length; i++) {
+      if (line.startsWith(':has(', i)) {
+        assert.equal(scopes.length, 0, `nested :has() found in: ${line}`);
+        scopes.push(depth);
+        depth++;
+        i += ':has('.length - 1;
+      } else if (line[i] === '(') depth++;
+      else if (line[i] === ')') {
+        depth--;
+        if (scopes.length && scopes[scopes.length - 1] === depth) scopes.pop();
+      }
+    }
+    assert.equal(depth, 0, `unbalanced parentheses in: ${line}`);
+  }
+
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-local-machine'), false);
+
+  await change({ sidebarHideLocalMachine: true });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-local-machine'), true);
+
+  await change({ enabled: false });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-local-machine'), false);
+
+  await change({ enabled: true });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-local-machine'), true);
+
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-local-machine'), false);
+});
+
+test('sidebarHideLocalMachine ignores unsafe chrome.i18n message characters in CSS selectors', async () => {
+  const p = page(true);
+  p.context.__agyInitialSettings = { enabled: true, sidebarHideLocalMachine: true };
+  p.context.chrome = { i18n: { getMessage: () => 'bad"label\\injection' } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  p.context.__agyPowertoolsHost = raw => {
+    const { id } = JSON.parse(raw);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { enabled: true, sidebarHideLocalMachine: true }));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const styleNode = p.nodes.find(n => 'agyDensityStyle' in (n.dataset || {}));
+  const css = styleNode?.textContent || '';
+  assert.doesNotMatch(css, /bad"label/);
+  assert.match(css, /\[data-subtext="This computer" i\]/);
+  p.context.__agyPowertools.dispose();
+});
