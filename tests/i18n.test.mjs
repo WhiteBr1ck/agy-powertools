@@ -5430,3 +5430,56 @@ test('Issue #627: sidebar external worker status strings render in all 13 langua
     }
   }
 });
+
+test('PR #749: subagent workgroup tool action and status labels localize across all 13 languages without middle dots', () => {
+  const labels = [
+    ['正在分析', 'Analyzing'],
+    ['已分析', 'Analyzed'],
+    ['正在搜索', 'Searching'],
+    ['已搜索', 'Searched'],
+    ['正在编辑', 'Editing'],
+    ['已编辑', 'Edited'],
+    ['正在运行', 'Running'],
+    ['已运行', 'Ran'],
+    ['正在执行', 'Running'],
+    ['已执行', 'Ran'],
+    ['正在思考', 'Thinking'],
+    ['思考过程', 'Thinking'],
+    ['正在思考…', 'Thinking…'],
+    ['探索记录', 'Explored'],
+    ['正在探索', 'Exploring'],
+    ['正在运行命令', 'Running command'],
+    ['正在编辑文件', 'Editing files'],
+    ['正在联网搜索', 'Searching web'],
+    ['已联网搜索', 'Searched web'],
+    ['正在执行工具…', 'Running tools…'],
+    ['正在启动…', 'Starting…']
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, en] of labels) {
+      const translated = context.__agyI18n.uiText(zh, en, language);
+      assert.ok(translated?.trim(), `${language}: missing translation for ${en}`);
+      assert.doesNotMatch(translated, forbiddenDot, `${language}: forbidden dot in ${en}`);
+      if (language === 'zh-CN') assert.equal(translated, zh);
+      else if (language === 'zh-TW') assert.equal(translated, toZhTw(zh));
+      else if (language === 'en') assert.equal(translated, en);
+      else {
+        assert.ok(pack?.uiEntries[en]?.trim(), `${language}: missing uiEntries[${en}]`);
+        assert.doesNotMatch(pack.uiEntries[en], forbiddenDot, `${language}: forbidden dot in uiEntries[${en}]`);
+        assert.notEqual(pack.uiEntries[en], en, `${language}: untranslated uiEntries[${en}]`);
+        assert.notEqual(translated, en, `${language}: untranslated ${en}`);
+      }
+    }
+  }
+});
