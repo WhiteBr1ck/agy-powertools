@@ -534,6 +534,92 @@ test('accountSwitcher respects multiAccount master switch, toggles native settin
   assert.equal(p.document.documentElement.hasAttribute('data-agy-account-switcher'), false);
 });
 
+test('sidebarQuotaPanel mounts AccountSwitcher in read-only mode without multiAccount and refreshes active quota without accounts.refreshLocalQuotas', async () => {
+  const p = page(true);
+  const mountedNodes = [];
+  const calls = [];
+  let capturedEnv = null;
+  const settingsBtn = {
+    isConnected: true,
+    parentElement: {
+      children: [],
+      insertBefore(node, before) {
+        node.isConnected = true;
+        mountedNodes.push({ node, before });
+      }
+    }
+  };
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.capabilities = () => ({
+    email: 'solo@example.com',
+    name: 'Solo User',
+    avatarUrl: 'https://lh3.googleusercontent.com/a/solo',
+    tier: { id: 'g1-pro-tier', name: 'Google AI Pro' }
+  });
+  p.context.__agyNativeAdapter.retrieveUserQuotaSummary = async () => ({
+    response: {
+      groups: [{
+        displayName: 'Gemini Models',
+        buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.75, resetTimeMs: Date.now() + 86_400_000 }]
+      }]
+    }
+  });
+  p.context.__agyPanels = env => {
+    capturedEnv = env;
+    return { Page: () => null, Sidebar: () => null, AccountSwitcher: () => null, dispose() {} };
+  };
+  p.document.querySelector = sel => sel === '[data-testid="settings-button"]' ? settingsBtn : null;
+  const snapshots = {
+    'other@example.com': {
+      email: 'other@example.com',
+      observedAt: Date.now() - 60_000,
+      groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.5, resetTimeMs: Date.now() + 172_800_000 }] }]
+    }
+  };
+  p.context.__agyPowertoolsHost = payload => {
+    const req = JSON.parse(payload);
+    calls.push(req);
+    queueMicrotask(() => {
+      if (req.method === 'quota.history' || req.method === 'quota.observe') {
+        p.context.__agyPowertoolsReceive(req.id, {
+          ok: true,
+          history: {},
+          estimates: [],
+          snapshots
+        });
+      } else {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true, snapshots });
+      }
+    });
+  };
+  p.context.__agyInitialSettings = { enabled: true, multiAccount: false, sidebarQuotaPanel: true, accountSwitcher: false };
+  vm.runInContext(source, p.context);
+  assert.equal(mountedNodes.length, 1);
+  assert.equal(mountedNodes[0].node.dataset.agyPowertoolsRoot, 'account-switcher');
+  assert.equal(mountedNodes[0].before, settingsBtn);
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-account-switcher'), true);
+
+  const res = await capturedEnv.refreshAccountQuotas('');
+  assert.equal(res.readOnly, true);
+  assert.equal(res.synced, true);
+  assert.equal(calls.some(c => c.method === 'accounts.refreshLocalQuotas'), false);
+  assert.equal(calls.some(c => c.method === 'quota.history'), true);
+  const observeCall = calls.find(c => c.method === 'quota.observe');
+  assert.deepEqual(observeCall?.profile, {
+    name: 'Solo User',
+    avatarUrl: 'https://lh3.googleusercontent.com/a/solo',
+    tier: { id: 'g1-pro-tier', name: 'Google AI Pro' }
+  });
+  assert.ok(capturedEnv.quotaSnapshots()['other@example.com']);
+
+  await capturedEnv.betaDetectLocalProviders();
+  assert.equal(calls.some(c => c.method === 'beta.detectLocalProviders'), true);
+
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-account-switcher'), false);
+});
+
 test('renderRoot does not repeatedly call insertBefore when before equals existing mount', () => {
   const p = page(true);
   let insertCount = 0;
@@ -22732,4 +22818,494 @@ test('sidebarPinnedProject densityStyle rule uses slash separator without forbid
   assert.ok(match, 'densityStyle must define [data-agy-pinned-project]::before');
   assert.equal(match[0], '[data-agy-pinned-project]::before{content:attr(data-agy-pinned-project) " / "}');
   assert.doesNotMatch(match[0], /[\u00b7\u2022\u2027\u30fb]|\\u00b7|\\u2022|\\u2027|\\u30fb/iu);
+});
+
+test('Settings error banner renders alert styling and dismisses via clearSettingsError', () => {
+  const i18nCode = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const panelsCode = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  for (const enabled of [true, false]) {
+    let settingsError = '已有安装或更新正在进行';
+    const options = { enabled, language: 'zh-CN' };
+    const states = new Map();
+    let currentComp = null;
+    let slotIdx = 0;
+    const ctx = vm.createContext({
+      document: {
+        head: { append() {} },
+        createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+        createTreeWalker: () => ({ nextNode: () => null }),
+        querySelectorAll: () => []
+      },
+      NodeFilter: { SHOW_TEXT: 4 },
+      MutationObserver: class { observe() {} disconnect() {} },
+      URL,
+      window: { addEventListener() {}, removeEventListener() {} },
+      navigator: { platform: 'Linux', userAgent: '' },
+      location: { pathname: '/powertools' },
+      setTimeout: () => 1,
+      clearTimeout() {},
+      __agyToZhTw: toZhTw,
+      React: {
+        Fragment: Symbol('Fragment'),
+        createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+        useId: () => 'id-err',
+        useState: init => {
+          const key = `${currentComp}:${slotIdx++}`;
+          if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init);
+          return [states.get(key), next => { states.set(key, typeof next === 'function' ? next(states.get(key)) : next); }];
+        },
+        useEffect: () => {},
+        useRef: value => ({ current: value }),
+        useMemo: fn => fn(),
+        useCallback: fn => fn,
+        useSyncExternalStore: (_, getSnap) => getSnap()
+      },
+      HC: ({ children }) => children,
+      IC: ({ children }) => children,
+      JC: ({ children }) => children,
+      KC: ({ children }) => children,
+      GC: ({ children }) => children,
+      kT: ({ children }) => children,
+      lT: ({ children }) => children,
+      mT: ({ children }) => children,
+      nT: props => ({ type: 'menu-item', props, children: props.children || [] }),
+      Uy: props => ({ type: 'button', props, children: props.children || [] }),
+      XP: props => ({ type: 'switch', props, children: [] }),
+      UP: props => ({ type: 'row', props, children: [props.label, props.description, props.rightElement, props.extraContent] }),
+      TP: ({ children }) => ({ type: 'card', props: {}, children }),
+      VP: ({ children }) => ({ type: 'section', props: {}, children }),
+      dq: props => ({ type: 'icon', props, children: [] }),
+      Sy: ({ children }) => children,
+      Wz: ({ children }) => children
+    });
+    ctx.__agyLocalePack = getLocalePack('zh-CN');
+    vm.runInContext(i18nCode, ctx);
+    vm.runInContext(panelsCode, ctx);
+    const expand = node => {
+      if (!node || typeof node !== 'object') return node;
+      if (Array.isArray(node)) return node.map(expand);
+      if (typeof node.type === 'function') {
+        const prevComp = currentComp, prevSlot = slotIdx;
+        currentComp = node.type.name || 'anon';
+        slotIdx = 0;
+        const res = expand(node.type({ ...(node.props || {}), children: node.children }));
+        currentComp = prevComp;
+        slotIdx = prevSlot;
+        return res;
+      }
+      return { ...node, children: Array.isArray(node.children) ? node.children.map(expand) : node.children };
+    };
+    const findAll = (node, pred, out = []) => {
+      if (!node || typeof node !== 'object') return out;
+      if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+      if (pred(node)) out.push(node);
+      findAll(node.children, pred, out);
+      return out;
+    };
+    const panels = ctx.__agyPanels({
+      adapter: { router: () => ({ navigate() {} }) },
+      t: value => value,
+      version: '2.21.0-test',
+      platform: 'linux',
+      defaults: { enabled: true, language: 'zh-CN' },
+      project: { name: 'Agy Powertools', githubUrl: '', subscriptionUrl: '' },
+      options: () => options,
+      state: () => ({ contextWindow: { maxTokens: 1000000 } }),
+      settingsError: () => settingsError,
+      clearSettingsError: () => { settingsError = ''; },
+      subscribe: () => () => {},
+      revision: () => 0,
+      change: async () => {}
+    });
+    let tree = expand({ type: panels.Settings, props: {}, children: [] });
+    const alert = findAll(tree, n => n.props?.['data-testid'] === 'agy-settings-error')[0];
+    assert.ok(alert, `enabled=${enabled} must render agy-settings-error`);
+    assert.equal(alert.props.role, 'alert');
+    assert.equal(alert.props['data-tone'], 'error');
+    const dismiss = findAll(alert, n => n.props?.['data-testid'] === 'agy-settings-error-dismiss')[0];
+    assert.ok(dismiss);
+    dismiss.props.onClick();
+    assert.equal(settingsError, '');
+    tree = expand({ type: panels.Settings, props: {}, children: [] });
+    assert.equal(findAll(tree, n => n.props?.['data-testid'] === 'agy-settings-error').length, 0);
+    panels.dispose();
+  }
+});
+
+test('PR #746: externalWorkersActiveSig updates on pendingQuestion without id and transitions sidebar badge to waiting state', async t => {
+  const createEl = (tagName, isNs = false) => {
+    const attrs = new Map();
+    const dataset = {};
+    const children = [];
+    const el = {
+      nodeType: 1,
+      tagName: String(tagName || 'DIV').toUpperCase(),
+      isNs,
+      parentNode: null,
+      parentElement: null,
+      children,
+      childNodes: children,
+      dataset,
+      style: { setProperty() {}, removeProperty() {} },
+      _className: '',
+      _textContent: '',
+      get className() { return this._className; },
+      set className(val) { this._className = String(val || ''); },
+      get textContent() { return this.children.length ? this.children.map(ch => ch.textContent || '').join('') : this._textContent; },
+      set textContent(val) { this._textContent = String(val ?? ''); },
+      get firstChild() { return this.children[0] || null; },
+      get nextSibling() {
+        if (!this.parentElement) return null;
+        const idx = this.parentElement.children.indexOf(this);
+        return idx >= 0 && idx + 1 < this.parentElement.children.length ? this.parentElement.children[idx + 1] : null;
+      },
+      get isConnected() {
+        for (let cur = this; cur; cur = cur.parentElement) if (cur === documentElement) return true;
+        return false;
+      },
+      getAttribute(k) { return k === 'class' ? (this._className || null) : (attrs.has(k) ? attrs.get(k) : null); },
+      setAttribute(k, v) { if (k === 'class') this._className = String(v); else attrs.set(k, String(v)); },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      toggleAttribute(k, force) {
+        const next = force === undefined ? !attrs.has(k) : Boolean(force);
+        if (next) attrs.set(k, ''); else attrs.delete(k);
+        return next;
+      },
+      append(...nodes) {
+        for (const node of nodes) {
+          if (!node) continue;
+          if (node.parentElement) node.remove();
+          node.parentElement = this;
+          node.parentNode = this;
+          this.children.push(node);
+        }
+      },
+      appendChild(node) { this.append(node); return node; },
+      insertBefore(node, ref) {
+        if (!node) return node;
+        if (ref && ref.parentNode !== this) throw new Error('NotFoundError');
+        if (node.parentElement) node.remove();
+        node.parentElement = this;
+        node.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, node);
+        else this.children.push(node);
+        return node;
+      },
+      remove() {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement = null;
+        this.parentNode = null;
+      },
+      matches(selector) {
+        return String(selector || '').split(',').some(raw => {
+          const s = raw.trim();
+          if (!s) return false;
+          if (s === '.agy-sidebar-row') return this._className.split(/\s+/).includes('agy-sidebar-row');
+          if (s === '[data-testid="conversation-row-sidebar"]') return this.getAttribute('data-testid') === 'conversation-row-sidebar';
+          if (s === '[data-agy-sb-ext-running]') return this.hasAttribute('data-agy-sb-ext-running');
+          if (s === '[data-agy-powertools-root="sidebar-ext-badge"]') {
+            return this.getAttribute('data-agy-powertools-root') === 'sidebar-ext-badge' || this.dataset.agyPowertoolsRoot === 'sidebar-ext-badge';
+          }
+          if (s === 'a[href^="/c/"]') return this.tagName === 'A' && String(this.getAttribute('href') || '').startsWith('/c/');
+          if (s === 'button') return this.tagName === 'BUTTON';
+          if (s === '[role="button"]') return this.getAttribute('role') === 'button';
+          return false;
+        });
+      },
+      querySelectorAll(selector) {
+        const out = [];
+        const walk = node => {
+          for (const ch of node.children) {
+            if (ch.matches?.(selector)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] || null; },
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    return el;
+  };
+  const documentElement = createEl('html');
+  const head = createEl('head');
+  const body = createEl('body');
+  documentElement.append(head, body);
+  const row = createEl('div');
+  row.className = 'agy-sidebar-row flex items-center';
+  row.setAttribute('data-testid', 'conversation-row-sidebar');
+  row.setAttribute('data-cascade-id', 'conv-ext-1');
+  const link = createEl('a');
+  link.setAttribute('href', '/c/conv-ext-1');
+  const actionBtn = createEl('button');
+  actionBtn.setAttribute('aria-label', 'More options');
+  row.append(link, actionBtn);
+  body.append(row);
+
+  const document = {
+    nodeType: 9,
+    readyState: 'complete',
+    visibilityState: 'visible',
+    documentElement,
+    head,
+    body,
+    createElement: tag => createEl(tag, false),
+    createElementNS: (_ns, tag) => createEl(tag, true),
+    querySelectorAll: sel => documentElement.querySelectorAll(sel),
+    querySelector: sel => documentElement.querySelector(sel),
+    getElementById: () => null,
+    addEventListener() {},
+    removeEventListener() {}
+  };
+  const window = { addEventListener() {}, removeEventListener() {} };
+  let nowMs = 10000;
+  const intervals = [];
+  let statusPayload = {
+    ok: true,
+    active: [
+      { sessionId: 's1', parentConversationId: 'conv-ext-1', status: 'running', role: 'Codex Reviewer', updatedAt: 1000 }
+    ],
+    recent: [],
+    updatedAt: 1000
+  };
+  let statusCalls = 0;
+
+  let panelsEnv = null;
+  const context = vm.createContext({
+    document,
+    window,
+    location: { pathname: '/c/conv-other' },
+    AbortController,
+    findComposerPasteTarget,
+    React: { createElement() { return {}; } },
+    ReactDOM: { createRoot() { return { render() {}, unmount() {} }; } },
+    HC() {},
+    __agyNativeAdapter: {
+      wrap() {},
+      installPage: () => true,
+      runningConversations: () => [],
+      unreadConversations: () => [],
+      conversationDirectory: () => ({ byId: {} })
+    },
+    __agyPanels: env => {
+      panelsEnv = env;
+      return { Page: () => null, Sidebar: () => null, dispose() {} };
+    },
+    __agyAccounts: { resolveCurrentAccount },
+    MutationObserver: class { observe() {} disconnect() {} },
+    setInterval: fn => { intervals.push(fn); return intervals.length; },
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    __agyInitialSettings: {
+      enabled: true,
+      externalSubagents: true,
+      sidebarRunningBeam: false,
+      sidebarRunningGroup: false,
+      language: 'en'
+    }
+  });
+  vm.runInContext('Date', context).now = () => nowMs;
+
+  vm.runInContext(readFileSync(new URL('../lib/native-sidebar-monitor.js', import.meta.url), 'utf8'), context);
+  const realFactory = context.__agySidebarMonitor;
+  let syncCalls = 0;
+  context.__agySidebarMonitor = env => {
+    const monitor = realFactory(env);
+    const origSync = monitor.sync;
+    monitor.sync = (...args) => {
+      syncCalls++;
+      return origSync(...args);
+    };
+    return monitor;
+  };
+
+  context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') {
+        context.__agyPowertoolsReceive(req.id, {
+          enabled: true,
+          externalSubagents: true,
+          sidebarRunningBeam: false,
+          sidebarRunningGroup: false,
+          language: 'en'
+        });
+      } else if (req.method === 'external.workers.status') {
+        statusCalls++;
+        context.__agyPowertoolsReceive(req.id, statusPayload);
+      } else if (req.method === 'state') {
+        context.__agyPowertoolsReceive(req.id, { conversationId: req.conversationId, turns: [] });
+      } else {
+        context.__agyPowertoolsReceive(req.id, { ok: true });
+      }
+    });
+  };
+
+  vm.runInContext(source, context);
+  t.after(() => {
+    context.__agyPowertools?.dispose?.();
+  });
+
+  const flush = async () => {
+    for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  };
+  const pollOnce = async () => {
+    nowMs += 10000;
+    await panelsEnv.refreshState();
+    await flush();
+  };
+
+  await flush();
+  await pollOnce();
+  let badge = row.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]');
+  assert.ok(statusCalls >= 1, 'initial external.workers.status poll must run');
+  assert.ok(badge, 'running external worker should mount sidebar badge');
+  assert.equal(badge.getAttribute('data-tone'), 'running');
+  assert.equal(row.getAttribute('data-agy-sb-ext-waiting'), null);
+
+  // Transition worker to pendingQuestion WITHOUT an id field
+  const syncBeforeWaiting = syncCalls;
+  statusPayload = {
+    ok: true,
+    active: [
+      {
+        sessionId: 's1',
+        parentConversationId: 'conv-ext-1',
+        status: 'running',
+        role: 'Codex Reviewer',
+        pendingQuestion: { prompt: 'Proceed?' },
+        updatedAt: 2000
+      }
+    ],
+    recent: [],
+    updatedAt: 2000
+  };
+  await pollOnce();
+  badge = row.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]');
+  assert.ok(syncCalls >= syncBeforeWaiting + 2, 'signature change must trigger post-RPC sidebarMonitor.sync()');
+  assert.ok(badge);
+  assert.equal(badge.getAttribute('data-tone'), 'waiting');
+  assert.equal(row.getAttribute('data-agy-sb-ext-waiting'), 'true');
+
+  // Unchanged pendingQuestion keeps same signature (no extra post-RPC sync)
+  const syncBeforeUnchanged = syncCalls;
+  await pollOnce();
+  assert.equal(syncCalls, syncBeforeUnchanged + 1, 'unchanged signature must not trigger extra post-RPC sync');
+
+  // Transition back to running when pendingQuestion clears
+  const syncBeforeRunning = syncCalls;
+  statusPayload = {
+    ok: true,
+    active: [
+      {
+        sessionId: 's1',
+        parentConversationId: 'conv-ext-1',
+        status: 'running',
+        role: 'Codex Reviewer',
+        pendingQuestion: null,
+        updatedAt: 3000
+      }
+    ],
+    recent: [],
+    updatedAt: 3000
+  };
+  await pollOnce();
+  badge = row.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]');
+  assert.ok(syncCalls >= syncBeforeRunning + 2, 'clearing pendingQuestion must trigger post-RPC sidebarMonitor.sync()');
+  assert.ok(badge);
+  assert.equal(badge.getAttribute('data-tone'), 'running');
+  assert.equal(row.getAttribute('data-agy-sb-ext-waiting'), null);
+
+  // Worker completes -> badge and row attributes clear cleanly
+  statusPayload = { ok: true, active: [], recent: [], updatedAt: 4000 };
+  await pollOnce();
+  assert.equal(row.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]'), null);
+  assert.equal(row.getAttribute('data-agy-sb-ext-running'), null);
+  assert.equal(row.getAttribute('data-agy-sb-ext-waiting'), null);
+});
+
+test('sidebarHideLocalMachine toggles data-agy-hide-local-machine, injects safe non-nested CSS, respects localized machine label, and cleans up on dispose', async () => {
+  const p = page(true);
+  const settings = { enabled: true, sidebarHideLocalMachine: false };
+  p.context.__agyInitialSettings = settings;
+  p.context.chrome = { i18n: { getMessage: id => (id === '7003307161657259458' ? '本机' : '') } };
+  let change;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => { change = env.change; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyPowertoolsHost = raw => {
+    const { id, method, settings: patch } = JSON.parse(raw);
+    if (method === 'settings.set') Object.assign(settings, patch);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { ...settings }));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const styleNode = p.nodes.find(n => 'agyDensityStyle' in (n.dataset || {}));
+  const css = styleNode?.textContent || '';
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="project-header"\]\[data-location-id="local"\] \[data-testid="project-header-machine"\]\{display:none!important\}/);
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="project-header"\]\[data-location-id="local"\] \[data-testid="project-header-name"\]\{max-width:none!important;flex-shrink:1!important\}/);
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="conversation-row-sidebar"\]\[data-subtext="This computer" i\]/);
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="conversation-row-sidebar"\]\[data-subtext\$=" \/ This computer" i\]/);
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="conversation-row-sidebar"\]\[data-subtext="本机" i\]/);
+  assert.match(css, /html\[data-agy-hide-local-machine\] \[data-testid="conversation-row-sidebar"\]\[data-subtext\$=" \/ 本机" i\]/);
+
+  // Ensure none of the hide-local-machine rules nest :has() inside :has().
+  for (const line of css.split('\n').filter(l => l.includes('html[data-agy-hide-local-machine]'))) {
+    const scopes = [];
+    let depth = 0;
+    for (let i = 0; i < line.length; i++) {
+      if (line.startsWith(':has(', i)) {
+        assert.equal(scopes.length, 0, `nested :has() found in: ${line}`);
+        scopes.push(depth);
+        depth++;
+        i += ':has('.length - 1;
+      } else if (line[i] === '(') depth++;
+      else if (line[i] === ')') {
+        depth--;
+        if (scopes.length && scopes[scopes.length - 1] === depth) scopes.pop();
+      }
+    }
+    assert.equal(depth, 0, `unbalanced parentheses in: ${line}`);
+  }
+
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-local-machine'), false);
+
+  await change({ sidebarHideLocalMachine: true });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-local-machine'), true);
+
+  await change({ enabled: false });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-local-machine'), false);
+
+  await change({ enabled: true });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-local-machine'), true);
+
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-hide-local-machine'), false);
+});
+
+test('sidebarHideLocalMachine ignores unsafe chrome.i18n message characters in CSS selectors', async () => {
+  const p = page(true);
+  p.context.__agyInitialSettings = { enabled: true, sidebarHideLocalMachine: true };
+  p.context.chrome = { i18n: { getMessage: () => 'bad"label\\injection' } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  p.context.__agyPowertoolsHost = raw => {
+    const { id } = JSON.parse(raw);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { enabled: true, sidebarHideLocalMachine: true }));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const styleNode = p.nodes.find(n => 'agyDensityStyle' in (n.dataset || {}));
+  const css = styleNode?.textContent || '';
+  assert.doesNotMatch(css, /bad"label/);
+  assert.match(css, /\[data-subtext="This computer" i\]/);
+  p.context.__agyPowertools.dispose();
 });

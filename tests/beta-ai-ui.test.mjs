@@ -4894,3 +4894,124 @@ test('Remote SSH window clears stale ready ghost overlay when prediction context
   controller.sync();
   assert.equal(document.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
 });
+
+test('Composer refresh cycles locally through cached candidates with 0 RPCs, then sends full previousSuggestions when exhausted', async t => {
+  const harness = createHarness({ betaComposerPredict: true }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step', 'data-step-idx': '1' }, 'Implement candidate pool'),
+    h('div', { 'data-testid': 'agent-response' }, 'Implemented candidate pool.'),
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  ));
+  harness.setConvId('conv-pool-ui');
+
+  const batches = [
+    { ok: true, suggestion: '运行单元测试', suggestions: ['运行单元测试', '检查边界条件', '提交本次改动'] },
+    { ok: true, suggestion: '补充文档说明', suggestions: ['补充文档说明', '做一下性能测试'] }
+  ];
+  harness.setRequestHandler(method => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    return batches.shift() || { ok: true, suggestion: '', suggestions: [] };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Trigger initial prediction via corner button
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '运行单元测试');
+
+  // Refresh #1: cycles locally to 2nd candidate with 0 extra RPCs
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '检查边界条件');
+
+  // Refresh #2: cycles locally to 3rd candidate with 0 extra RPCs
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '提交本次改动');
+
+  // Refresh #3: local pool exhausted -> fires forceRefresh RPC with full previousSuggestions list
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  const predictReqs = requests.filter(r => r.method === 'beta.predictIntent');
+  assert.equal(predictReqs.length, 2);
+  assert.equal(predictReqs[1].params.forceRefresh, true);
+  assert.equal(predictReqs[1].params.previousSuggestion, '提交本次改动');
+  assert.deepEqual(Array.from(predictReqs[1].params.previousSuggestions), ['运行单元测试', '检查边界条件', '提交本次改动']);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '补充文档说明');
+
+  // Refresh #4: cycles locally within second batch (0 extra RPCs)
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '做一下性能测试');
+
+  // Refresh #5: second batch exhausted -> accumulates all 5 seen suggestions in previousSuggestions
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  const allReqs = requests.filter(r => r.method === 'beta.predictIntent');
+  assert.equal(allReqs.length, 3);
+  assert.deepEqual(Array.from(allReqs[2].params.previousSuggestions), ['运行单元测试', '检查边界条件', '提交本次改动', '补充文档说明', '做一下性能测试']);
+});
+
+test('Corner refresh button after Escape either advances unseen local candidate or forwards prior seen suggestions', async t => {
+  const harness = createHarness({ betaComposerPredict: true }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step', 'data-step-idx': '1' }, 'Fix build'),
+    h('div', { 'data-testid': 'agent-response' }, 'Build fixed.'),
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  ));
+  harness.setConvId('conv-corner-excl');
+
+  const batches = [
+    { ok: true, suggestion: 'Run build check', suggestions: ['Run build check', 'Inspect bundle size'] },
+    { ok: true, suggestion: 'Tag a release', suggestions: ['Tag a release'] }
+  ];
+  harness.setRequestHandler(method => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    return batches.shift() || { ok: true, suggestion: '', suggestions: [] };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Initial prediction shows candidate #1
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Run build check');
+
+  // Escape dismisses ghost and shows corner trigger
+  document.activeElement = editor;
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: editor });
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]')?.getAttribute('data-agy-predict-slot'), 'corner');
+
+  // Clicking corner trigger advances locally to unseen candidate #2 (0 extra RPCs)
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Inspect bundle size');
+
+  // Escape again now that local pool is exhausted -> clicking corner trigger MUST forward both seen suggestions
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: editor });
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  const predictReqs = requests.filter(r => r.method === 'beta.predictIntent');
+  assert.equal(predictReqs.length, 2);
+  assert.equal(predictReqs[1].params.previousSuggestion, 'Inspect bundle size');
+  assert.deepEqual(Array.from(predictReqs[1].params.previousSuggestions), ['Run build check', 'Inspect bundle size']);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Tag a release');
+});
+

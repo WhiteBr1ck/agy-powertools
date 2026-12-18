@@ -510,6 +510,8 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     proxyStatus: () => typeof hooks.proxyStatus === 'function' ? hooks.proxyStatus() : (hooks.proxyStatus ?? null),
     capabilities: () => hooks.capabilities ?? { plan: 'Google AI Ultra', planId: 'g1-ultra-tier', email: 'alice@example.com', name: 'Alice Chen' },
     estimates: () => hooks.estimates ?? [],
+    quotaSnapshots: () => (typeof hooks.quotaSnapshots === 'function' ? hooks.quotaSnapshots() : (hooks.quotaSnapshots ?? {})),
+    loadQuotaHistory: () => { hooks.onLoadQuotaHistory?.(); return Promise.resolve({ ok: true, snapshots: hooks.quotaSnapshots ?? {} }); },
     subscribe: () => () => {},
     revision: () => 0,
     request: (m, p) => (hooks.request ? hooks.request(m, p) : Promise.resolve({ status: 'idle' })),
@@ -553,6 +555,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     restartAntigravity: () => hooks.restartAntigravity?.(),
     betaProviders: () => (typeof hooks.betaProviders === 'function' ? hooks.betaProviders() : hooks.betaProviders),
     betaProvidersList: () => (hooks.betaProvidersList ? hooks.betaProvidersList() : Promise.resolve({ ok: true, providers: [] })),
+    betaDetectLocalProviders: hooks.betaDetectLocalProviders,
     betaProviderSave: payload => (hooks.betaProviderSave ? hooks.betaProviderSave(payload) : Promise.resolve({ ok: true, provider: payload, providers: [payload] })),
     betaProviderDelete: id => (hooks.betaProviderDelete ? hooks.betaProviderDelete(id) : Promise.resolve({ ok: true, removed: true, providers: [] })),
     betaAiListModels: params => (hooks.betaAiListModels ? hooks.betaAiListModels(params) : Promise.resolve({ ok: true, models: [] })),
@@ -3417,11 +3420,17 @@ test('Advanced tab, inline (Beta) tags, uniform Select dropdowns, Custom Provide
   ui.find(tree, 'agy-beta-trigger-select-manual').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaThinkingTrigger: 'manual' });
 
-  // 3. Empty providers list + disabled model assignment triggers
+  // 3. Empty providers list + actionable unconfigured model triggers (never locked grey)
   assert.ok(ui.find(tree, 'agy-ai-providers-empty'));
-  assert.equal(ui.find(tree, 'agy-model-assign-trigger-default').props.disabled, true);
+  assert.equal(ui.find(tree, 'agy-model-assign-trigger-default').props.disabled, false);
   assert.ok(ui.collectText(ui.find(tree, 'agy-model-assign-trigger-default')).includes('未配置模型'));
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(tree)), false);
+  ui.find(tree, 'agy-model-assign-trigger-default').props.onClick();
+  tree = ui.renderSettings();
+  assert.ok(ui.find(tree, 'agy-model-picker-no-providers'));
+  assert.ok(ui.find(tree, 'agy-model-picker-add-provider'));
+  ui.find(tree, 'agy-model-assign-trigger-default').props.onClick();
+  tree = ui.renderSettings();
 
   // 4. Open Add Provider modal: 4 protocols reusing .pt-price-mode, eye key toggle, fetch models picker, test connection, and save
   ui.find(tree, 'agy-ai-provider-add').props.onClick();
@@ -10857,4 +10866,447 @@ test('accountSupportsModel and rankAutoSwitchCandidates allow paid accounts wher
     }).map(r => r.acct.id),
     ['pro-shared-argon']
   );
+});
+
+test('sidebarQuotaPanel decouples read-only sidebar quota popover from multiAccount and autoSwitchAccount', async () => {
+  const now = Date.now();
+  const changes = [];
+  const refreshed = [];
+  const openedTabs = [];
+  let settingsOpened = 0;
+  let historyLoads = 0;
+  const snapshots = {
+    'alice@example.com': {
+      email: 'alice@example.com',
+      observedAt: now - 30_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.85, resetTimeMs: now + 3600_000 }, { bucketId: 'g-w', window: 'weekly', remainingFraction: 0.62, resetTimeMs: now + 3 * 86400_000 }] }
+      ]
+    },
+    'bob@example.com': {
+      email: 'bob@example.com',
+      observedAt: now - 180_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.9, resetTimeMs: now + 3600_000 }, { bucketId: 'g-w', window: 'weekly', remainingFraction: 0.44, resetTimeMs: now + 4 * 86400_000 }] }
+      ]
+    },
+    'carol@example.com': {
+      email: 'carol@example.com',
+      observedAt: now - 90_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.5, resetTimeMs: now + 3600_000 }, { bucketId: 'g-w', window: 'weekly', remainingFraction: 0.78, resetTimeMs: now + 5 * 86400_000 }] }
+      ]
+    }
+  };
+  const liveAccount = {
+    groups: [
+      { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.91, resetTimeMs: now + 3600_000 }, { bucketId: 'g-w', window: 'weekly', remainingFraction: 0.66, resetTimeMs: now + 3 * 86400_000 }] }
+    ]
+  };
+
+  // 1. Both multiAccount and sidebarQuotaPanel OFF -> switcher hidden, Settings exposes sidebarQuotaPanel
+  const offUi = createPanelHarness(null, { multiAccount: false, sidebarQuotaPanel: false, language: 'zh-CN' }, { onChange: p => changes.push(p) });
+  assert.equal(offUi.renderSwitcher(), null);
+  let settingsTree = offUi.renderSettings();
+  offUi.find(settingsTree, 'agy-settings-cat-accounts').props.onClick();
+  settingsTree = offUi.renderSettings();
+  assert.ok(offUi.find(settingsTree, 'agy-setting-sidebarQuotaPanel'));
+  assert.equal(offUi.find(settingsTree, 'agy-setting-accountSwitcher'), null);
+  assert.equal(offUi.find(settingsTree, 'agy-setting-autoSwitchAccount'), null);
+  offUi.find(settingsTree, 'agy-setting-sidebarQuotaPanel').props.onCheckedChange(true);
+  assert.deepEqual({ ...changes.at(-1) }, { sidebarQuotaPanel: true });
+
+  // 2. multiAccount OFF + sidebarQuotaPanel ON -> read-only popover renders live + offline snapshots sorted by observedAt
+  const effects = [];
+  const roUi = createPanelHarness(
+    { activeId: 'ignored-when-readonly', accounts: [{ id: 'stale-acct', email: 'stale@example.com', alias: '旧账号' }] },
+    { multiAccount: false, sidebarQuotaPanel: true, accountQuotaWindow: 'weekly', language: 'zh-CN' },
+    {
+      useEffect: fn => effects.push(fn),
+      account: liveAccount,
+      accountFetchedAt: now - 5_000,
+      quotaSnapshots: snapshots,
+      onLoadQuotaHistory: () => { historyLoads++; },
+      onRefreshQuotas: id => { refreshed.push(id); },
+      onOpenManagementTab: tab => { openedTabs.push(tab); },
+      onOpenSettings: () => { settingsOpened++; },
+      onChange: p => changes.push(p)
+    }
+  );
+  let swTree = roUi.renderSwitcher();
+  const trigger = roUi.find(swTree, 'agy-account-switcher-trigger');
+  assert.ok(trigger);
+  assert.ok(roUi.collectText(trigger).includes('Alice Chen'));
+  trigger.props.onClick();
+  swTree = roUi.renderSwitcher();
+  effects.splice(0).forEach(fn => fn());
+  assert.ok(historyLoads >= 1);
+
+  const popover = roUi.find(swTree, 'agy-account-popover');
+  assert.ok(popover);
+  assert.equal(roUi.findAll(popover, n => n.props?.['data-readonly'] === 'true').length >= 1, true);
+  assert.equal(roUi.find(popover, 'agy-account-add-quick'), null);
+  assert.equal(roUi.find(swTree, 'agy-account-switch-dialog'), null);
+  assert.equal(roUi.find(swTree, 'agy-account-row-stale-acct'), null);
+
+  // Order: live current first, then carol (-90s), then bob (-180s)
+  const rows = roUi.findAll(popover, n => typeof n.props?.['data-testid'] === 'string' && n.props['data-testid'].startsWith('agy-account-row-'));
+  assert.deepEqual(rows.map(r => r.props['data-testid']), [
+    'agy-account-row-live-current',
+    'agy-account-row-offline:carol@example.com',
+    'agy-account-row-offline:bob@example.com'
+  ]);
+  for (const row of rows) {
+    assert.equal(row.type, 'div');
+    assert.equal(row.props['data-readonly'], 'true');
+    assert.equal(row.props.onClick, undefined);
+  }
+  const popText = roUi.collectText(popover);
+  assert.ok(popText.includes('66%'));
+  assert.ok(popText.includes('78%'));
+  assert.ok(popText.includes('44%'));
+  assert.ok(popText.includes('观测于 '));
+  assert.ok(popText.includes('查看额度详情'));
+
+  roUi.find(popover, 'agy-popover-refresh-quotas').props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(refreshed, ['']);
+  roUi.find(popover, 'agy-account-open-manager').props.onClick();
+  roUi.find(popover, 'agy-account-open-settings').props.onClick();
+  assert.deepEqual(openedTabs, ['quota']);
+  assert.equal(settingsOpened, 1);
+
+  // 3. multiAccount ON still allows switching while keeping autoSwitchAccount OFF
+  const switchOnlyUi = createPanelHarness(
+    { activeId: 'a1', accounts: [{ id: 'a1', email: 'alice@example.com', name: 'Alice', hasCredential: true }] },
+    { multiAccount: true, accountSwitcher: true, autoSwitchAccount: false, language: 'zh-CN' }
+  );
+  let multiSettings = switchOnlyUi.renderSettings();
+  switchOnlyUi.find(multiSettings, 'agy-settings-cat-accounts').props.onClick();
+  multiSettings = switchOnlyUi.renderSettings();
+  assert.equal(switchOnlyUi.find(multiSettings, 'agy-setting-sidebarQuotaPanel'), null);
+  assert.ok(switchOnlyUi.find(multiSettings, 'agy-setting-accountSwitcher'));
+  assert.equal(switchOnlyUi.find(multiSettings, 'agy-setting-autoSwitchAccount').props.checked, false);
+});
+
+test('unconfigured AiModelRow pickers stay clickable and let users add or edit custom providers in place (including from search)', async () => {
+  const changes = [];
+  let providers = [];
+  const savedProviders = [];
+  const ui = createPanelHarness(
+    null,
+    {
+      enabled: true,
+      language: 'zh-CN',
+      betaComposerPredict: true,
+      betaPromptEnhance: true,
+      betaThinkingEngine: 'ai',
+      betaAiModel: '',
+      betaAiPredictModel: '',
+      betaAiEnhanceModel: '',
+      betaAiTranslateModel: ''
+    },
+    {
+      onChange: patch => changes.push(patch),
+      betaProviders: () => providers,
+      betaProvidersList: async () => ({ ok: true, providers }),
+      betaProviderSave: async payload => {
+        const saved = {
+          id: payload.id || `prov-${savedProviders.length + 1}`,
+          name: payload.name,
+          protocol: payload.protocol,
+          baseUrl: payload.baseUrl,
+          apiKey: payload.apiKey,
+          enableProviderWebSearch: payload.enableProviderWebSearch !== false,
+          models: payload.models || []
+        };
+        savedProviders.push(saved);
+        providers = providers.some(p => p.id === saved.id)
+          ? providers.map(p => p.id === saved.id ? saved : p)
+          : [...providers, saved];
+        return { ok: true, provider: saved, providers };
+      }
+    }
+  );
+
+  // 1. In Advanced tab with 0 providers: enhance/predict/translate/default triggers are all enabled
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = ui.renderSettings();
+  for (const slot of ['predict', 'enhance', 'translate', 'default']) {
+    const trigger = ui.find(tree, `agy-model-assign-trigger-${slot}`);
+    assert.ok(trigger, `Expected trigger for ${slot}`);
+    assert.equal(trigger.props.disabled, false, `${slot} trigger must not be disabled when unconfigured`);
+  }
+
+  // 2. Also works directly via Settings Search where BetaCustomAiSection is hidden
+  ui.find(tree, 'agy-settings-search').props.onChange({ target: { value: '提示词增强模型' } });
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-ai-providers-section'), null);
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = ui.renderSettings();
+  const emptyPicker = ui.find(tree, 'agy-model-assign-picker-enhance');
+  assert.ok(emptyPicker);
+  assert.ok(ui.find(emptyPicker, 'agy-model-picker-no-providers'));
+  assert.equal(ui.find(emptyPicker, 'agy-model-assign-follow-enhance'), null);
+
+  // Clicking "添加供应商" opens AiProviderModal in place
+  ui.find(emptyPicker, 'agy-model-picker-add-provider').props.onClick();
+  tree = ui.renderSettings();
+  const modal = ui.find(tree, 'agy-ai-provider-modal');
+  assert.ok(modal);
+  ui.find(modal, 'agy-provider-name').props.onChange({ target: { value: 'Empty First' } });
+  ui.find(modal, 'agy-provider-base-url').props.onChange({ target: { value: 'https://api.example.com/v1' } });
+  ui.find(modal, 'agy-provider-api-key').props.onChange({ target: { value: 'sk-test-123' } });
+  // Save without models first to verify the "provider has 0 models -> Configure models" path
+  tree = ui.renderSettings();
+  await ui.findAll(ui.find(tree, 'agy-ai-provider-modal'), n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-ai-provider-modal'), null);
+
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = ui.renderSettings();
+  const noModelsPicker = ui.find(tree, 'agy-model-assign-picker-enhance');
+  assert.ok(ui.find(noModelsPicker, 'agy-model-picker-no-models'));
+  ui.find(noModelsPicker, 'agy-model-picker-edit-provider').props.onClick();
+  tree = ui.renderSettings();
+  const editModal = ui.find(tree, 'agy-ai-provider-modal');
+  assert.ok(editModal);
+  assert.equal(ui.find(editModal, 'agy-provider-name').props.value, 'Empty First');
+  ui.find(editModal, 'agy-provider-models').props.onChange({ target: { value: 'gpt-4o-mini' } });
+  tree = ui.renderSettings();
+  await ui.findAll(ui.find(tree, 'agy-ai-provider-modal'), n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-ai-provider-modal'), null);
+
+  // Now the enhance picker lists the newly configured model and selects it cleanly
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = ui.renderSettings();
+  const readyPicker = ui.find(tree, 'agy-model-assign-picker-enhance');
+  assert.ok(ui.find(readyPicker, 'agy-model-picker-add-provider-btn'));
+  const opt = ui.find(readyPicker, 'agy-model-assign-option-enhance');
+  assert.equal(opt.props['data-model-ref'], 'prov-1::gpt-4o-mini');
+  opt.props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { betaAiEnhanceModel: 'prov-1::gpt-4o-mini' });
+});
+
+test('PR #738: read-only AccountSwitcher renders avatar, alias, name, and plan badge from enriched snapshots and capabilities', () => {
+  const now = Date.now();
+  const snapshots = {
+    'alice@example.com': {
+      email: 'alice@example.com',
+      name: 'Alice Snapshot',
+      alias: '主力号',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/alice-snap',
+      tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
+      observedAt: now - 30_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.88, resetTimeMs: now + 3600_000 }] }
+      ]
+    },
+    'bob@example.com': {
+      email: 'bob@example.com',
+      name: 'Bob Pro',
+      alias: '备用B',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/bob-snap',
+      tier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+      observedAt: now - 90_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.72, resetTimeMs: now + 3600_000 }] }
+      ]
+    }
+  };
+  let historyLoads = 0;
+  const effects = [];
+  const ui = createPanelHarness(
+    null,
+    { multiAccount: false, sidebarQuotaPanel: true, accountQuotaWindow: '5h', language: 'zh-CN' },
+    {
+      useEffect: fn => effects.push(fn),
+      capabilities: { email: 'alice@example.com', name: '', avatarUrl: '', plan: '', planId: '' },
+      quotaSnapshots: snapshots,
+      onLoadQuotaHistory: () => { historyLoads++; }
+    }
+  );
+  let tree = ui.renderSwitcher();
+  const trigger = ui.find(tree, 'agy-account-switcher-trigger');
+  assert.ok(ui.collectText(trigger).includes('Alice Snapshot'));
+  assert.ok(ui.collectText(trigger).includes('主力号'));
+  assert.ok(ui.collectText(trigger).includes('Ultra'));
+  const triggerImg = ui.findAll(trigger, n => n.type === 'img')[0];
+  assert.equal(triggerImg?.props?.src, 'https://lh3.googleusercontent.com/a/alice-snap');
+
+  trigger.props.onClick();
+  tree = ui.renderSwitcher();
+  const bobRow = ui.find(tree, 'agy-account-row-offline:bob@example.com');
+  assert.ok(bobRow);
+  assert.ok(ui.collectText(bobRow).includes('Bob Pro'));
+  assert.ok(ui.collectText(bobRow).includes('备用B'));
+  assert.ok(ui.collectText(bobRow).includes('Pro'));
+  const bobImg = ui.findAll(bobRow, n => n.type === 'img')[0];
+  assert.equal(bobImg?.props?.src, 'https://lh3.googleusercontent.com/a/bob-snap');
+  assert.equal(historyLoads, 0);
+});
+
+test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI provider detection, fill, and import', async () => {
+  const changes = [];
+  let providers = [];
+  let detectCalls = 0;
+  const savedPayloads = [];
+  const detectedList = [
+    {
+      id: 'magpie',
+      name: 'Magpie',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      models: ['workbuddy-ai/deepseek-v4.1-flash'],
+      modelMeta: { 'workbuddy-ai/deepseek-v4.1-flash': { contextWindow: 1000000 } },
+      needsAuth: false,
+      latencyMs: 5
+    },
+    {
+      id: 'lm-studio',
+      name: 'LM Studio',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      models: [],
+      modelMeta: {},
+      needsAuth: true,
+      latencyMs: 8
+    },
+    {
+      id: 'ollama',
+      name: 'Ollama',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      models: ['qwen2.5-coder:7b'],
+      modelMeta: {},
+      needsAuth: false,
+      latencyMs: 6
+    }
+  ];
+
+  const ui = createPanelHarness(
+    null,
+    { enabled: true, language: 'zh-CN', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
+    {
+      onChange: patch => changes.push(patch),
+      betaProviders: () => providers,
+      betaProvidersList: async () => ({ ok: true, providers }),
+      betaDetectLocalProviders: async () => { detectCalls++; return { ok: true, providers: detectedList }; },
+      betaProviderSave: async payload => {
+        savedPayloads.push(payload);
+        const saved = {
+          id: `prov-local-${savedPayloads.length}`,
+          name: payload.name,
+          protocol: payload.protocol,
+          baseUrl: payload.baseUrl,
+          apiKey: payload.apiKey || '',
+          enableProviderWebSearch: payload.enableProviderWebSearch !== false,
+          models: payload.models || [],
+          ...(payload.modelMeta ? { modelMeta: payload.modelMeta } : {})
+        };
+        providers = [...providers, saved];
+        return { ok: true, provider: saved, providers };
+      }
+    }
+  );
+
+  // 1. UnifiedModelPicker empty state -> detect -> Import & select single-model Magpie
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = ui.renderSettings();
+  const emptyPicker = ui.find(tree, 'agy-model-assign-picker-enhance');
+  assert.ok(ui.find(emptyPicker, 'agy-model-picker-detect-local'));
+  await ui.find(emptyPicker, 'agy-model-picker-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(detectCalls, 1);
+  assert.ok(ui.find(tree, 'agy-model-picker-detected-item-magpie'));
+  assert.ok(ui.find(tree, 'agy-model-picker-prefill-lm-studio'));
+
+  await ui.find(tree, 'agy-model-picker-import-magpie').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 1);
+  assert.equal(savedPayloads[0].baseUrl, 'http://127.0.0.1:3425/v1');
+  assert.deepEqual({ ...changes.at(-1) }, { betaAiEnhanceModel: 'prov-local-1::workbuddy-ai/deepseek-v4.1-flash' });
+
+  // 2. BetaCustomAiSection detect button -> opens modal and populates detected list on manual click
+  ui.find(tree, 'agy-ai-provider-detect').props.onClick();
+  tree = ui.renderSettings();
+  const modal = ui.find(tree, 'agy-ai-provider-modal');
+  assert.ok(modal);
+  await ui.find(modal, 'agy-provider-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.ok(ui.find(tree, 'agy-provider-detected-list'));
+  ui.find(tree, 'agy-provider-detected-fill-lm-studio').props.onClick();
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-provider-name').props.value, 'LM Studio');
+  assert.equal(ui.find(tree, 'agy-provider-base-url').props.value, 'http://127.0.0.1:1234/v1');
+  // Already-configured Magpie must NOT offer an active one-click import button that creates duplicates
+  assert.equal(ui.find(tree, 'agy-provider-detected-import-magpie'), null);
+  const configuredBtn = ui.find(tree, 'agy-provider-detected-configured-magpie');
+  assert.ok(configuredBtn);
+  assert.equal(configuredBtn.props.disabled, true);
+  assert.equal(ui.collectText(configuredBtn), '已配置');
+  // Unconfigured Ollama still offers one-click import
+  assert.ok(ui.find(tree, 'agy-provider-detected-import-ollama'));
+});
+
+test('SSH remote windows hide local AI provider detection controls and handle SSH_UNSUPPORTED responses cleanly', async () => {
+  const sshUi = createPanelHarness(
+    null,
+    { enabled: true, language: 'zh-CN', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
+    {
+      isRemoteSsh: true,
+      betaProviders: () => [],
+      betaProvidersList: async () => ({ ok: true, providers: [] }),
+      betaDetectLocalProviders: async () => ({ ok: false, code: 'SSH_UNSUPPORTED', providers: [] })
+    }
+  );
+  let tree = sshUi.renderSettings();
+  sshUi.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = sshUi.renderSettings();
+  assert.equal(sshUi.find(tree, 'agy-ai-provider-detect'), null);
+
+  sshUi.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = sshUi.renderSettings();
+  const picker = sshUi.find(tree, 'agy-model-assign-picker-enhance');
+  assert.equal(sshUi.find(picker, 'agy-model-picker-detect-local'), null);
+
+  sshUi.find(tree, 'agy-ai-provider-add').props.onClick();
+  tree = sshUi.renderSettings();
+  const modal = sshUi.find(tree, 'agy-ai-provider-modal');
+  assert.ok(modal);
+  assert.equal(sshUi.find(modal, 'agy-provider-detect-local'), null);
+
+  // Even if the renderer hasn't flagged SSH yet and receives SSH_UNSUPPORTED from host, feedback is clean and non-error
+  const fallbackUi = createPanelHarness(
+    null,
+    { enabled: true, language: 'en', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
+    {
+      isRemoteSsh: false,
+      betaProviders: () => [],
+      betaProvidersList: async () => ({ ok: true, providers: [] }),
+      betaDetectLocalProviders: async () => ({ ok: false, code: 'SSH_UNSUPPORTED', providers: [] })
+    }
+  );
+  tree = fallbackUi.renderSettings();
+  fallbackUi.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = fallbackUi.renderSettings();
+  fallbackUi.find(tree, 'agy-ai-provider-add').props.onClick();
+  tree = fallbackUi.renderSettings();
+  await fallbackUi.find(tree, 'agy-provider-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = fallbackUi.renderSettings();
+  const fb = fallbackUi.find(tree, 'agy-provider-feedback');
+  assert.ok(fb);
+  assert.equal(fb.props['data-tone'], 'info');
+  assert.match(fallbackUi.collectText(fb), /unavailable in SSH remote windows/);
 });

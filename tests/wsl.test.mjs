@@ -757,3 +757,14 @@ test('WSL conversion preserves UNC names and distinguishes drive roots from unma
   assert.equal(wslPathToWindows(path, missing), '');
   assert.equal(wslPathToWindows('/mnt/d', missing), 'D:\\');
 });
+
+test('parseWslDriveMounts ignores subdirectory 9p/drvfs mounts when locating drive roots', () => {
+  const mounts = [
+    'drvfs /work 9p rw,dirsync,noatime,aname=drvfs;path=C:\\Users\\alice\\work;uid=1000;gid=1000 0 0',
+    'drvfs /mnt/c 9p rw,dirsync,noatime,aname=drvfs;path=C:\\;uid=1000;gid=1000 0 0',
+    'drvfs /mnt/d 9p rw,dirsync,noatime,aname=drvfs;path=D:;uid=1000;gid=1000 0 0'
+  ].join('\n');
+  const drives = parseWslDriveMounts(mounts);
+  assert.equal(drives.get('c'), '/mnt/c');
+  assert.equal(drives.get('d'), '/mnt/d');
+});

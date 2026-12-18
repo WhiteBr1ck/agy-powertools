@@ -2308,3 +2308,156 @@ test('Issue #649: leaked NODE_OPTIONS=--use-env-proxy / NODE_USE_ENV_PROXY=1 emi
   assert.equal(health.debugPortReached, true, 'direct loopback fallback must reach /json/list when leaked env proxy breaks fetch');
   assert.equal(health.lastPollError, null);
 });
+
+test('PR #738: native-host enriches local snapshots read-only from accounts.json without touching vault and exposes beta.detectLocalProviders', async t => {
+  let vaultAccessed = 0;
+  let detectCalls = 0;
+  const fakeVault = {
+    isSupported: () => true,
+    readActive() { vaultAccessed++; return { exists: false }; },
+    read() { vaultAccessed++; return null; },
+    write() { vaultAccessed++; },
+    writeActive() { vaultAccessed++; }
+  };
+  const { dataDir, rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    settings: { multiAccount: false, sidebarQuotaPanel: true },
+    options: {
+      accountsVault: fakeVault,
+      detectLocalAiProviders: async () => {
+        detectCalls++;
+        return {
+          ok: true,
+          providers: [{ id: 'magpie', name: 'Magpie', protocol: 'openai', baseUrl: 'http://127.0.0.1:3425/v1', models: ['auto/deepseek-v4.1-flash'], modelMeta: {}, needsAuth: false, latencyMs: 4 }]
+        };
+      }
+    }
+  });
+  writeFileSync(join(dataDir, 'accounts.json'), JSON.stringify({
+    version: 2,
+    accounts: [{
+      id: 'acct-1',
+      email: 'offline@example.com',
+      name: 'Offline Alice',
+      alias: '主力账号',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/offline-alice',
+      tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra', multiplier: 20 }
+    }]
+  }));
+  await rpc('quota.observe', undefined, {
+    accountKey: 'offline@example.com',
+    capturedAtMs: Date.now() - 60_000,
+    groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.7, resetTimeMs: Date.now() + 86_400_000 }] }]
+  });
+
+  const history = await rpc('quota.history', undefined, {});
+  assert.equal(history.snapshots['offline@example.com'].name, 'Offline Alice');
+  assert.equal(history.snapshots['offline@example.com'].alias, '主力账号');
+  assert.equal(history.snapshots['offline@example.com'].avatarUrl, 'https://lh3.googleusercontent.com/a/offline-alice');
+  assert.deepEqual(history.snapshots['offline@example.com'].tier, { id: 'g1-ultra-tier', name: 'Google AI Ultra', multiplier: 20 });
+
+  const observeReply = await rpc('quota.observe', undefined, {
+    accountKey: 'live@example.com',
+    capturedAtMs: Date.now(),
+    groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.9, resetTimeMs: Date.now() + 86_400_000 }] }],
+    profile: {
+      name: 'Live Bob',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/live-bob',
+      tier: { id: 'g1-pro-tier', name: 'Google AI Pro' }
+    }
+  });
+  assert.equal(observeReply.snapshots['live@example.com'].name, 'Live Bob');
+  assert.equal(observeReply.snapshots['live@example.com'].avatarUrl, 'https://lh3.googleusercontent.com/a/live-bob');
+  assert.equal(observeReply.snapshots['offline@example.com'].alias, '主力账号');
+  assert.equal(vaultAccessed, 0, 'Read-only quota snapshot enrichment must never touch credential vault');
+
+  const detected = await rpc('beta.detectLocalProviders', undefined, {});
+  assert.equal(detectCalls, 1);
+  assert.equal(detected.ok, true);
+  assert.equal(detected.providers[0].id, 'magpie');
+});
+
+test('SSH remote sidecar skips implicit DevToolsActivePort polling while honoring explicit portFile overrides', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-skip-cdp-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  const server = createServer((req, res) => {
+    if (req.url === '/json/list') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([]));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  writeFileSync(portFile, `${port}\n`);
+
+  const sshEnv = { ANTIGRAVITY_VSCODE_HOST: '1', SSH_CONNECTION: '10.0.0.1 1234 10.0.0.2 22' };
+  const skippedStatuses = [];
+  const skippedHost = startNativeIntegration({
+    dataDir: dir,
+    platform: 'linux',
+    wsl: false,
+    env: sshEnv,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus: msg => skippedStatuses.push(msg),
+    connect: () => { throw new Error('Should not connect CDP in SSH remote mode'); }
+  });
+  const overrideStatuses = [];
+  const overrideHost = startNativeIntegration({
+    dataDir: dir,
+    portFile,
+    platform: 'linux',
+    wsl: false,
+    env: sshEnv,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus: msg => overrideStatuses.push(msg),
+    discover: async () => []
+  });
+  t.after(async () => {
+    await skippedHost();
+    await overrideHost();
+    await new Promise(resolve => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const skippedHealth = await skippedHost.health();
+  assert.equal(skippedHealth.connected, false);
+  assert.equal(skippedHealth.debugPortReached, false);
+  assert.ok(skippedStatuses.includes('[native-ui] SSH 远端模式已就绪'));
+
+  const overrideHealth = await overrideHost.health();
+  assert.equal(overrideHealth.debugPortReached, true);
+});
+
+test('beta.detectLocalProviders returns SSH_UNSUPPORTED on SSH remote windows without probing localhost', async t => {
+  let detectCalls = 0;
+  const detectStub = async () => {
+    detectCalls++;
+    return {
+      ok: true,
+      providers: [{ id: 'magpie', name: 'Magpie', protocol: 'openai', baseUrl: 'http://127.0.0.1:3425/v1', models: ['m1'], modelMeta: {}, needsAuth: false, latencyMs: 3 }]
+    };
+  };
+
+  for (const [label, hostCfg] of [
+    ['ssh window probe', { evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh', sshHost: 'prod-box' } } }) }],
+    ['ssh remote env', { platform: 'linux', env: { SSH_CONNECTION: '10.0.0.1 5555 10.0.0.2 22' }, evaluateProbe: () => ({ result: { value: { isHub: true } } }), options: { wsl: false } }]
+  ]) {
+    await t.test(label, async sub => {
+      const { rpc } = await startHost(sub, {
+        ...hostCfg,
+        options: {
+          ...(hostCfg.options || {}),
+          detectLocalAiProviders: detectStub
+        }
+      });
+      const res = await rpc('beta.detectLocalProviders', undefined, {});
+      assert.deepEqual(res, { ok: false, code: 'SSH_UNSUPPORTED', providers: [] });
+      assert.equal(detectCalls, 0, `${label} must not invoke local provider detector`);
+    });
+  }
+});
