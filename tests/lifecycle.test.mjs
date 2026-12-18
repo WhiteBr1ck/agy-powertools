@@ -399,6 +399,32 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
   );
 });
 
+test('repairInstalledWakeupHook moves a Linux hook to antigravity-app after the 2.42.0 rename', async t => {
+  const s = sandbox();
+  t.after(s.clean);
+  await installPlugin({ bundle: original, home: s.home, stop, platform: 'linux', env: {}, execPath: '/usr/bin/node' });
+  const appDir = join(s.root, 'Antigravity');
+  mkdirSync(appDir, { recursive: true });
+  const hooksPath = join(s.paths.installed, 'hooks.json');
+  const scriptPath = join(s.paths.installed, 'scripts', 'external-worker-hook.mjs');
+  const cfg = JSON.parse(readFileSync(hooksPath, 'utf8'));
+  cfg['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = `ELECTRON_RUN_AS_NODE=1 '${join(appDir, 'antigravity')}' '${scriptPath}'`;
+  const bytes = Buffer.from(JSON.stringify(cfg, null, 2) + '\n');
+  writeFileSync(hooksPath, bytes);
+  const receiptPath = join(s.paths.installed, '.agy-install.json');
+  const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+  receipt.files.find(file => file.path === 'hooks.json').sha256 = sha256(bytes);
+  atomicJson(receiptPath, receipt);
+  const repair = () => repairInstalledWakeupHook({ home: s.home, installDir: s.paths.installed, platform: 'linux' });
+
+  assert.deepEqual(repair(), { repaired: false, reason: 'already-valid' });
+  writeFileSync(join(appDir, 'antigravity-app'), '');
+  const newCommand = `ELECTRON_RUN_AS_NODE=1 '${join(appDir, 'antigravity-app')}' '${scriptPath}'`;
+  assert.deepEqual(repair(), { repaired: true, command: newCommand });
+  assert.equal(JSON.parse(readFileSync(hooksPath, 'utf8'))['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command, newCommand);
+  assert.deepEqual(repair(), { repaired: false, reason: 'already-valid' });
+});
+
 test('Windows generated wakeup hook command executes cleanly in cmd.exe with exact ELECTRON_RUN_AS_NODE=1', { skip: process.platform !== 'win32' }, async t => {
   const s = sandbox('agy space hook-');
   t.after(s.clean);
