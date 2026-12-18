@@ -5145,3 +5145,223 @@ test('sidebarPinnedProject settings copy renders in all 13 languages without mid
     }
   }
 });
+
+test('Issue #739: command review prompt header Allow ...? and option No localize across all 13 languages without mis-translating plain prose', () => {
+  const makeEl = (tag, { role = '', tabindex = '', attrs = {} } = {}) => ({
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    childNodes: [],
+    parentElement: null,
+    matches(sel) {
+      return sel.split(',').map(s => s.trim()).some(p => {
+        if (p === tag) return true;
+        if (role && p === `[role="${role}"]`) return true;
+        if (tabindex && p === `[tabindex="${tabindex}"]`) return true;
+        if (attrs['data-markdown-root'] !== undefined && p === '[data-markdown-root]') return true;
+        return false;
+      });
+    },
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentElement) {
+        if (cur.matches?.(sel)) return cur;
+      }
+      return null;
+    }
+  });
+  const makeText = (text, parent) => {
+    const node = { nodeType: 3, nodeValue: text, isConnected: true, parentElement: parent };
+    parent.childNodes.push(node);
+    return node;
+  };
+
+  // Split approval row: <div tabindex="0"><span>No </span><span>(tell the agent what to do instead)</span></div>
+  const splitRow = makeEl('div', { tabindex: '0' });
+  const splitNoSpan = makeEl('span');
+  const splitHintSpan = makeEl('span');
+  splitNoSpan.parentElement = splitRow;
+  splitHintSpan.parentElement = splitRow;
+  splitRow.childNodes.push(splitNoSpan, splitHintSpan);
+  const splitNoNode = makeText('No ', splitNoSpan);
+  const splitHintNode = makeText('(tell the agent what to do instead)', splitHintSpan);
+
+  // Nested wrapper inside a plain div row (without tabindex/button)
+  const plainOptDiv = makeEl('div');
+  const plainNoSpan = makeEl('span');
+  const plainHintSpan = makeEl('span');
+  plainNoSpan.parentElement = plainOptDiv;
+  plainHintSpan.parentElement = plainOptDiv;
+  plainOptDiv.childNodes.push(plainNoSpan, plainHintSpan);
+  const nestedSplitNoNode = makeText('No ', plainNoSpan);
+  const nestedSplitHintNode = makeText('(tell the agent what to do instead)', plainHintSpan);
+
+  // Interactive controls with standalone "No"
+  const buttonEl = makeEl('button');
+  const buttonNoNode = makeText('No', buttonEl);
+  const optionEl = makeEl('div', { role: 'option' });
+  const optionNoNode = makeText('No', optionEl);
+
+  // Plain prose / overview label "No" must stay untouched
+  const proseDiv = makeEl('div');
+  const proseNoNode = makeText('No', proseDiv);
+
+  // Command review header & single-string option
+  const headerEl = makeEl('div');
+  const headerNode = makeText('Allow check Desktop directory access?', headerEl);
+  const combinedOptionEl = makeEl('div');
+  const combinedOptionNode = makeText('No (tell the agent what to do instead)', combinedOptionEl);
+
+  // Markdown response body must stay untouched
+  const mdRoot = makeEl('div', { attrs: { 'data-markdown-root': '' } });
+  const mdText = makeText('Allow check Desktop directory access?', mdRoot);
+
+  const nodes = [
+    splitNoNode, splitHintNode,
+    nestedSplitNoNode, nestedSplitHintNode,
+    buttonNoNode, optionNoNode, proseNoNode,
+    headerNode, combinedOptionNode, mdText
+  ];
+  const doc = {
+    nodeType: 9,
+    body: makeEl('body'),
+    createTreeWalker() {
+      let i = 0;
+      return { nextNode: () => nodes[i++] || null };
+    },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const { t } = context.__agyI18n;
+  const { originalText } = context.__agyLocalization;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+
+  assert.equal(headerNode.nodeValue, '是否允许 check Desktop directory access？');
+  assert.equal(combinedOptionNode.nodeValue, '否（告诉智能体改用什么方式处理）');
+  assert.equal(splitNoNode.nodeValue, '否 ');
+  assert.equal(splitHintNode.nodeValue, '（告诉智能体改用什么方式处理）');
+  assert.equal(nestedSplitNoNode.nodeValue, '否 ');
+  assert.equal(buttonNoNode.nodeValue, '否');
+  assert.equal(optionNoNode.nodeValue, '否');
+  assert.equal(proseNoNode.nodeValue, 'No');
+  assert.equal(mdText.nodeValue, 'Allow check Desktop directory access?');
+  assert.equal(originalText(splitRow).trim(), 'No (tell the agent what to do instead)');
+
+  // All 13 languages check for Allow ...?, No, and No (tell the agent what to do instead)
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    const headerTranslated = t('Allow check Desktop directory access?', language);
+    const combinedTranslated = t('No (tell the agent what to do instead)', language);
+    const noTranslated = t('No', language);
+    assert.ok(headerTranslated?.trim() && headerTranslated.includes('check Desktop directory access'), `${language}: header`);
+    assert.ok(combinedTranslated?.trim(), `${language}: combined option`);
+    assert.ok(noTranslated?.trim(), `${language}: No`);
+    assert.doesNotMatch(headerTranslated, forbiddenDot, `${language}: header dot`);
+    assert.doesNotMatch(combinedTranslated, forbiddenDot, `${language}: combined dot`);
+    assert.doesNotMatch(noTranslated, forbiddenDot, `${language}: No dot`);
+    if (language !== 'en') {
+      assert.notEqual(headerTranslated, 'Allow check Desktop directory access?', `${language}: header untranslated`);
+      assert.notEqual(combinedTranslated, 'No (tell the agent what to do instead)', `${language}: combined untranslated`);
+      if (language !== 'es') assert.notEqual(noTranslated, 'No', `${language}: No untranslated`);
+    }
+    if (pack) {
+      assert.equal(noTranslated, pack.entries.No, `${language}: entries.No`);
+      assert.equal(combinedTranslated, pack.entries['No (tell the agent what to do instead)'], `${language}: entries combined`);
+    }
+  }
+
+  // Test French DOM application + English restore
+  context.__agyLocalePack = getLocalePack('fr');
+  context.__agyLocalization.apply('fr', true);
+  assert.equal(splitNoNode.nodeValue, 'Non ');
+  assert.equal(headerNode.nodeValue, 'Autoriser check Desktop directory access ?');
+  assert.equal(proseNoNode.nodeValue, 'No');
+
+  context.__agyLocalePack = null;
+  context.__agyLocalization.apply('en', true);
+  assert.equal(splitNoNode.nodeValue, 'No ');
+  assert.equal(headerNode.nodeValue, 'Allow check Desktop directory access?');
+  assert.equal(combinedOptionNode.nodeValue, 'No (tell the agent what to do instead)');
+  assert.equal(proseNoNode.nodeValue, 'No');
+});
+
+test('Issue #748: Antigravity 2.42.0 native UI strings translate across all 13 languages without markdown leakage or middle dots', () => {
+  const makeEl = (tag, attrs = {}) => ({
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    childNodes: [],
+    parentElement: null,
+    getAttribute: name => (Object.hasOwn(attrs, name) ? attrs[name] : null),
+    closest(selector) {
+      const parts = selector.split(',').map(s => s.trim()).filter(Boolean);
+      let cur = this;
+      while (cur) {
+        for (const part of parts) {
+          if (part === '[data-markdown-root]' && cur.getAttribute('data-markdown-root') !== null) return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+  });
+  const makeText = (value, parent) => {
+    const node = { nodeType: 3, nodeValue: value, isConnected: true, parentElement: parent };
+    parent.childNodes.push(node);
+    return node;
+  };
+  const samples = [
+    ['Preferences', '偏好设置', '偏好設定'],
+    ['Show tool arguments', '显示工具参数', '顯示工具參數'],
+    ['Hide tool arguments', '隐藏工具参数', '隱藏工具參數'],
+    ['Needs review', '待审查', '待審查']
+  ];
+  const uiNodes = samples.map(([en]) => makeText(en, makeEl('div')));
+  const mdRoot = makeEl('div', { 'data-markdown-root': '' });
+  const mdNodes = samples.map(([en]) => makeText(en, mdRoot));
+  const allNodes = [...uiNodes, ...mdNodes];
+  const doc = {
+    nodeType: 9,
+    body: makeEl('body'),
+    createTreeWalker() {
+      let i = 0;
+      return { nextNode: () => allNodes[i++] || null };
+    },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const { t } = context.__agyI18n;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+
+  for (let i = 0; i < samples.length; i++) {
+    const [en, zh, tw] = samples[i];
+    assert.equal(uiNodes[i].nodeValue, zh);
+    assert.equal(mdNodes[i].nodeValue, en);
+    assert.equal(t(en, 'zh-CN'), zh);
+    assert.equal(t(en, 'zh-TW'), tw);
+    assert.equal(t(en, 'en'), en);
+    for (const language of SUPPORTED_LANGUAGES) {
+      const pack = context.__agyLocalePack = getLocalePack(language);
+      const translated = t(en, language);
+      assert.ok(translated?.trim(), `${language}: ${en}`);
+      assert.doesNotMatch(translated, forbiddenDot, `${language}: ${en}`);
+      if (language !== 'en') assert.notEqual(translated, en, `${language}: untranslated ${en}`);
+      if (pack) assert.equal(translated, pack.entries[en], `${language}: pack.entries[${en}]`);
+    }
+  }
+
+  context.__agyLocalePack = null;
+  context.__agyLocalization.apply('en', true);
+  for (let i = 0; i < samples.length; i++) {
+    assert.equal(uiNodes[i].nodeValue, samples[i][0]);
+  }
+});

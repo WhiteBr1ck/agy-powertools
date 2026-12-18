@@ -13,8 +13,10 @@ import {
   clearCodexCaches,
   createCodexQuotaReader,
   parseCodexRolloutQuota,
+  queryCodexAppServer,
   CODEX_BINARY_CACHE_TTL_MS,
   CODEX_MODELS_CACHE_TTL_MS,
+  MAX_NDJSON_LINE,
   detectCodexBinary,
   inferContextWindowLimit,
   isValidServiceTier,
@@ -1542,7 +1544,7 @@ test('readCodexRolloutContext scans reverse-chronological sessions, skips null i
     assert.equal(readCodexRolloutContext({ threadId: '../escape', codexHome }), null);
     assert.equal(readCodexRolloutContext({ threadId: 'thr_missing_999', codexHome }), null);
 
-    const parsed = readCodexRolloutContext({ threadId, home: tmp.dir });
+    const parsed = readCodexRolloutContext({ threadId, home: tmp.dir, env: {} });
     assert.ok(parsed);
     assert.equal(parsed.path, rolloutFile);
     assert.equal(parsed.usedTokens, 149663);
@@ -2302,6 +2304,307 @@ test('runCodexExec speedTps excludes startup latency and unioned parallel local 
     assert.equal(res.ok, true);
     assert.equal(res.durationMs, 2500);
     assert.equal(res.speedTps, 120);
+  } finally {
+    tmp.clean();
+  }
+});
+
+test('MAX_NDJSON_LINE matches the 16 MiB stdout line cap used by claude-bridge', () => {
+  assert.equal(MAX_NDJSON_LINE, 16 * 1024 * 1024);
+});
+
+test('runCodexExec enforces maxLineBytes on newline-terminated and unterminated multi-byte UTF-8 stdout lines', async () => {
+  const tmp = makeTempDir('agy-codex-line-cap-exec-');
+  try {
+    const baseOpts = {
+      binPath: join(tmp.dir, 'codex-line-cap'),
+      prompt: 'line cap test',
+      cwd: tmp.dir,
+      home: tmp.dir,
+      env: { CODEX_HOME: tmp.dir },
+      maxLineBytes: 128
+    };
+
+    const makeKillableChild = writeStdout => {
+      const signals = [];
+      let closed = false;
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.killed = false;
+      child.kill = sig => {
+        signals.push(sig);
+        child.killed = true;
+        if (!closed) {
+          closed = true;
+          child.signalCode = sig;
+          child.exitCode = null;
+          child.emit('exit', null, sig);
+          child.emit('close', null, sig);
+        }
+        return true;
+      };
+      child.stdin.end = (_data, _enc, cb) => {
+        if (typeof cb === 'function') cb(null);
+        setImmediate(() => writeStdout(child));
+      };
+      return { child, signals };
+    };
+
+    // 1. Oversized newline-terminated line kills the child immediately.
+    const terminated = makeKillableChild(child => {
+      child.stdout.write(JSON.stringify({
+        type: 'item.completed',
+        item: { type: 'agent_message', text: 'x'.repeat(200) }
+      }) + '\n');
+    });
+    await assert.rejects(
+      runCodexExec({ ...baseOpts, spawnFn: () => terminated.child }),
+      err => err.code === 'codex-output-too-large'
+        && err.message === 'Codex output line exceeded 128 bytes'
+    );
+    assert.equal(terminated.child.killed, true);
+    assert.deepEqual(terminated.signals, ['SIGTERM']);
+
+    // 2. Oversized unterminated multi-chunk output with multi-byte UTF-8:
+    //    64 + 40 chars = 104 chars (< 128) but 64 + 80 = 144 UTF-8 bytes (> 128).
+    const prefix = '{"type":"item.completed","item":{"type":"agent_message","text":"';
+    assert.equal(Buffer.byteLength(prefix, 'utf8'), 64);
+    const unterminated = makeKillableChild(child => {
+      child.stdout.write(prefix);
+      setImmediate(() => child.stdout.write('é'.repeat(40)));
+    });
+    await assert.rejects(
+      runCodexExec({ ...baseOpts, spawnFn: () => unterminated.child }),
+      err => err.code === 'codex-output-too-large'
+        && err.message === 'Codex output line exceeded 128 bytes'
+    );
+    assert.equal(unterminated.child.killed, true);
+    assert.deepEqual(unterminated.signals, ['SIGTERM']);
+
+    // 3. A CRLF-terminated line at exactly maxLineBytes completes normally.
+    const exactText = 'a'.repeat(128 - Buffer.byteLength(prefix + '"}}', 'utf8'));
+    const exactLine = `${prefix}${exactText}"}}`;
+    assert.equal(Buffer.byteLength(exactLine, 'utf8'), 128);
+    const makeNormalChild = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.killed = false;
+      child.kill = () => { child.killed = true; };
+      child.stdin.end = (_data, _enc, cb) => {
+        if (typeof cb === 'function') cb(null);
+        setImmediate(() => {
+          child.stdout.write(`${exactLine}\r\n`);
+          child.stdout.end(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } })}\n`);
+          child.exitCode = 0;
+          child.emit('close', 0, null);
+        });
+      };
+      return child;
+    };
+    const okRes = await runCodexExec({ ...baseOpts, spawnFn: makeNormalChild });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.text, exactText);
+  } finally {
+    tmp.clean();
+  }
+});
+
+test('queryCodexAppServer enforces maxLineBytes on newline-terminated and unterminated output and escalates SIGTERM to SIGKILL', async () => {
+  const tmp = makeTempDir('agy-codex-line-cap-query-');
+  const keepAlives = [];
+  try {
+    const makeHangingChild = () => {
+      const signals = [];
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.killed = false;
+      const keepAlive = setTimeout(() => {}, 10_000);
+      keepAlives.push(keepAlive);
+      child.kill = sig => {
+        signals.push(sig);
+        child.killed = true;
+        // Ignore SIGTERM to verify SIGKILL escalation reaps the child.
+        if (sig === 'SIGKILL') {
+          clearTimeout(keepAlive);
+          child.signalCode = sig;
+          child.exitCode = null;
+          child.emit('exit', null, sig);
+          child.emit('close', null, sig);
+        }
+        return true;
+      };
+      return { child, signals };
+    };
+
+    // 1. Oversized newline-terminated line.
+    const terminated = makeHangingChild();
+    const terminatedPromise = queryCodexAppServer({
+      binPath: join(tmp.dir, 'codex-appserver'),
+      env: { CODEX_HOME: tmp.dir },
+      maxLineBytes: 128,
+      spawnFn: (_bin, args) => {
+        assert.deepEqual(args, ['app-server', '--listen', 'stdio://']);
+        setImmediate(() => {
+          terminated.child.stdout.write(
+            `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { padding: 'x'.repeat(200) } })}\n`
+          );
+        });
+        return terminated.child;
+      }
+    });
+    assert.deepEqual(await terminatedPromise, {
+      ok: false,
+      models: [],
+      config: null,
+      errorCode: 'codex-output-too-large',
+      error: 'Codex app-server output line exceeded 128 bytes'
+    });
+    assert.equal(terminated.child.stdin.writableEnded, true);
+    assert.deepEqual(terminated.signals, ['SIGTERM']);
+    await delay(320);
+    assert.deepEqual(terminated.signals, ['SIGTERM', 'SIGKILL']);
+
+    // 2. Oversized unterminated chunk in quotaOnly mode resolves to null.
+    const unterminated = makeHangingChild();
+    const unterminatedPromise = queryCodexAppServer({
+      binPath: join(tmp.dir, 'codex-appserver'),
+      env: { CODEX_HOME: tmp.dir },
+      quotaOnly: true,
+      maxLineBytes: 128,
+      spawnFn: () => {
+        setImmediate(() => {
+          unterminated.child.stdout.write('{"jsonrpc":"2.0","id":1,"result":{"x":"');
+          setImmediate(() => unterminated.child.stdout.write('z'.repeat(100)));
+        });
+        return unterminated.child;
+      }
+    });
+    assert.equal(await unterminatedPromise, null);
+    assert.equal(unterminated.child.stdin.writableEnded, true);
+    assert.deepEqual(unterminated.signals, ['SIGTERM']);
+    await delay(320);
+    assert.deepEqual(unterminated.signals, ['SIGTERM', 'SIGKILL']);
+  } finally {
+    for (const handle of keepAlives) clearTimeout(handle);
+    tmp.clean();
+  }
+});
+
+test('listCodexModels falls back when app-server output exceeds maxLineBytes and quota reader forwards the cap', async () => {
+  clearCodexCaches();
+  const tmp = makeTempDir('agy-codex-line-cap-fallback-');
+  try {
+    const env = { CODEX_HOME: tmp.dir };
+    const fakeBin = join(tmp.dir, 'codex-fallback');
+    const spawned = [];
+    const overflowSpawn = () => {
+      const signals = [];
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.killed = false;
+      child.kill = sig => {
+        signals.push(sig);
+        child.killed = true;
+        child.signalCode = sig;
+        child.emit('exit', null, sig);
+        child.emit('close', null, sig);
+        return true;
+      };
+      setImmediate(() => {
+        child.stdout.write(
+          `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { padding: 'x'.repeat(200) } })}\n`
+        );
+      });
+      spawned.push({ child, signals });
+      return child;
+    };
+    const detectFn = async () => ({
+      available: true,
+      path: fakeBin,
+      version: '0.171.0',
+      source: 'codex-cli',
+      fromPath: true,
+      hasCodexHome: true
+    });
+    let debugCalls = 0;
+    const execFn = async (_path, args) => {
+      assert.deepEqual(args, ['debug', 'models']);
+      debugCalls += 1;
+      return { ok: false, exitCode: 1, stdout: '' };
+    };
+
+    writeFileSync(join(tmp.dir, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'cached-fallback-model' }] }));
+    const cached = await listCodexModels({
+      force: true,
+      home: tmp.dir,
+      env,
+      maxLineBytes: 128,
+      detectFn,
+      execFn,
+      spawnFn: overflowSpawn
+    });
+    assert.equal(cached.available, true);
+    assert.equal(cached.catalogSource, 'models-cache');
+    assert.deepEqual(cached.models.map(m => m.model), ['cached-fallback-model']);
+    assert.equal(debugCalls, 1);
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0].child.stdin.writableEnded, true);
+    assert.deepEqual(spawned[0].signals, ['SIGTERM']);
+
+    rmSync(join(tmp.dir, 'models_cache.json'));
+    writeFileSync(join(tmp.dir, 'config.toml'), [
+      'model = "cpa/Static-Fallback"',
+      'model_reasoning_effort = "high"',
+      'model_context_window = 258400',
+      '[desktop]',
+      'enabled-reasoning-efforts = ["low", "high"]'
+    ].join('\n'));
+    const staticRes = await listCodexModels({
+      force: true,
+      home: tmp.dir,
+      env,
+      maxLineBytes: 128,
+      detectFn,
+      execFn,
+      spawnFn: overflowSpawn
+    });
+    assert.equal(staticRes.available, true);
+    assert.equal(staticRes.catalogSource, 'config-toml');
+    assert.equal(staticRes.defaultModel, 'cpa/Static-Fallback');
+    assert.equal(staticRes.defaultContextWindow, 258400);
+    assert.deepEqual(staticRes.models.map(m => m.model), ['cpa/Static-Fallback']);
+    assert.equal(debugCalls, 2);
+    assert.equal(spawned.length, 2);
+    assert.equal(spawned[1].child.stdin.writableEnded, true);
+    assert.deepEqual(spawned[1].signals, ['SIGTERM']);
+
+    const readQuota = createCodexQuotaReader({
+      home: tmp.dir,
+      env,
+      maxLineBytes: 128,
+      detectBinary: async () => ({ available: true, path: fakeBin }),
+      spawnFn: overflowSpawn
+    });
+    assert.equal(await readQuota({ force: true }), null);
+    assert.equal(spawned.length, 3);
+    assert.equal(spawned[2].child.stdin.writableEnded, true);
+    assert.deepEqual(spawned[2].signals, ['SIGTERM']);
   } finally {
     tmp.clean();
   }

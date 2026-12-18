@@ -282,6 +282,78 @@ test('Windows .lnk shortcuts targeting Antigravity.exe are updated and restored 
   }
 });
 
+test('Linux 2.42.0 antigravity-app executable and desktop entry are discovered', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-linux-app-'));
+  try {
+    const appRoot = join(root, 'Antigravity');
+    const binDir = join(appRoot, 'resources', 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const exe = join(appRoot, 'antigravity-app'), lsExe = join(binDir, 'language_server_linux_x64');
+    writeFileSync(exe, ''); writeFileSync(lsExe, '');
+    assert.equal(resolveAntigravityExecutable({ platform: 'linux', env: { ANTIGRAVITY_AGENTAPI_EXE: lsExe }, home: root, execPath: '' }), exe);
+    assert.equal(resolveAntigravityExecutable({ platform: 'linux', env: {}, home: root, execPath: exe }), exe);
+
+    const home = join(root, 'home'), dataDir = join(root, 'data'), sysApps = join(root, 'sys-apps');
+    mkdirSync(sysApps, { recursive: true });
+    writeFileSync(join(sysApps, 'antigravity-app.desktop'), `[Desktop Entry]\nExec="${exe}" %U\n`);
+    const created = configureLaunchers({ home, dataDir, platform: 'linux', sandbox: true, systemApplicationsDir: sysApps });
+    const userApps = join(home, '.local', 'share', 'applications');
+    const userFile = join(userApps, 'antigravity-app.desktop');
+    assert.deepEqual(created.updated, [userFile]);
+    assert.equal(readFileSync(userFile, 'utf8'), `[Desktop Entry]\nExec="${exe}" --remote-debugging-port=0 %U\n`);
+    restoreLaunchers({ home, dataDir, platform: 'linux', sandbox: true });
+    assert.equal(existsSync(userFile), false);
+
+    // Fallback restore without launcher-state.json unpatches both antigravity-app.desktop and antigravity.desktop without duplicates.
+    const legacyUserFile = join(userApps, 'antigravity.desktop');
+    mkdirSync(userApps, { recursive: true });
+    writeFileSync(userFile, `[Desktop Entry]\nExec="${exe}" --remote-debugging-port=0 %U\n`);
+    writeFileSync(legacyUserFile, `[Desktop Entry]\nExec="/opt/Antigravity/antigravity" --remote-debugging-port=0 %U\n`);
+    const fallbackRestored = restoreLaunchers({ home, dataDir, platform: 'linux', sandbox: true });
+    assert.deepEqual(fallbackRestored.restored, [userFile, legacyUserFile]);
+    assert.equal(readFileSync(userFile, 'utf8'), `[Desktop Entry]\nExec="${exe}" %U\n`);
+    assert.equal(readFileSync(legacyUserFile, 'utf8'), `[Desktop Entry]\nExec="/opt/Antigravity/antigravity" %U\n`);
+
+    // Duplicate entries in state.desktopEntries are deduplicated on restore.
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(userFile, `[Desktop Entry]\nExec="${exe}" --remote-debugging-port=0 %U\n`);
+    writeFileSync(join(dataDir, 'launcher-state.json'), JSON.stringify({
+      desktopEntries: [
+        { path: userFile, mode: 'patched' },
+        { path: userFile, mode: 'patched' }
+      ]
+    }));
+    const dedupedRestored = restoreLaunchers({ home, dataDir, platform: 'linux', sandbox: true });
+    assert.deepEqual(dedupedRestored.restored, [userFile]);
+    assert.equal(readFileSync(userFile, 'utf8'), `[Desktop Entry]\nExec="${exe}" %U\n`);
+
+    // discoverOpenWithApps recognizes antigravity-app in standard paths and PATH, while keeping legacy antigravity fallback.
+    const appFromUsrBin = discoverOpenWithApps({
+      platform: 'linux', env: { PATH: '' }, home: '/mock/home',
+      exists: p => p === '/usr/bin/antigravity-app' || p === '/usr/bin/antigravity',
+      readdir: () => []
+    }).find(a => a.id === 'antigravity');
+    assert.equal(appFromUsrBin?.command, '/usr/bin/antigravity-app');
+
+    const pathAppBin = join('/mock/bin', 'antigravity-app');
+    const appFromPath = discoverOpenWithApps({
+      platform: 'linux', env: { PATH: '/mock/bin' }, home: '/mock/home',
+      exists: p => p === pathAppBin,
+      readdir: () => []
+    }).find(a => a.id === 'antigravity');
+    assert.equal(appFromPath?.command, pathAppBin);
+
+    const legacyFromUsrBin = discoverOpenWithApps({
+      platform: 'linux', env: { PATH: '' }, home: '/mock/home',
+      exists: p => p === '/usr/bin/antigravity',
+      readdir: () => []
+    }).find(a => a.id === 'antigravity');
+    assert.equal(legacyFromUsrBin?.command, '/usr/bin/antigravity');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('executable discovery, post-update prompt guards, and relaunch scheduling prevent loops', () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-relaunch-'));
   try {

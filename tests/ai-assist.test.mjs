@@ -51,8 +51,10 @@ import {
 
 import {
   buildMinimalContextSummary,
+  canonicalSuggestionKey,
   createIntentPredictor,
-  parsePredictedIntent
+  parsePredictedIntent,
+  parsePredictedIntents
 } from '../lib/intent-predictor.mjs';
 
 import { createSettingsStore, formatPromptEnhanceHotkey, normalizePromptEnhanceHotkey } from '../lib/settings.mjs';
@@ -1095,7 +1097,7 @@ test('streamText streams OpenAI, OpenAI Responses, Anthropic, Gemini SSE (filter
       return makeWebStreamResponse([
         'data: {"candidates":[{"content":{"parts":[{"text":"thinking...","thought":true}]}}]}\n\n',
         'data: {"candidates":[{"content":{"parts":[{"text":"still thinking","thought":true},{"text":"第一段"}]}}]}\n\n',
-        'data: {"candidates":[{"content":{"parts":[{"text":"，第二段"}]}}]}\n\n'
+        'data: {"candidates":[{"content":{"parts":[{"text":"，第二段"}]},"finishReason":"STOP"}]}\n\n'
       ]);
     }
   });
@@ -1158,6 +1160,129 @@ test('streamText rejects cancellation from the JSON or SSE tail callback', async
     }), { name: 'AbortError', message: 'cancelled at tail' });
     assert.deepEqual(deltas, ['last']);
   }
+});
+
+test('Issue #725: streamText validates protocol completion across all 4 protocols', async () => {
+  const base = { model: 'test-model', prompt: 'Translate', apiKey: 'sk-test-key' };
+  const stream = (protocol, chunks) => streamText({
+    ...base,
+    protocol,
+    fetcher: async () => makeWebStreamResponse(chunks)
+  });
+  const expectStreamError = async (promise, code, check = () => {}) => {
+    await assert.rejects(promise, err => {
+      assert.equal(err?.code, code, err?.message);
+      check(err);
+      return true;
+    });
+  };
+
+  // Premature EOF without a protocol termination marker rejects for every protocol.
+  for (const [protocol, chunk] of [
+    ['openai', 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'],
+    ['openai-responses', 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n'],
+    ['anthropic', 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\n'],
+    ['gemini', 'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\n']
+  ]) {
+    await expectStreamError(stream(protocol, [chunk]), 'stream-truncated', err => {
+      assert.equal(err.malformedFrames, 0, protocol);
+    });
+  }
+
+  // Mid-frame truncated/malformed JSON rejects with malformedFrames counted, even if a terminator follows.
+  const malformedCases = [
+    ['openai', 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: {"cut":\n\n'],
+    ['openai-responses', 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\ndata: not-json\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n'],
+    ['anthropic', 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\ndata: [1,2,3]\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'],
+    ['gemini', 'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\ndata: null\n\ndata: [DONE]\n\n']
+  ];
+  for (const [protocol, payload] of malformedCases) {
+    await expectStreamError(stream(protocol, [payload]), 'stream-truncated', err => {
+      assert.ok(err.malformedFrames >= 1, protocol);
+    });
+  }
+
+  // [DONE] only terminates OpenAI Chat and Gemini streams.
+  await expectStreamError(stream('openai-responses', [
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\ndata: [DONE]\n\n'
+  ]), 'stream-truncated');
+  await expectStreamError(stream('anthropic', [
+    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\ndata: [DONE]\n\n'
+  ]), 'stream-truncated');
+
+  // OpenAI Responses rejects response.incomplete frames and JSON fallbacks with stream-incomplete.
+  await expectStreamError(stream('openai-responses', [
+    'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n'
+  ]), 'stream-incomplete', err => {
+    assert.equal(err.incompleteReason, 'max_output_tokens');
+  });
+  await expectStreamError(stream('openai-responses', [
+    'event: response.incomplete\ndata: {"response":{"incomplete_details":{"reason":"content_filter"}}}\n\n'
+  ]), 'stream-incomplete', err => {
+    assert.equal(err.incompleteReason, 'content_filter');
+  });
+  for (const [data, reason] of [
+    [{ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output_text: 'partial' }, 'max_output_tokens'],
+    [{ type: 'response.incomplete', reason: 'content_filter', output_text: 'partial' }, 'content_filter']
+  ]) {
+    await expectStreamError(streamText({
+      ...base,
+      protocol: 'openai-responses',
+      fetcher: async () => makeJsonResponse(data)
+    }), 'stream-incomplete', err => {
+      assert.equal(err.incompleteReason, reason);
+    });
+  }
+  assert.equal(await streamText({
+    ...base,
+    protocol: 'openai-responses',
+    fetcher: async () => makeJsonResponse({ output_text: 'json ok' })
+  }), 'json ok');
+
+  // Bare Responses snapshots only complete when status is explicitly completed.
+  const inProgressDeltas = [];
+  await expectStreamError(streamText({
+    ...base,
+    protocol: 'openai-responses',
+    onDelta: delta => inProgressDeltas.push(delta),
+    fetcher: async () => makeWebStreamResponse(['data: {"status":"in_progress","output_text":"partial"}\n\n'])
+  }), 'stream-truncated');
+  assert.deepEqual(inProgressDeltas, []);
+  assert.equal(await streamText({
+    ...base,
+    protocol: 'openai-responses',
+    fetcher: async () => makeWebStreamResponse(['data: {"status":"completed","output_text":"done"}\n\n'])
+  }), 'done');
+
+  // OpenAI Chat accepts finish_reason without [DONE] and does not throw on length here.
+  assert.equal(await stream('openai', [
+    'data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\n'
+  ]), 'done');
+  assert.equal(await stream('openai', [
+    'data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}\n\n'
+  ]), 'partial');
+
+  // Anthropic accepts message_delta stop_reason without message_stop and does not throw on max_tokens here.
+  assert.equal(await stream('anthropic', [
+    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"done"}}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+  ]), 'done');
+  assert.equal(await stream('anthropic', [
+    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\n'
+  ]), 'partial');
+
+  // Gemini accepts finishReason, finish_reason, or [DONE], but not FINISH_REASON_UNSPECIFIED.
+  for (const chunks of [
+    ['data: {"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}]}\n\n'],
+    ['data: {"candidates":[{"content":{"parts":[{"text":"done"}]},"finish_reason":"STOP"}]}\n\n'],
+    ['data: {"candidates":[{"content":{"parts":[{"text":"done"}]}}]}\n\ndata: [DONE]\n\n']
+  ]) {
+    assert.equal(await stream('gemini', chunks), 'done');
+  }
+  await expectStreamError(stream('gemini', [
+    'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]}\n\n'
+  ]), 'stream-truncated');
 });
 
 // ============================================================================
@@ -7738,3 +7863,312 @@ test('native-host completedIntentPredictions.lookup uses turnLimit 1 and include
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('parsePredictedIntents parses JSON candidate pools, honors explicit silence, recovers truncated JSON, and filters pleasantries/assistant voice', () => {
+  // Primary JSON schema with deduping across punctuation/case and cap at 3
+  assert.deepEqual(
+    parsePredictedIntents('{"suggestions":["Run the unit tests","run the unit tests.","Check edge cases","Commit changes","Fourth ignored"]}'),
+    ['Run the unit tests', 'Check edge cases', 'Commit changes']
+  );
+
+  // Markdown-fenced JSON + <think> block
+  assert.deepEqual(
+    parsePredictedIntents('<think>Considering options</think>\n```json\n{"suggestions":["帮我跑一下单测","检查边界条件"]}\n```'),
+    ['帮我跑一下单测', '检查边界条件']
+  );
+
+  // Explicit silence (Codex / JSON empty) never leaks raw JSON text
+  for (const silent of [
+    '{"suggestions":[]}',
+    '{"suggestions":null}',
+    '{"suggestion":null}',
+    '{}',
+    '{"unexpected":"value"}'
+  ]) {
+    assert.deepEqual(parsePredictedIntents(silent), [], `expected silence for ${silent}`);
+    assert.equal(parsePredictedIntent(silent), '');
+  }
+
+  // Codex single-suggestion JSON
+  assert.deepEqual(parsePredictedIntents('{"suggestion":"Add a regression test"}'), ['Add a regression test']);
+
+  // Truncated JSON array recovery
+  assert.deepEqual(
+    parsePredictedIntents('{"suggestions":["Run the test suite","Inspect the diff","Half cut'),
+    ['Run the test suite', 'Inspect the diff']
+  );
+
+  // Plain-text bulleted list fallback vs single-line with trailing explanation
+  assert.deepEqual(
+    parsePredictedIntents('1. Run unit tests\n2. Review git diff\n3. Push to beta'),
+    ['Run unit tests', 'Review git diff', 'Push to beta']
+  );
+  assert.deepEqual(
+    parsePredictedIntents('Run unit tests\nBecause the parser changed in this turn.'),
+    ['Run unit tests']
+  );
+
+  // Deterministic quality filter rejects pleasantry-only, assistant-voice, and code fences
+  for (const noise of [
+    'Thanks!',
+    'Looks good to me.',
+    'LGTM',
+    '好的',
+    '谢谢！',
+    '没问题了',
+    'Let me check the logs for you',
+    "I'll run the tests now",
+    'Would you like me to commit this?',
+    '让我先帮你检查一下代码',
+    '需要我帮你跑一下测试吗？',
+    '```js\nconsole.log(1)\n```'
+  ]) {
+    assert.equal(parsePredictedIntent(noise), '', `expected filter to reject: ${noise}`);
+  }
+
+  // Actionable user-voice prompts (even starting with 好的/Thanks) are preserved
+  for (const valid of [
+    '好的，帮我跑一下单元测试',
+    'Thanks, now run the integration tests',
+    '帮我检查一下边界条件',
+    'go ahead',
+    '继续按方案一修改'
+  ]) {
+    assert.equal(parsePredictedIntent(valid), valid, `expected valid prompt to pass: ${valid}`);
+  }
+
+  // Exclusion list removes canonical duplicates (punctuation/casing variants)
+  assert.deepEqual(
+    parsePredictedIntents('{"suggestions":["Run the tests.","Check the error logs","Commit this"]}', {
+      exclude: ['run the tests']
+    }),
+    ['Check the error logs', 'Commit this']
+  );
+  assert.equal(canonicalSuggestionKey('运行单元测试。'), canonicalSuggestionKey('运行单元测试'));
+});
+
+test('createIntentPredictor caches multi-candidate pools, puts redacted previousSuggestions at user tail, and retries once on full collision', async () => {
+  const predictor = createIntentPredictor();
+  const requests = [];
+  const replies = [
+    '{"suggestions":["Run unit tests","Check edge cases","Commit changes"]}',
+    // First forced refresh collides with excluded list -> triggers automatic 1-shot retry
+    '{"suggestions":["run unit tests.","Check edge cases!"]}',
+    // Automatic retry returns fresh angles
+    '{"suggestions":["Profile memory usage","Update README docs"]}',
+    // Explicit silence on forced refresh must NOT retry
+    '{"suggestions":[]}'
+  ];
+
+  const aiConfig = {
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-predict-secret'
+  };
+  const fetcher = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    const content = replies.shift() ?? '';
+    return makeJsonResponse({ choices: [{ message: { content } }] });
+  };
+  const baseReq = {
+    conversationId: 'conv-pool',
+    turnId: 'turn-1',
+    language: 'en',
+    turns: [{ user: 'Fix parser bug', assistant: 'Fixed the parser bug.' }],
+    aiConfig,
+    fetcher
+  };
+
+  // 1. Initial call caches full 3-candidate pool
+  const first = await predictor.predict(baseReq);
+  assert.equal(first.ok, true);
+  assert.equal(first.cached, false);
+  assert.equal(first.suggestion, 'Run unit tests');
+  assert.deepEqual(first.suggestions, ['Run unit tests', 'Check edge cases', 'Commit changes']);
+  assert.equal(requests.length, 1);
+
+  const cachedHit = await predictor.predict(baseReq);
+  assert.equal(cachedHit.cached, true);
+  assert.deepEqual(cachedHit.suggestions, ['Run unit tests', 'Check edge cases', 'Commit changes']);
+  assert.equal(requests.length, 1);
+
+  // 2. Forced refresh with full exclusion history redacts secrets in both system and user tail,
+  //    and retries once at temp 0.8 when initial forced reply collides with excluded suggestions
+  const refreshed = await predictor.predict({
+    ...baseReq,
+    forceRefresh: true,
+    previousSuggestion: 'Commit changes',
+    previousSuggestions: ['Run unit tests', 'Check edge cases', 'Commit changes password=my-secret sk-predict-secret']
+  });
+  assert.equal(refreshed.ok, true);
+  assert.equal(refreshed.cached, false);
+  assert.equal(refreshed.suggestion, 'Profile memory usage');
+  assert.deepEqual(refreshed.suggestions, ['Profile memory usage', 'Update README docs']);
+  assert.equal(requests.length, 3);
+
+  const firstForced = requests[1];
+  assert.equal(firstForced.temperature, 0.55);
+  const forcedUserMsg = firstForced.messages.find(m => m.role === 'user').content;
+  const forcedSysMsg = firstForced.messages.find(m => m.role === 'system').content;
+  assert.match(forcedUserMsg, /Already suggested/);
+  assert.match(forcedUserMsg, /Run unit tests/);
+  assert.match(forcedUserMsg, /password=\[REDACTED\]/);
+  assert.doesNotMatch(forcedUserMsg, /my-secret|sk-predict-secret/);
+  assert.doesNotMatch(forcedSysMsg, /my-secret|sk-predict-secret/);
+
+  const retryForced = requests[2];
+  assert.equal(retryForced.temperature, 0.8);
+  assert.match(retryForced.messages.find(m => m.role === 'user').content, /STRICT/);
+
+  // 3. Explicit silence on forced refresh does NOT trigger retry
+  const silent = await predictor.predict({
+    ...baseReq,
+    forceRefresh: true,
+    previousSuggestions: ['Run unit tests']
+  });
+  assert.equal(silent.ok, true);
+  assert.equal(silent.suggestion, '');
+  assert.deepEqual(silent.suggestions, []);
+  assert.equal(requests.length, 4);
+});
+
+test('native-host beta.predictIntent preserves candidate pools across completed lookup and forwards previousSuggestions', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-host-pool-'));
+  const dataDir = join(dir, 'data');
+  const appDataDir = join(dir, 'app');
+  const portFile = join(dir, 'DevToolsActivePort');
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(portFile, '12361');
+  const origFetch = globalThis.fetch;
+  let stop;
+  try {
+    const logs = join(appDataDir, 'brain', 'conv-pool-host', '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, 'transcript.jsonl'), [
+      { step_index: 1, type: 'USER_INPUT', content: 'Implement candidate pool' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', content: 'Implemented candidate pool.' }
+    ].map(s => JSON.stringify(s)).join('\n'));
+
+    const predictCalls = [];
+    let capturedClient;
+    globalThis.fetch = async url => {
+      if (String(url).includes('/json/list')) {
+        return {
+          ok: true,
+          json: async () => [{
+            id: 'win-pool',
+            type: 'page',
+            title: 'Local - Antigravity',
+            url: 'https://127.0.0.1:5023/c/conv-pool-host',
+            webSocketDebuggerUrl: 'ws://127.0.0.1:12361/devtools/page/win-pool'
+          }]
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    };
+
+    const settings = createSettingsStore(dataDir);
+    stop = startNativeIntegration({
+      portFile,
+      settings,
+      dataDir,
+      env: { ...process.env, ANTIGRAVITY_APP_DATA_DIR: appDataDir },
+      wsl: false,
+      completedTurnRetryDelays: [],
+      onStatus() {},
+      parseSessionData: () => ({}),
+      discover: async () => [],
+      intentPredictor: {
+        async predict(opts) {
+          predictCalls.push(opts);
+          if (opts.forceRefresh) {
+            return { ok: true, suggestion: 'Profile latency', suggestions: ['Profile latency', 'Write docs'] };
+          }
+          return { ok: true, suggestion: 'Run unit tests', suggestions: ['Run unit tests', 'Check edge cases', 'Commit changes'] };
+        },
+        clear() {}
+      },
+      connect: async () => {
+        const listeners = new Set();
+        const replies = new Map();
+        capturedClient = {
+          onEvent(fn) { listeners.add(fn); },
+          emit(event) { return Promise.all([...listeners].map(fn => fn(event))); },
+          socket: { addEventListener() {}, close() {} },
+          async send(method, params = {}) {
+            if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame' } } };
+            if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script-pool' };
+            if (method === 'Runtime.evaluate') {
+              const expr = String(params.expression || '');
+              if (expr.includes('navigator.userAgent')) {
+                return { result: { value: { ua: 'Antigravity/2.35.2', isHub: true, sshKind: '', sshHost: '', title: 'Local - Antigravity' } } };
+              }
+              if (expr.includes('globalThis.__agyPowertoolsReceive')) {
+                const match = expr.match(/globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)$/);
+                if (match) replies.set(Number(match[1]), JSON.parse(match[2]));
+                return { result: { value: true } };
+              }
+              return { result: { value: true } };
+            }
+            return {};
+          },
+          replies
+        };
+        return capturedClient;
+      }
+    });
+
+    await stop.ready;
+    await capturedClient.emit({
+      method: 'Runtime.executionContextCreated',
+      params: { context: { id: 61, origin: 'https://127.0.0.1:5023', auxData: { isDefault: true, frameId: 'main-frame' } } }
+    });
+
+    let seq = 0;
+    const rpc = async body => {
+      const id = ++seq;
+      await capturedClient.emit({
+        method: 'Runtime.bindingCalled',
+        params: { name: '__agyPowertoolsHost', executionContextId: 61, payload: JSON.stringify({ id, ...body }) }
+      });
+      return capturedClient.replies.get(id);
+    };
+
+    const prov = await rpc({
+      method: 'beta.providerSave',
+      provider: { name: 'Pool Prov', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-pool', models: ['gpt-4.1-mini'] }
+    });
+    await rpc({
+      method: 'settings.set',
+      settings: { betaAiModel: `${prov.provider.id}::gpt-4.1-mini`, betaComposerPredict: true }
+    });
+
+    const completed = await rpc({ method: 'beta.predictIntent', completed: true, conversationId: 'conv-pool-host', language: 'en' });
+    assert.equal(completed.ok, true);
+    assert.deepEqual(completed.suggestions, ['Run unit tests', 'Check edge cases', 'Commit changes']);
+
+    const lookedUp = await rpc({ method: 'beta.completedIntentState', action: 'lookup', conversationId: 'conv-pool-host', language: 'en' });
+    assert.equal(lookedUp.cached, true);
+    assert.deepEqual(lookedUp.suggestions, ['Run unit tests', 'Check edge cases', 'Commit changes']);
+
+    const refreshed = await rpc({
+      method: 'beta.predictIntent',
+      reqId: 'pr-pool-refresh',
+      conversationId: 'conv-pool-host',
+      language: 'en',
+      forceRefresh: true,
+      previousSuggestion: 'Commit changes',
+      previousSuggestions: ['Run unit tests', 'Check edge cases', 'Commit changes']
+    });
+    assert.equal(refreshed.ok, true);
+    assert.deepEqual(refreshed.suggestions, ['Profile latency', 'Write docs']);
+    assert.deepEqual(predictCalls.at(-1).previousSuggestions, ['Run unit tests', 'Check edge cases', 'Commit changes']);
+    assert.equal(predictCalls.at(-1).previousSuggestion, 'Commit changes');
+  } finally {
+    await stop?.();
+    globalThis.fetch = origFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
