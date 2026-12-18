@@ -825,7 +825,14 @@ export function createExternalAgentMcpServer({
       if (jobRunIds.size === 0 || !activeLive.runId || !jobRunIds.has(activeLive.runId)) return true;
     }
     const diskSession = disk ?? readDiskDetail(sessionId, activeLive);
-    if (diskSession?.runId && jobRunIds.size > 0 && !jobRunIds.has(diskSession.runId)) return true;
+    if (diskSession?.runId && jobRunIds.size > 0 && !jobRunIds.has(diskSession.runId)) {
+      const diskUpdatedAt = Number(diskSession.updatedAt);
+      const jobStartedAt = Number(job.startedAt);
+      if (Number.isFinite(diskUpdatedAt) && diskUpdatedAt > 0 && Number.isFinite(jobStartedAt) && diskUpdatedAt < jobStartedAt) {
+        return false;
+      }
+      return true;
+    }
     return false;
   }
 

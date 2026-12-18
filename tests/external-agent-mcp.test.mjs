@@ -1148,3 +1148,45 @@ test('MCP waitOnly and external_wait_workers evict completed backgroundJobs cach
   assert.equal(batchPayload.results[0].runId, 'run_round_2');
   assert.equal(batchPayload.results[0].text, 'Round 2 final output');
 });
+
+test('MCP waitOnly does not evict a newer failed background job when disk only holds an older completed runId', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-older-disk-run-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const sessionId = 'ext_older_disk_session';
+  let clock = 10_000;
+  const diskDetail = {
+    sessionId,
+    runId: 'run_round_1',
+    status: 'completed',
+    backend: 'codex',
+    updatedAt: 5_000,
+    turns: [{ status: 'completed', finalText: 'Round 1 stale output' }]
+  };
+
+  const service = {
+    runWorker: async () => {
+      throw Object.assign(new Error('Validation failed before disk write'), { code: 'worker-precheck-failed' });
+    },
+    getWorkerStatus: () => ({ ok: true, found: false }),
+    getSessionDetail: () => ({ ok: true, found: true, session: diskDetail })
+  };
+
+  const mcp = createExternalAgentMcpServer({ service, dataDir, env: {}, now: () => clock });
+  const runRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { prompt: 'Round 2 fails before disk write', cwd: dataDir, sessionId, waitMs: 5000 }
+  });
+  const runPayload = JSON.parse(runRes.content[0].text);
+  assert.equal(runPayload.ok, false);
+  assert.equal(runPayload.code, 'worker-precheck-failed');
+
+  clock += 100;
+  const waitRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { sessionId, waitOnly: true, waitMs: 0 }
+  });
+  const waitPayload = JSON.parse(waitRes.content[0].text);
+  assert.equal(waitPayload.ok, false);
+  assert.equal(waitPayload.code, 'worker-precheck-failed');
+  assert.doesNotMatch(waitRes.content[0].text, /Round 1 stale output/);
+});
