@@ -2203,3 +2203,201 @@ test('updateInstalledComponentSettings retries brief lock contention and defers 
   }
   assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), false);
 });
+
+test('deferred optional-component sync survives transient missing receipt during directory swap while maintenance lock is held', async t => {
+  const s = sandbox();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolveSpawn, rejectSpawn) => {
+    child.once('spawn', resolveSpawn);
+    child.once('error', rejectSpawn);
+  });
+  t.after(async () => {
+    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    child.kill();
+    await exited;
+    s.clean();
+  });
+
+  await installPlugin({ bundle: older, home: s.home, stop });
+  const settings = createSettingsStore(s.paths.data);
+  const componentPaths = { home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data };
+  const lockPath = join(s.paths.data, 'maintenance.lock');
+  const movedInstalled = join(dirname(s.paths.installed), 'agy-powertools-swap-backup');
+
+  atomicJson(lockPath, { pid: child.pid, nonce: 'swap-owner', startedAt: Date.now() });
+  const result = await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: true }),
+    { retryAttempts: 1, retryDelayMs: 10, deferredDelayMs: 30, deferredMaxAttempts: 20 }
+  );
+  assert.equal(result.externalSubagents, true);
+  assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), false);
+
+  // Simulate directory-mode install/rollback moving the installed tree away while holding maintenance.lock.
+  renameSync(s.paths.installed, movedInstalled);
+  assert.equal(existsSync(join(s.paths.installed, '.agy-install.json')), false);
+  await delay(110);
+
+  // Restore installed tree and release maintenance.lock; deferred sync must still be active and complete.
+  renameSync(movedInstalled, s.paths.installed);
+  unlinkSync(lockPath);
+  for (let i = 0; i < 40 && !existsSync(join(s.paths.installed, 'mcp_config.json')); i++) {
+    await delay(25);
+  }
+  assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), true);
+});
+
+test('re-scheduling deferred component sync refreshes retry budget and logs sanitized warnings on exhaustion or sync failure', async t => {
+  const s = sandbox();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolveSpawn, rejectSpawn) => {
+    child.once('spawn', resolveSpawn);
+    child.once('error', rejectSpawn);
+  });
+  const warnCalls = [];
+  t.mock.method(console, 'warn', (...args) => warnCalls.push(args.join(' ')));
+  t.after(async () => {
+    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    child.kill();
+    await exited;
+    s.clean();
+  });
+
+  await installPlugin({ bundle: older, home: s.home, stop });
+  const settings = createSettingsStore(s.paths.data);
+  const componentPaths = { home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data };
+  const lockPath = join(s.paths.data, 'maintenance.lock');
+  const receiptPath = join(s.paths.installed, '.agy-install.json');
+
+  // Initial budget: 3 ticks * 60ms = ~180ms.
+  atomicJson(lockPath, { pid: child.pid, nonce: 'budget-owner', startedAt: Date.now() });
+  await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: true }),
+    { retryAttempts: 1, retryDelayMs: 10, deferredDelayMs: 60, deferredMaxAttempts: 3 }
+  );
+  await delay(100);
+  // Second toggle refreshes budget to 12 ticks (~720ms) while keeping the existing timer active.
+  await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ responseBranch: false }),
+    { retryAttempts: 1, retryDelayMs: 10, deferredDelayMs: 60, deferredMaxAttempts: 12 }
+  );
+  // Wait past the original 3-tick budget (240ms total > 180ms) before releasing the lock.
+  await delay(140);
+  assert.equal(warnCalls.length, 0);
+  unlinkSync(lockPath);
+  for (
+    let i = 0;
+    i < 40 && (!existsSync(join(s.paths.installed, 'mcp_config.json')) || existsSync(join(s.paths.installed, 'skills', 'branch-session', 'SKILL.md')));
+    i++
+  ) {
+    await delay(25);
+  }
+  assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), true);
+  assert.equal(existsSync(join(s.paths.installed, 'skills', 'branch-session', 'SKILL.md')), false);
+  assert.equal(warnCalls.length, 0);
+
+  // Retry exhaustion emits a sanitized warning instead of failing silently.
+  atomicJson(lockPath, { pid: child.pid, nonce: 'exhaust-owner', startedAt: Date.now() });
+  await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: false }),
+    { retryAttempts: 1, retryDelayMs: 10, deferredDelayMs: 20, deferredMaxAttempts: 2 }
+  );
+  for (let i = 0; i < 40 && warnCalls.length < 1; i++) {
+    await delay(20);
+  }
+  assert.equal(warnCalls.length, 1);
+  assert.match(warnCalls[0], /deferred optional-component sync gave up/i);
+  assert.equal(warnCalls[0].includes(s.home), false);
+
+  // Non-lock error inside deferred sync emits a sanitized warning without leaking raw home paths.
+  writeFileSync(receiptPath, '{corrupt-receipt', 'utf8');
+  await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: true }),
+    { retryAttempts: 1, retryDelayMs: 10, deferredDelayMs: 20, deferredMaxAttempts: 5 }
+  );
+  unlinkSync(lockPath);
+  for (let i = 0; i < 40 && warnCalls.length < 2; i++) {
+    await delay(20);
+  }
+  assert.equal(warnCalls.length, 2);
+  assert.match(warnCalls[1], /deferred optional-component sync failed:/i);
+  assert.equal(warnCalls[1].includes(s.home), false);
+});
+
+test('unrelated setting saves and invalid patches do not stall on maintenance lock while legacy receipts still defer migration', async t => {
+  const s = sandbox();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolveSpawn, rejectSpawn) => {
+    child.once('spawn', resolveSpawn);
+    child.once('error', rejectSpawn);
+  });
+  t.after(async () => {
+    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    child.kill();
+    await exited;
+    s.clean();
+  });
+
+  await installPlugin({ bundle: older, home: s.home, stop });
+  const settings = createSettingsStore(s.paths.data);
+  const componentPaths = { home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data };
+  const lockPath = join(s.paths.data, 'maintenance.lock');
+  const receiptPath = join(s.paths.installed, '.agy-install.json');
+
+  atomicJson(lockPath, { pid: child.pid, nonce: 'stall-owner', startedAt: Date.now() });
+
+  // Unrelated setting save must bypass the 30x40ms = 1200ms lock retry loop.
+  const unrelatedStart = Date.now();
+  const unrelatedResult = await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ compact: false }),
+    { retryAttempts: 30, retryDelayMs: 40, deferredDelayMs: 1000 }
+  );
+  const unrelatedElapsed = Date.now() - unrelatedStart;
+  assert.equal(unrelatedResult.compact, false);
+  assert.equal(settings.get().compact, false);
+  assert.ok(unrelatedElapsed < 400, `Expected unrelated setting save to avoid 1.2s lock stall, took ${unrelatedElapsed}ms`);
+
+  // Invalid setting patches must still reject immediately without waiting on the lock.
+  const invalidStart = Date.now();
+  await assert.rejects(
+    updateInstalledComponentSettings(
+      componentPaths,
+      settings,
+      () => settings.set({ nonexistentSettingKey: true }),
+      { retryAttempts: 30, retryDelayMs: 40, deferredDelayMs: 1000 }
+    ),
+    /设置选项无效/
+  );
+  const invalidElapsed = Date.now() - invalidStart;
+  assert.ok(invalidElapsed < 400, `Expected invalid setting patch to fail immediately, took ${invalidElapsed}ms`);
+
+  // Legacy receipt without optionalFiles still schedules deferred sync when lock is held.
+  const legacyReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+  delete legacyReceipt.optionalFiles;
+  atomicJson(receiptPath, legacyReceipt);
+  setTimeout(() => { try { unlinkSync(lockPath); } catch {} }, 80);
+  await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ speedStats: false }),
+    { retryAttempts: 2, retryDelayMs: 15, deferredDelayMs: 30 }
+  );
+  assert.equal(settings.get().speedStats, false);
+  for (let i = 0; i < 40; i++) {
+    const currentReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    if (Array.isArray(currentReceipt.optionalFiles)) break;
+    await delay(25);
+  }
+  assert.equal(Array.isArray(JSON.parse(readFileSync(receiptPath, 'utf8')).optionalFiles), true);
+});
