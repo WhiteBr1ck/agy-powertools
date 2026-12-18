@@ -273,7 +273,7 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
       cfg['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = legacyCommand;
       writeFileSync(hooksPath, JSON.stringify(cfg, null, 2) + '\n');
 
-      const repair = () => repairInstalledWakeupHook({ home: s.home, installDir: s.paths.installed, platform });
+      const repair = () => repairInstalledWakeupHook({ home: s.home, installDir: s.paths.installed, platform, env: cleanEnv, exists: () => false });
       const receiptPath = join(s.paths.installed, '.agy-install.json');
       const legacyReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
       const originalBytes = readFileSync(hooksPath);
@@ -403,26 +403,96 @@ test('repairInstalledWakeupHook moves a Linux hook to antigravity-app after the 
   const s = sandbox();
   t.after(s.clean);
   await installPlugin({ bundle: original, home: s.home, stop, platform: 'linux', env: {}, execPath: '/usr/bin/node' });
-  const appDir = join(s.root, 'Antigravity');
-  mkdirSync(appDir, { recursive: true });
   const hooksPath = join(s.paths.installed, 'hooks.json');
-  const scriptPath = join(s.paths.installed, 'scripts', 'external-worker-hook.mjs');
-  const cfg = JSON.parse(readFileSync(hooksPath, 'utf8'));
-  cfg['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = `ELECTRON_RUN_AS_NODE=1 '${join(appDir, 'antigravity')}' '${scriptPath}'`;
-  const bytes = Buffer.from(JSON.stringify(cfg, null, 2) + '\n');
-  writeFileSync(hooksPath, bytes);
   const receiptPath = join(s.paths.installed, '.agy-install.json');
-  const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
-  receipt.files.find(file => file.path === 'hooks.json').sha256 = sha256(bytes);
-  atomicJson(receiptPath, receipt);
-  const repair = () => repairInstalledWakeupHook({ home: s.home, installDir: s.paths.installed, platform: 'linux' });
+  const scriptPath = join(s.paths.installed, 'scripts', 'external-worker-hook.mjs');
+  const setHookCommand = (command, { updateReceipt = true } = {}) => {
+    const cfg = JSON.parse(readFileSync(hooksPath, 'utf8'));
+    cfg['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = command;
+    const bytes = Buffer.from(JSON.stringify(cfg, null, 2) + '\n');
+    writeFileSync(hooksPath, bytes);
+    if (updateReceipt) {
+      const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+      receipt.files.find(file => file.path === 'hooks.json').sha256 = sha256(bytes);
+      atomicJson(receiptPath, receipt);
+    }
+  };
+  const readHookCommand = () => JSON.parse(readFileSync(hooksPath, 'utf8'))['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command;
 
+  // 1. Same-dir sibling rename: /opt/Antigravity/antigravity -> /opt/Antigravity/antigravity-app.
+  const existing = new Set(['/opt/Antigravity/antigravity']);
+  const repair = (opts = {}) => repairInstalledWakeupHook({
+    home: s.home,
+    installDir: s.paths.installed,
+    platform: 'linux',
+    env: {},
+    execPath: '/usr/bin/node',
+    exists: p => existing.has(p),
+    ...opts
+  });
+  setHookCommand(`ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity/antigravity' '${scriptPath}'`);
   assert.deepEqual(repair(), { repaired: false, reason: 'already-valid' });
-  writeFileSync(join(appDir, 'antigravity-app'), '');
-  const newCommand = `ELECTRON_RUN_AS_NODE=1 '${join(appDir, 'antigravity-app')}' '${scriptPath}'`;
-  assert.deepEqual(repair(), { repaired: true, command: newCommand });
-  assert.equal(JSON.parse(readFileSync(hooksPath, 'utf8'))['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command, newCommand);
+
+  existing.clear();
   assert.deepEqual(repair(), { repaired: false, reason: 'already-valid' });
+
+  existing.add('/opt/Antigravity/antigravity-app');
+  const siblingCommand = `ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity/antigravity-app' '${scriptPath}'`;
+  assert.deepEqual(repair(), { repaired: true, command: siblingCommand });
+  assert.equal(readHookCommand(), siblingCommand);
+  assert.deepEqual(repair(), { repaired: false, reason: 'already-valid' });
+
+  // 2. Relocated tar.gz install: no sibling in old dir, falls back to resolveAntigravityExecutable.
+  setHookCommand(`ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-2.41/antigravity' '${scriptPath}'`);
+  existing.clear();
+  existing.add('/opt/Antigravity-2.42/antigravity-app');
+  const relocatedCommand = `ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-2.42/antigravity-app' '${scriptPath}'`;
+  assert.deepEqual(
+    repair({ env: { ANTIGRAVITY_AGENTAPI_EXE: '/opt/Antigravity-2.42/resources/bin/language_server_linux_x64' } }),
+    { repaired: true, command: relocatedCommand }
+  );
+  assert.equal(readHookCommand(), relocatedCommand);
+
+  // Relocated antigravity-app binary also falls back to standard system location.
+  existing.clear();
+  existing.add('/usr/share/antigravity/antigravity-app');
+  const systemCommand = `ELECTRON_RUN_AS_NODE=1 '/usr/share/antigravity/antigravity-app' '${scriptPath}'`;
+  assert.deepEqual(repair(), { repaired: true, command: systemCommand });
+  assert.equal(readHookCommand(), systemCommand);
+
+  // 3. Safety: never rewrite to non-antigravity executables (e.g., AppImage), user-modified hooks, or custom hooks.
+  setHookCommand(`ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-2.41/antigravity' '${scriptPath}'`);
+  existing.clear();
+  existing.add('/opt/Antigravity-2.42.0.AppImage');
+  assert.deepEqual(repair({ env: { APPIMAGE: '/opt/Antigravity-2.42.0.AppImage' } }), { repaired: false, reason: 'already-valid' });
+  assert.equal(readHookCommand(), `ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-2.41/antigravity' '${scriptPath}'`);
+
+  existing.clear();
+  existing.add('/opt/Antigravity-modified/antigravity-app');
+  setHookCommand(`ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-modified/antigravity' '${scriptPath}'`, { updateReceipt: false });
+  assert.deepEqual(repair(), { repaired: false, reason: 'modified' });
+  assert.equal(readHookCommand(), `ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-modified/antigravity' '${scriptPath}'`);
+
+  const customCommand = `'/usr/local/bin/my-custom-wrapper' '${scriptPath}'`;
+  setHookCommand(customCommand);
+  assert.deepEqual(repair(), { repaired: false, reason: 'already-valid' });
+  assert.equal(readHookCommand(), customCommand);
+
+  // 4. macOS must not probe for antigravity-app.
+  let macProbeCount = 0;
+  setHookCommand(`ELECTRON_RUN_AS_NODE=1 '/Applications/Antigravity.app/Contents/MacOS/antigravity' '${scriptPath}'`);
+  assert.deepEqual(
+    repairInstalledWakeupHook({
+      home: s.home,
+      installDir: s.paths.installed,
+      platform: 'darwin',
+      env: {},
+      execPath: '/usr/bin/node',
+      exists: () => { macProbeCount += 1; return true; }
+    }),
+    { repaired: false, reason: 'already-valid' }
+  );
+  assert.equal(macProbeCount, 0);
 });
 
 test('Windows generated wakeup hook command executes cleanly in cmd.exe with exact ELECTRON_RUN_AS_NODE=1', { skip: process.platform !== 'win32' }, async t => {
