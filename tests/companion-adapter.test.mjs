@@ -1021,25 +1021,28 @@ rl.on('line', line => {
       timeoutMs: 10_000,
       onQuestion: q => {
         seenQuestions.push(q);
-        // Reply to the question, then enqueue a follow-up live steering message.
-        const replyRes = enqueueSteeringMessage({
-          dataDir,
-          sessionId: workerSessionId,
-          runId: workerRunId,
-          sender: 'parent',
-          body: 'Yes',
-          replyTo: q.id
-        });
-        assert.equal(replyRes.ok, true);
+        // Delay the answer slightly so a duplicate question emitted immediately after rq_1
+        // always arrives while waitingQuestion is still active across pipe chunk boundaries.
         setTimeout(() => {
-          enqueueSteeringMessage({
+          const replyRes = enqueueSteeringMessage({
             dataDir,
             sessionId: workerSessionId,
             runId: workerRunId,
-            sender: 'user',
-            body: 'keep it concise'
+            sender: 'parent',
+            body: 'Yes',
+            replyTo: q.id
           });
-        }, 60);
+          assert.equal(replyRes.ok, true);
+          setTimeout(() => {
+            enqueueSteeringMessage({
+              dataDir,
+              sessionId: workerSessionId,
+              runId: workerRunId,
+              sender: 'user',
+              body: 'keep it concise'
+            });
+          }, 60);
+        }, 50);
       }
     });
 
