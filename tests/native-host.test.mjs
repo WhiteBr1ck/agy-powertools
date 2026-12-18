@@ -2308,3 +2308,59 @@ test('Issue #649: leaked NODE_OPTIONS=--use-env-proxy / NODE_USE_ENV_PROXY=1 emi
   assert.equal(health.debugPortReached, true, 'direct loopback fallback must reach /json/list when leaked env proxy breaks fetch');
   assert.equal(health.lastPollError, null);
 });
+
+test('SSH remote sidecar skips implicit DevToolsActivePort polling while honoring explicit portFile overrides', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-skip-cdp-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  const server = createServer((req, res) => {
+    if (req.url === '/json/list') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([]));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  writeFileSync(portFile, `${port}\n`);
+
+  const sshEnv = { ANTIGRAVITY_VSCODE_HOST: '1', SSH_CONNECTION: '10.0.0.1 1234 10.0.0.2 22' };
+  const skippedStatuses = [];
+  const skippedHost = startNativeIntegration({
+    dataDir: dir,
+    platform: 'linux',
+    wsl: false,
+    env: sshEnv,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus: msg => skippedStatuses.push(msg),
+    connect: () => { throw new Error('Should not connect CDP in SSH remote mode'); }
+  });
+  const overrideStatuses = [];
+  const overrideHost = startNativeIntegration({
+    dataDir: dir,
+    portFile,
+    platform: 'linux',
+    wsl: false,
+    env: sshEnv,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus: msg => overrideStatuses.push(msg),
+    discover: async () => []
+  });
+  t.after(async () => {
+    await skippedHost();
+    await overrideHost();
+    await new Promise(resolve => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const skippedHealth = await skippedHost.health();
+  assert.equal(skippedHealth.connected, false);
+  assert.equal(skippedHealth.debugPortReached, false);
+  assert.ok(skippedStatuses.includes('[native-ui] SSH 远端模式已就绪'));
+
+  const overrideHealth = await overrideHost.health();
+  assert.equal(overrideHealth.debugPortReached, true);
+});

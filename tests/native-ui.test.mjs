@@ -22733,3 +22733,115 @@ test('sidebarPinnedProject densityStyle rule uses slash separator without forbid
   assert.equal(match[0], '[data-agy-pinned-project]::before{content:attr(data-agy-pinned-project) " / "}');
   assert.doesNotMatch(match[0], /[\u00b7\u2022\u2027\u30fb]|\\u00b7|\\u2022|\\u2027|\\u30fb/iu);
 });
+
+test('Settings error banner renders alert styling and dismisses via clearSettingsError', () => {
+  const i18nCode = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const panelsCode = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  for (const enabled of [true, false]) {
+    let settingsError = '已有安装或更新正在进行';
+    const options = { enabled, language: 'zh-CN' };
+    const states = new Map();
+    let currentComp = null;
+    let slotIdx = 0;
+    const ctx = vm.createContext({
+      document: {
+        head: { append() {} },
+        createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+        createTreeWalker: () => ({ nextNode: () => null }),
+        querySelectorAll: () => []
+      },
+      NodeFilter: { SHOW_TEXT: 4 },
+      MutationObserver: class { observe() {} disconnect() {} },
+      URL,
+      window: { addEventListener() {}, removeEventListener() {} },
+      navigator: { platform: 'Linux', userAgent: '' },
+      location: { pathname: '/powertools' },
+      setTimeout: () => 1,
+      clearTimeout() {},
+      __agyToZhTw: toZhTw,
+      React: {
+        Fragment: Symbol('Fragment'),
+        createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+        useId: () => 'id-err',
+        useState: init => {
+          const key = `${currentComp}:${slotIdx++}`;
+          if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init);
+          return [states.get(key), next => { states.set(key, typeof next === 'function' ? next(states.get(key)) : next); }];
+        },
+        useEffect: () => {},
+        useRef: value => ({ current: value }),
+        useMemo: fn => fn(),
+        useCallback: fn => fn,
+        useSyncExternalStore: (_, getSnap) => getSnap()
+      },
+      HC: ({ children }) => children,
+      IC: ({ children }) => children,
+      JC: ({ children }) => children,
+      KC: ({ children }) => children,
+      GC: ({ children }) => children,
+      kT: ({ children }) => children,
+      lT: ({ children }) => children,
+      mT: ({ children }) => children,
+      nT: props => ({ type: 'menu-item', props, children: props.children || [] }),
+      Uy: props => ({ type: 'button', props, children: props.children || [] }),
+      XP: props => ({ type: 'switch', props, children: [] }),
+      UP: props => ({ type: 'row', props, children: [props.label, props.description, props.rightElement, props.extraContent] }),
+      TP: ({ children }) => ({ type: 'card', props: {}, children }),
+      VP: ({ children }) => ({ type: 'section', props: {}, children }),
+      dq: props => ({ type: 'icon', props, children: [] }),
+      Sy: ({ children }) => children,
+      Wz: ({ children }) => children
+    });
+    ctx.__agyLocalePack = getLocalePack('zh-CN');
+    vm.runInContext(i18nCode, ctx);
+    vm.runInContext(panelsCode, ctx);
+    const expand = node => {
+      if (!node || typeof node !== 'object') return node;
+      if (Array.isArray(node)) return node.map(expand);
+      if (typeof node.type === 'function') {
+        const prevComp = currentComp, prevSlot = slotIdx;
+        currentComp = node.type.name || 'anon';
+        slotIdx = 0;
+        const res = expand(node.type({ ...(node.props || {}), children: node.children }));
+        currentComp = prevComp;
+        slotIdx = prevSlot;
+        return res;
+      }
+      return { ...node, children: Array.isArray(node.children) ? node.children.map(expand) : node.children };
+    };
+    const findAll = (node, pred, out = []) => {
+      if (!node || typeof node !== 'object') return out;
+      if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+      if (pred(node)) out.push(node);
+      findAll(node.children, pred, out);
+      return out;
+    };
+    const panels = ctx.__agyPanels({
+      adapter: { router: () => ({ navigate() {} }) },
+      t: value => value,
+      version: '2.21.0-test',
+      platform: 'linux',
+      defaults: { enabled: true, language: 'zh-CN' },
+      project: { name: 'Agy Powertools', githubUrl: '', subscriptionUrl: '' },
+      options: () => options,
+      state: () => ({ contextWindow: { maxTokens: 1000000 } }),
+      settingsError: () => settingsError,
+      clearSettingsError: () => { settingsError = ''; },
+      subscribe: () => () => {},
+      revision: () => 0,
+      change: async () => {}
+    });
+    let tree = expand({ type: panels.Settings, props: {}, children: [] });
+    const alert = findAll(tree, n => n.props?.['data-testid'] === 'agy-settings-error')[0];
+    assert.ok(alert, `enabled=${enabled} must render agy-settings-error`);
+    assert.equal(alert.props.role, 'alert');
+    assert.equal(alert.props['data-tone'], 'error');
+    const dismiss = findAll(alert, n => n.props?.['data-testid'] === 'agy-settings-error-dismiss')[0];
+    assert.ok(dismiss);
+    dismiss.props.onClick();
+    assert.equal(settingsError, '');
+    tree = expand({ type: panels.Settings, props: {}, children: [] });
+    assert.equal(findAll(tree, n => n.props?.['data-testid'] === 'agy-settings-error').length, 0);
+    panels.dispose();
+  }
+});

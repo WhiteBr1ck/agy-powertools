@@ -2149,3 +2149,57 @@ test('PR #695 audit: inspectPendingInstallRecovery validates marker structure an
   assert.equal(pending.needsRollback, true);
   assert.equal(pending.reason, null);
 });
+
+test('updateInstalledComponentSettings retries brief lock contention and defers component sync when install lock stays busy', async t => {
+  const s = sandbox();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolveSpawn, rejectSpawn) => {
+    child.once('spawn', resolveSpawn);
+    child.once('error', rejectSpawn);
+  });
+  t.after(async () => {
+    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    child.kill();
+    await exited;
+    s.clean();
+  });
+  await installPlugin({ bundle: older, home: s.home, stop });
+  const settings = createSettingsStore(s.paths.data);
+  const componentPaths = { home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data };
+  const lockPath = join(s.paths.data, 'maintenance.lock');
+
+  atomicJson(lockPath, { pid: child.pid, nonce: 'brief-owner', startedAt: Date.now() });
+  setTimeout(() => { try { unlinkSync(lockPath); } catch {} }, 50);
+  const briefResult = await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: true }),
+    { retryAttempts: 20, retryDelayMs: 25 }
+  );
+  assert.equal(briefResult.externalSubagents, true);
+  assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), true);
+
+  atomicJson(lockPath, { pid: child.pid, nonce: 'long-owner', startedAt: Date.now() });
+  await assert.rejects(
+    updateInstalledComponentSettings(componentPaths, settings, () => settings.get(), { legacyOnly: true }),
+    /已有安装或更新正在进行/
+  );
+  await assert.rejects(
+    updateInstalledComponentSettings(componentPaths, settings, () => { throw new Error('设置选项无效'); }, { retryAttempts: 2, retryDelayMs: 10 }),
+    /设置选项无效/
+  );
+
+  setTimeout(() => { try { unlinkSync(lockPath); } catch {} }, 120);
+  const deferredResult = await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: false }),
+    { retryAttempts: 2, retryDelayMs: 15, deferredDelayMs: 40 }
+  );
+  assert.equal(deferredResult.externalSubagents, false);
+  assert.equal(settings.get().externalSubagents, false);
+  for (let i = 0; i < 30 && existsSync(join(s.paths.installed, 'mcp_config.json')); i++) {
+    await delay(30);
+  }
+  assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), false);
+});
