@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import { DatabaseSync } from 'node:sqlite';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createAccountsStore } from '../lib/accounts.mjs';
@@ -14,6 +15,7 @@ import { createWebdavKeyring } from '../lib/webdav-keyring.mjs';
 import { decodeWebdavSnapshot, decodeWebdavUsageArchive, encodeWebdavSnapshot, encodeWebdavUsageArchive, portableSettings, scanWebdavText } from '../lib/webdav-snapshot.mjs';
 import { createWebdavSync } from '../lib/webdav-sync.mjs';
 import { buildPeerSnapshot, createUsageSyncCoordinator, preparePeerRequests } from '../lib/usage-sync.mjs';
+import { toZhTw } from '../lib/zh-tw.mjs';
 
 const origin = 'http://localhost:8080';
 const nextOrigin = 'https://next.example';
@@ -402,11 +404,17 @@ test('restore validates phase, size and non-secret schema before preview', () =>
 test('all supported locales cover every WebDAV label and error without forbidden dots', () => {
   const keys = Object.keys(getWebdavMessages('en')).sort();
   assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  assert(keys.includes('confirmDelete'));
+  assert(keys.includes('webdavSyncFailed'));
   for (const language of SUPPORTED_LANGUAGES) {
     const messages = getWebdavMessages(language);
     assert.deepEqual(Object.keys(messages).sort(), keys, language);
     for (const [key, value] of Object.entries(messages)) assert(typeof value === 'string' && value.length && !/[\u00B7\u2022\u2027\u30FB]/u.test(value), `${language}/${key}`);
-    if (language !== 'en') assert.notEqual(messages.upload, getWebdavMessages('en').upload, language);
+    if (language !== 'en') {
+      assert.notEqual(messages.upload, getWebdavMessages('en').upload, language);
+      assert.notEqual(messages.confirmDelete, getWebdavMessages('en').confirmDelete, language);
+      assert.notEqual(messages.webdavSyncFailed, getWebdavMessages('en').webdavSyncFailed, language);
+    }
   }
 });
 
@@ -900,4 +908,360 @@ test('WebDAV usage sync exports and merges quota cycle history (plan quota histo
   const reloaded = createQuotaTracker(dataDir);
   assert.equal(reloaded.exportCycleHistory().length, 1);
   assert.equal(reloaded.exportCycleHistory()[0].bucketId, 'gemini-pro-weekly');
+});
+
+test('syncNow error persistence sanitizes non-webdav errors and legacy state files', async t => {
+  const { service, dataDir, settings, usageSync } = fixture(t, { prefs: { webdavSyncUsage: true } });
+  const statePath = join(dataDir, 'webdav-sync-state.json');
+
+  // 1. Non-webdav filesystem error containing a local path must never be persisted verbatim
+  usageSync.exportWebdavSnapshot = () => {
+    const err = new Error('EACCES: permission denied, open /private/local/user/secret-usage.json');
+    err.code = 'EACCES';
+    throw err;
+  };
+  await reject(service.syncNow(), 'webdavLocal');
+  const persistedFs = json(statePath);
+  assert.equal(persistedFs.lastError, 'webdavSyncFailed');
+  assert.equal(JSON.stringify(persistedFs).includes('secret-usage.json'), false);
+  assert.equal((await service.dispatch('status')).syncState.lastError, 'webdavSyncFailed');
+
+  // 2. Malformed webdav-prefixed code with unsafe characters must also collapse to webdavSyncFailed
+  usageSync.exportWebdavSnapshot = () => {
+    const err = new Error('malformed code');
+    err.code = 'webdav/../../evil';
+    throw err;
+  };
+  await reject(service.syncNow(), 'webdavLocal');
+  assert.equal(json(statePath).lastError, 'webdavSyncFailed');
+  assert.equal((await service.dispatch('status')).syncState.lastError, 'webdavSyncFailed');
+
+  // 3. Recognized safe webdav error codes are preserved
+  usageSync.exportWebdavSnapshot = () => {
+    const err = new Error('auth failed');
+    err.code = 'webdavAuth';
+    throw err;
+  };
+  await reject(service.syncNow(), 'webdavAuth');
+  assert.equal(json(statePath).lastError, 'webdavAuth');
+  assert.equal((await service.dispatch('status')).syncState.lastError, 'webdavAuth');
+
+  // 4. Legacy or corrupted webdav-sync-state.json with raw path in lastError is normalized on load
+  store(statePath, {
+    lastSyncAt: 100,
+    lastSyncTrigger: 'manual',
+    lastError: 'ENOENT: no such file or directory /var/private/internal.json',
+    remoteUsageStamps: {}
+  });
+  const reloadedService = createWebdavSync({
+    dataDir,
+    settings,
+    accounts: createAccountsStore(dataDir, { vault: {} }),
+    keyring: { read: () => '', write: () => {}, delete: () => {} },
+    fetchImpl: async () => new Response(null, { status: 200 }),
+    usageSync
+  });
+  const reloadedStatus = await reloadedService.dispatch('status');
+  assert.equal(reloadedStatus.syncState.lastError, 'webdavSyncFailed');
+});
+
+test('WebDAV usage sync self-heals when local peer cache file is missing despite matching remote stamp', async t => {
+  const { service, dataDir, puts, timestamps, network, usageSync, getUsageNow } = fixture(t, {
+    prefs: { webdavSyncUsage: true, syncEnabled: false }
+  });
+  const now = getUsageNow();
+  const peerId = 'peer-self-heal';
+  const peerSnapshot = buildPeerSnapshot({
+    deviceId: peerId,
+    deviceName: 'Self Heal Peer',
+    kind: 'webdav',
+    requests: preparePeerRequests([
+      { id: 'req-heal-1', timestampMs: now - 5000, model: 'Gemini 4 Flash', inputTokens: 80 }
+    ], { deviceId: peerId, deviceName: 'Self Heal Peer', now }),
+    now
+  });
+  const remoteFile = `agy-usage-v1-${peerId}.json.gz`;
+  puts.set(remoteFile, encodeWebdavUsageArchive(peerSnapshot).bytes);
+  timestamps.set(remoteFile, now);
+
+  const usageGets = () => network.filter(([url, method]) => method === 'GET' && url.includes(`/usage/${remoteFile}`));
+  const localPeerPath = join(dataDir, 'sync-peers', `webdav-${peerId}.json`);
+
+  // Initial sync downloads peer and populates remoteUsageStamps + local cache file
+  const first = await service.syncUsage();
+  assert.equal(first.downloaded, 1);
+  assert.equal(usageGets().length, 1);
+  assert.equal(existsSync(localPeerPath), true);
+
+  // Second sync with intact local file skips downloading (stamp matches)
+  const second = await service.syncUsage();
+  assert.equal(second.downloaded, 0);
+  assert.equal(usageGets().length, 1);
+
+  // Delete the local peer cache file on disk; next non-forced sync must detect missing file and re-download
+  rmSync(localPeerPath);
+  assert.equal(existsSync(localPeerPath), false);
+
+  const healed = await service.syncUsage();
+  assert.equal(healed.downloaded, 1);
+  assert.equal(usageGets().length, 2);
+  assert.equal(existsSync(localPeerPath), true);
+  const dashboard = usageSync.mergedDashboard();
+  assert.ok(dashboard.devices.some(device => device.deviceId === peerId));
+  assert.ok(dashboard.requests.some(request => request.id === 'req-heal-1'));
+});
+
+test('WebdavSyncSection enforces two-step delete confirmation, force syncNow, and safe localized error fallback', async () => {
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const pack = getWebdavMessages(lang);
+    assert.ok(pack.confirmDelete && pack.cancel && pack.webdavSyncFailed, lang);
+    for (const key of ['confirmDelete', 'cancel', 'webdavSyncFailed']) {
+      assert.doesNotMatch(pack[key], /[\u00b7\u2022\u2027\u30fb]/u, `${lang}/${key}`);
+    }
+  }
+
+  const panelsCode = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const i18nCode = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const hookStore = new Map();
+  let curHooks = null;
+  let stateIdx = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+    Fragment: 'fragment',
+    useId: () => 'id-webdav',
+    useState: init => {
+      const i = stateIdx++;
+      if (!(i in curHooks)) curHooks[i] = typeof init === 'function' ? init() : init;
+      const bag = curHooks;
+      return [bag[i], val => { bag[i] = typeof val === 'function' ? val(bag[i]) : val; }];
+    },
+    useMemo: (fn, deps) => {
+      const i = stateIdx++;
+      const prev = curHooks[i];
+      const changed = !prev || !deps || deps.length !== prev.deps.length || deps.some((d, idx) => d !== prev.deps[idx]);
+      if (changed) curHooks[i] = { value: fn(), deps: deps ? [...deps] : null };
+      return curHooks[i].value;
+    },
+    useEffect: (fn, deps) => {
+      const i = stateIdx++;
+      const prev = curHooks[i];
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, idx) => d !== prev[idx]);
+      if (changed) { curHooks[i] = deps ? [...deps] : null; fn(); }
+    },
+    useLayoutEffect: () => {},
+    useRef: v => {
+      const i = stateIdx++;
+      if (!(i in curHooks)) curHooks[i] = { current: v };
+      return curHooks[i];
+    },
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+
+  let opts = {
+    enabled: true,
+    language: 'en',
+    updateChannel: 'beta',
+    webdavEnabled: true,
+    webdavUrl: 'https://dav.example/agy',
+    webdavUsername: 'alice',
+    webdavRemoteDir: 'agy-powertools',
+    webdavSyncSettings: true,
+    webdavSyncThemes: false,
+    webdavSyncI18n: false,
+    webdavSyncAccountMeta: false,
+    webdavSyncUsage: true,
+    webdavAutoSync: 'off',
+    webdavMaxSnapshots: 20
+  };
+  const snapshots = [
+    { file: 'agy-v1-a.json.gz', device: 'laptop', bytes: 2048, timestamp: 1_700_000_000_000 },
+    { file: 'agy-v1-b.json.gz', device: 'desktop', bytes: 4096, timestamp: 1_700_000_100_000 }
+  ];
+  let statusError = 'ENOENT: /private/local/secret/webdav.json';
+  let nextSyncNowError = 'toString';
+  const webdavCalls = [];
+  const messages = getWebdavMessages('en');
+
+  const ctx = vm.createContext({
+    React,
+    Intl,
+    URL,
+    document: {
+      createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+      head: { append() {} },
+      body: {},
+      documentElement: { style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '' } },
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelectorAll: () => []
+    },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    __agyToZhTw: toZhTw,
+    __agyWebdavStrings: messages,
+    __agyDashboard: {
+      dateRange: () => ({ preset: 'weeklyQuota', start: 0, end: 1 }),
+      summarizeRequests: () => ({ requests: [], success: 0, errors: 0, tokens: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, cost: 0, priced: 0, points: [], models: [] }),
+      distributionModels: () => [],
+      subscriptionIdentity: () => ({ family: 'pro', style: 'pro', label: 'Pro' }),
+      annotateCacheAnomalies: () => new Map()
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    Uy: props => ({ type: 'button', props, children: props.children || [] }),
+    Sy: 'tooltip',
+    dq: ({ name }) => ({ type: 'icon', props: { name }, children: [] }),
+    HC: ({ children }) => ({ type: 'popover', props: {}, children }),
+    IC: ({ children }) => ({ type: 'popover-trigger', props: {}, children }),
+    JC: props => ({ type: 'popover-content', props, children: props.children || [] }),
+    kT: ({ children }) => ({ type: 'select', props: {}, children }),
+    lT: ({ children }) => ({ type: 'select-trigger', props: {}, children }),
+    mT: ({ children }) => ({ type: 'select-menu', props: {}, children }),
+    nT: props => ({ type: 'select-item', props, children: props.children || [] }),
+    VP: props => ({ type: 'section', props, children: props.children || [] }),
+    TP: props => ({ type: 'card', props, children: props.children || [] }),
+    UP: props => ({ type: 'row', props, children: [props.label, props.description, props.rightElement, props.extraContent] }),
+    XP: props => ({ type: 'switch', props, children: [] })
+  });
+  vm.runInContext(i18nCode, ctx);
+  vm.runInContext(panelsCode, ctx);
+
+  const panels = ctx.__agyPanels({
+    t: s => s,
+    state: () => null,
+    options: () => opts,
+    revision: () => 1,
+    subscribe: () => () => {},
+    fxRate: () => 6.7,
+    capabilities: () => ({}),
+    settingsError: () => '',
+    customFontError: () => '',
+    customFontNotice: () => '',
+    fontInfo: () => ({}),
+    proxyStatus: () => null,
+    updateNotice: () => null,
+    macDirectLauncher: () => null,
+    change: async patch => { opts = { ...opts, ...patch }; },
+    webdav: async (action, payload) => {
+      webdavCalls.push(JSON.parse(JSON.stringify({ action, payload })));
+      if (action === 'status') {
+        return { enabled: true, passwordSaved: true, syncState: { lastSyncAt: 1_700_000_000_000, lastError: statusError } };
+      }
+      if (action === 'list') return { snapshots };
+      if (action === 'syncNow') {
+        return { syncState: { lastSyncAt: 1_700_000_200_000, lastError: nextSyncNowError } };
+      }
+      if (action === 'delete') return { deleted: true, file: payload.file };
+      if (action === 'preview') {
+        return { previewToken: 'tok-1', expires: Date.now() + 60_000, modes: { merge: { diff: {} }, replace: { diff: {} } } };
+      }
+      return {};
+    }
+  });
+
+  const renderTree = (node, path = 'root') => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map((child, idx) => renderTree(child, `${path}.${idx}`));
+    if (typeof node.type === 'function') {
+      const key = `${path}:${node.type.name || 'fn'}`;
+      if (!hookStore.has(key)) hookStore.set(key, []);
+      const prevHooks = curHooks, prevIdx = stateIdx;
+      curHooks = hookStore.get(key);
+      stateIdx = 0;
+      let out;
+      try { out = node.type({ ...node.props, children: node.children }); }
+      finally { curHooks = prevHooks; stateIdx = prevIdx; }
+      return renderTree(out, key);
+    }
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map((child, idx) => renderTree(child, `${path}/${idx}`)) };
+  };
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    findAll(node.children, pred, out);
+    return out;
+  };
+  const findById = (node, id) => findAll(node, n => n.props?.['data-testid'] === id)[0] || null;
+  const collectText = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (!node || typeof node !== 'object') return '';
+    if (Array.isArray(node)) return node.map(collectText).join(' ');
+    return collectText(node.children);
+  };
+
+  let tree = renderTree(React.createElement(panels.Settings));
+  findById(tree, 'agy-settings-cat-system').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+
+  // 1. Raw unrecognized lastError never leaks raw path/text and falls back to localized webdavSyncFailed
+  const errEl = findById(tree, 'agy-webdav-sync-error');
+  assert.ok(errEl, 'sync error element must render');
+  const errText = collectText(errEl).trim();
+  assert.equal(errText, messages.webdavSyncFailed);
+  assert.equal(errText.includes('ENOENT'), false);
+  assert.equal(errText.includes('/private/local/secret'), false);
+
+  // 2. Manual Sync now passes { force: true }, guards prototype keys, and renders known localized code (webdavAuth)
+  findById(tree, 'agy-webdav-sync-now').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.deepEqual(webdavCalls.find(call => call.action === 'syncNow'), { action: 'syncNow', payload: { force: true } });
+  assert.equal(collectText(findById(tree, 'agy-webdav-sync-error')).trim(), messages.webdavSyncFailed);
+
+  nextSyncNowError = 'webdavAuth';
+  findById(tree, 'agy-webdav-sync-now').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.equal(collectText(findById(tree, 'agy-webdav-sync-error')).trim(), messages.webdavAuth);
+
+  // 3. Load snapshots and verify two-step delete confirmation
+  findById(tree, 'agy-webdav-list').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.ok(findById(tree, 'agy-webdav-delete-agy-v1-a.json.gz'));
+  assert.equal(findById(tree, 'agy-webdav-delete-confirm-agy-v1-a.json.gz'), null);
+
+  // Clicking "Delete snapshot" toggles inline confirmation without calling delete
+  findById(tree, 'agy-webdav-delete-agy-v1-a.json.gz').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.equal(webdavCalls.filter(call => call.action === 'delete').length, 0);
+  const confirmBtn = findById(tree, 'agy-webdav-delete-confirm-agy-v1-a.json.gz');
+  const cancelBtn = findById(tree, 'agy-webdav-delete-cancel-agy-v1-a.json.gz');
+  assert.ok(confirmBtn && cancelBtn, 'confirm and cancel buttons must render');
+  assert.equal(collectText(confirmBtn).trim(), messages.confirmDelete);
+  assert.equal(collectText(cancelBtn).trim(), messages.cancel);
+
+  // Clicking Cancel resets confirmation without calling delete
+  cancelBtn.props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.equal(webdavCalls.filter(call => call.action === 'delete').length, 0);
+  assert.equal(findById(tree, 'agy-webdav-delete-confirm-agy-v1-a.json.gz'), null);
+  assert.ok(findById(tree, 'agy-webdav-delete-agy-v1-a.json.gz'));
+
+  // Triggering another action (Refresh) resets pending confirmation without calling delete
+  findById(tree, 'agy-webdav-delete-agy-v1-a.json.gz').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.ok(findById(tree, 'agy-webdav-delete-confirm-agy-v1-a.json.gz'));
+  findById(tree, 'agy-webdav-list').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.equal(webdavCalls.filter(call => call.action === 'delete').length, 0);
+  assert.equal(findById(tree, 'agy-webdav-delete-confirm-agy-v1-a.json.gz'), null);
+
+  // Confirming delete executes delete exactly once and removes the row
+  findById(tree, 'agy-webdav-delete-agy-v1-a.json.gz').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
+  findById(tree, 'agy-webdav-delete-confirm-agy-v1-a.json.gz').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.deepEqual(webdavCalls.filter(call => call.action === 'delete'), [{ action: 'delete', payload: { file: 'agy-v1-a.json.gz' } }]);
+  assert.equal(findById(tree, 'agy-webdav-delete-agy-v1-a.json.gz'), null);
+  assert.ok(findById(tree, 'agy-webdav-delete-agy-v1-b.json.gz'));
+
+  panels.dispose();
 });

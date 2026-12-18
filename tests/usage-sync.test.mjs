@@ -1766,3 +1766,126 @@ test('WebDAV usage activation and independent peer mode never scan folder sync o
   assert.equal(disabledSshCalls, 0);
   assert.equal(statSafeExists(join(disabledDataDir, 'device.json')), false);
 });
+
+test('importWebdavPeers validates payload and filters localDeviceIds before accepting quotaCycles', async t => {
+  const { hashAccountKey } = await import('../lib/quota-cycle-history.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-webdav-cycles-order-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'plugin-data');
+  const appDataDir = join(root, 'app-data');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(appDataDir, { recursive: true });
+
+  const now = Date.now();
+  const settings = { enabled: true, updateChannel: 'beta', webdavEnabled: true, webdavSyncUsage: true, syncEnabled: false };
+  const quotaTracker = createQuotaTracker(dataDir);
+  const coordinator = createUsageSyncCoordinator({
+    dataDir,
+    appDataDirGetter: () => appDataDir,
+    settingsGetter: () => settings,
+    quotaTracker,
+    env: {},
+    home: root
+  });
+  const localDeviceId = coordinator.identity().deviceId;
+  const accountKey = hashAccountKey('cycle-order@example.com');
+  const makeCycle = (poolKey, bucketId, usd) => ({
+    accountKey,
+    poolKey,
+    bucketId,
+    window: 'weekly',
+    resetTimeMs: now - 3600_000,
+    cycleStartMs: now - 7 * 86400_000,
+    capturedAtMs: now - 1000,
+    usedFraction: 0.5,
+    flags: [],
+    observedRequests: 10,
+    observedUsd: usd,
+    observedTokens: 100_000,
+    quality: { usd: 'ok', tokens: 'ok' },
+    estimate100Usd: usd * 2,
+    estimate100Tokens: 200_000
+  });
+
+  const malformedAndSelf = [
+    // Wrong format
+    {
+      format: 'wrong-format',
+      schemaVersion: 1,
+      kind: 'webdav',
+      deviceId: 'remote-bad-format',
+      deviceName: 'Bad Format',
+      requests: [],
+      quotaCycles: [makeCycle('pool-bad-format', 'bad-format-weekly', 11)]
+    },
+    // Wrong schemaVersion
+    {
+      format: 'agy-powertools-usage-sync',
+      schemaVersion: 99,
+      kind: 'webdav',
+      deviceId: 'remote-bad-schema',
+      deviceName: 'Bad Schema',
+      requests: [],
+      quotaCycles: [makeCycle('pool-bad-schema', 'bad-schema-weekly', 12)]
+    },
+    // Invalid deviceId
+    {
+      format: 'agy-powertools-usage-sync',
+      schemaVersion: 1,
+      kind: 'webdav',
+      deviceId: '../traversal-bad',
+      deviceName: 'Bad Device',
+      requests: [],
+      quotaCycles: [makeCycle('pool-bad-device', 'bad-device-weekly', 13)]
+    },
+    // Non-array requests
+    {
+      format: 'agy-powertools-usage-sync',
+      schemaVersion: 1,
+      kind: 'webdav',
+      deviceId: 'remote-bad-requests',
+      deviceName: 'Bad Requests',
+      requests: 'not-an-array',
+      quotaCycles: [makeCycle('pool-bad-req', 'bad-req-weekly', 14)]
+    },
+    // Self-loopback archive matching local deviceId
+    {
+      format: 'agy-powertools-usage-sync',
+      schemaVersion: 1,
+      kind: 'webdav',
+      deviceId: localDeviceId,
+      deviceName: 'Self Loopback',
+      requests: [],
+      quotaCycles: [makeCycle('pool-self-loopback', 'self-loopback-weekly', 15)]
+    }
+  ];
+
+  // First import ONLY malformed + self-device snapshots: zero cycles should be accepted
+  const rejectedResult = await coordinator.importWebdavPeers(malformedAndSelf, {
+    activeDeviceIds: new Set(['remote-bad-format', 'remote-bad-schema', 'remote-bad-requests', localDeviceId]),
+    now
+  });
+  assert.equal(rejectedResult.imported.length, 0);
+  assert.deepEqual(quotaTracker.exportCycleHistory(), []);
+
+  // Now include a valid remote peer snapshot alongside malformed + self-device snapshots
+  const validRemote = {
+    format: 'agy-powertools-usage-sync',
+    schemaVersion: 1,
+    kind: 'webdav',
+    deviceId: 'remote-valid-peer-01',
+    deviceName: 'Valid Remote',
+    updatedAtMs: now - 500,
+    requests: [],
+    quotaCycles: [makeCycle('gemini-pro', 'valid-remote-weekly', 20)]
+  };
+  const mixedResult = await coordinator.importWebdavPeers([...malformedAndSelf, validRemote], {
+    activeDeviceIds: new Set(['remote-valid-peer-01']),
+    now
+  });
+  assert.deepEqual(mixedResult.imported.map(entry => entry.deviceId), ['remote-valid-peer-01']);
+  const cycles = quotaTracker.exportCycleHistory();
+  assert.equal(cycles.length, 1);
+  assert.equal(cycles[0].bucketId, 'valid-remote-weekly');
+  assert.equal(cycles[0].poolKey, 'gemini-pro');
+});
