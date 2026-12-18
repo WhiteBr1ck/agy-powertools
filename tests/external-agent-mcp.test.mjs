@@ -1063,3 +1063,88 @@ test('MCP waitOnly reports the dead second run without using the first run resul
   assert.doesNotMatch(waitRes.content[0].text, /First run output/);
   assert.equal(service.getSessionDetail({ sessionId }).session.runId, 'run_completed_first');
 });
+
+test('MCP waitOnly and external_wait_workers evict completed backgroundJobs cache when a newer runId supersedes the session', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-superseded-job-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const sessionId = 'ext_superseded_session';
+  let liveWorker = null;
+  let diskDetail = null;
+
+  const service = {
+    runWorker: async () => {
+      diskDetail = {
+        sessionId,
+        runId: 'run_round_1',
+        status: 'completed',
+        backend: 'codex',
+        turns: [{ status: 'completed', finalText: 'Round 1 output' }]
+      };
+      return {
+        ok: true,
+        sessionId,
+        runId: 'run_round_1',
+        status: 'completed',
+        text: 'Round 1 output'
+      };
+    },
+    getWorkerStatus: () => (liveWorker
+      ? { ok: true, found: true, worker: liveWorker }
+      : { ok: true, found: false }),
+    getSessionDetail: () => (diskDetail
+      ? { ok: true, found: true, session: diskDetail }
+      : { ok: true, found: false })
+  };
+
+  const mcp = createExternalAgentMcpServer({ service, dataDir, env: {} });
+
+  // Round 1 finishes in-process and populates backgroundJobs cache.
+  const firstRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { prompt: 'Round 1', cwd: dataDir, sessionId, waitMs: 5000 }
+  });
+  const firstPayload = JSON.parse(firstRes.content[0].text);
+  assert.equal(firstPayload.runId, 'run_round_1');
+  assert.equal(firstPayload.text, 'Round 1 output');
+
+  // External continuation starts Round 2 (running) for the same sessionId.
+  liveWorker = {
+    sessionId,
+    runId: 'run_round_2',
+    status: 'running',
+    phase: 'thinking',
+    step: 1,
+    startedAt: Date.now() - 1000,
+    runStartedAt: Date.now() - 200
+  };
+  const runningWaitRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { sessionId, waitOnly: true, waitMs: 0 }
+  });
+  const runningWaitPayload = JSON.parse(runningWaitRes.content[0].text);
+  assert.equal(runningWaitPayload.stillRunning, true);
+  assert.equal(runningWaitPayload.runId, 'run_round_2');
+
+  // Now simulate Round 1 cached again and Round 2 already completed on disk.
+  liveWorker = null;
+  const mcp2 = createExternalAgentMcpServer({ service, dataDir, env: {} });
+  await mcp2.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { prompt: 'Round 1 again', cwd: dataDir, sessionId, waitMs: 5000 }
+  });
+  diskDetail = {
+    sessionId,
+    runId: 'run_round_2',
+    status: 'completed',
+    backend: 'codex',
+    turns: [{ status: 'completed', finalText: 'Round 2 final output' }]
+  };
+  const batchWaitRes = await mcp2.handleToolCall({
+    name: 'external_wait_workers',
+    arguments: { members: [{ sessionId }], waitMs: 0 }
+  });
+  const batchPayload = JSON.parse(batchWaitRes.content[0].text);
+  assert.equal(batchPayload.results.length, 1);
+  assert.equal(batchPayload.results[0].runId, 'run_round_2');
+  assert.equal(batchPayload.results[0].text, 'Round 2 final output');
+});
