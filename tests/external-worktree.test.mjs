@@ -1805,3 +1805,111 @@ test('repository lock release does not remove a lock taken over by another owner
   assert.deepEqual(JSON.parse(readFileSync(lockPath, 'utf8')), replacement);
   assert.equal(existsSync(`${lockPath}.reap`), false);
 });
+
+test('repository lock recovers abandoned same-PID locks while respecting active in-process locks', { timeout: 60_000 }, async t => {
+  const root = await makeSandbox(t, 'agy-wt-lock-same-pid-');
+  const repoDir = await initRepo({ root, files: { 'README.md': 'main\n' } });
+  const worktreeBaseDir = path.join(root, 'worktrees');
+  const lockPath = await repositoryLockPath(repoDir);
+
+  // 1. Fresh same-PID lock with an unregistered token is immediately recognized as abandoned and recovered.
+  const abandonedTarget = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_same_pid_abandoned', worktreeBaseDir });
+  writeFileSync(lockPath, JSON.stringify({
+    pid: process.pid,
+    createdAt: Date.now(),
+    token: 'abandoned-same-pid-token'
+  }));
+  const abandonedResult = await discardWorkerWorktree(abandonedTarget.worktree, { worktreeBaseDir });
+  assert.equal(abandonedResult.ok, true, abandonedResult.error);
+  assert.equal(abandonedResult.discarded, true);
+  assert.equal(existsSync(lockPath), false, 'abandoned same-PID lock is removed after recovery');
+  assert.equal(existsSync(`${lockPath}.reap`), false, 'reap guard is removed after recovery');
+
+  // 2. A same-process release whose unlinkSync fails with EPERM leaves a fresh lock file on disk,
+  //    but the next operation in this process immediately reaps it instead of self-deadlocking.
+  const failedReleaseTarget = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_same_pid_eperm', worktreeBaseDir });
+  const followUpTarget = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_same_pid_followup', worktreeBaseDir });
+  await writeFile(path.join(followUpTarget.worktree.worktreePath, 'README.md'), 'merged after failed release\n');
+  const originalUnlinkSync = fs.unlinkSync;
+  const unlinkMock = t.mock.method(fs, 'unlinkSync', target => {
+    if (samePath(target, lockPath)) {
+      const err = new Error('operation not permitted');
+      err.code = 'EPERM';
+      throw err;
+    }
+    return originalUnlinkSync(target);
+  });
+  syncBuiltinESMExports();
+  try {
+    const firstDiscard = await discardWorkerWorktree(failedReleaseTarget.worktree, { worktreeBaseDir });
+    assert.equal(firstDiscard.ok, true, firstDiscard.error);
+    assert.equal(existsSync(lockPath), true, 'lock file remains after EPERM unlink failure');
+    assert.equal(JSON.parse(readFileSync(lockPath, 'utf8')).pid, process.pid);
+  } finally {
+    unlinkMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const followUpMerge = await mergeWorkerWorktree(followUpTarget.worktree, { worktreeBaseDir });
+  assert.equal(followUpMerge.ok, true, followUpMerge.error);
+  assert.equal(followUpMerge.merged, true);
+  assert.equal(readFileSync(path.join(repoDir, 'README.md'), 'utf8'), 'merged after failed release\n');
+  assert.equal(existsSync(lockPath), false, 'leftover same-PID lock is cleaned up by the next operation');
+  assert.equal(existsSync(`${lockPath}.reap`), false);
+
+  // 3. An active in-process lock is still respected and blocks concurrent same-process operations.
+  const activeHolder = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_same_pid_active', worktreeBaseDir });
+  const concurrentCaller = await createWorkerWorktree({ cwd: repoDir, sessionId: 'ext_lock_same_pid_waiter', worktreeBaseDir });
+  let markHolderEntered;
+  const holderEntered = new Promise(resolvePromise => { markHolderEntered = resolvePromise; });
+  let releaseHolder;
+  const holderGate = new Promise(resolvePromise => { releaseHolder = resolvePromise; });
+  const originalExecFile = childProcess.execFile;
+  let pausedOnce = false;
+  const execMock = t.mock.method(childProcess, 'execFile', (command, args, options, callback) => {
+    if (
+      !pausedOnce &&
+      command === 'git' &&
+      Array.isArray(args) &&
+      args.includes('worktree') &&
+      args.includes('remove') &&
+      args.some(arg => samePath(arg, activeHolder.worktree.worktreePath))
+    ) {
+      pausedOnce = true;
+      markHolderEntered();
+      holderGate.then(() => originalExecFile(command, args, options, callback));
+      return {};
+    }
+    return originalExecFile(command, args, options, callback);
+  });
+  syncBuiltinESMExports();
+  let holderPromise;
+  try {
+    holderPromise = discardWorkerWorktree(activeHolder.worktree, { worktreeBaseDir });
+    await holderEntered;
+    assert.equal(existsSync(lockPath), true, 'active holder created the repository lock');
+    const activeLockText = readFileSync(lockPath, 'utf8');
+    assert.equal(JSON.parse(activeLockText).pid, process.pid);
+
+    await assertRejectsCode(
+      () => discardWorkerWorktree(concurrentCaller.worktree, { worktreeBaseDir, timeoutMs: 1_000 }),
+      'worktree-repository-busy',
+      'active in-process repository lock'
+    );
+    assert.equal(existsSync(lockPath), true, 'active in-process lock is preserved');
+    assert.equal(readFileSync(lockPath, 'utf8'), activeLockText, 'active in-process lock content is untouched');
+    assert.equal(existsSync(`${lockPath}.reap`), false);
+  } finally {
+    releaseHolder?.();
+    if (holderPromise) {
+      const holderResult = await holderPromise;
+      assert.equal(holderResult.ok, true, holderResult.error);
+      assert.equal(holderResult.discarded, true);
+    }
+    execMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(existsSync(lockPath), false, 'active holder removed its lock on exit');
+  const afterRelease = await discardWorkerWorktree(concurrentCaller.worktree, { worktreeBaseDir });
+  assert.equal(afterRelease.ok, true, afterRelease.error);
+  assert.equal(afterRelease.discarded, true);
+});
