@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { detectLocalAiProviders, parseLoopbackHostPort, probeLocalProvider } from '../lib/ai-provider-detect.mjs';
+import { detectLocalAiProviders, MAX_RESPONSE_BYTES, parseLoopbackHostPort, probeLocalProvider, readBoundedJson } from '../lib/ai-provider-detect.mjs';
 
 function makeJsonResponse(status, body) {
   return {
@@ -171,4 +171,70 @@ test('probeLocalProvider ignores 401/403 when allowAuthSignal is false or body i
     { fetcher: async () => makeTextResponse(401, '<html>Login</html>') }
   );
   assert.equal(html401, null);
+});
+
+test('readBoundedJson rejects oversized Content-Length upfront and cancels oversized streaming bodies early', async () => {
+  // 1. Upfront Content-Length rejection cancels body without pulling chunks
+  let clPulled = 0;
+  let clCancelled = false;
+  const clStream = new ReadableStream({
+    pull(controller) {
+      clPulled++;
+      controller.enqueue(new Uint8Array(1024));
+    },
+    cancel() {
+      clCancelled = true;
+    }
+  });
+  const clResult = await readBoundedJson({
+    headers: new Headers({ 'content-length': String(MAX_RESPONSE_BYTES + 1) }),
+    body: clStream,
+    async text() { throw new Error('must not call res.text()'); }
+  });
+  assert.equal(clResult, null);
+  assert.equal(clCancelled, true);
+  assert.equal(clPulled, 0);
+
+  // 2. Streaming response without Content-Length aborts as soon as bytes exceed limit
+  let chunksPulled = 0;
+  let streamCancelled = false;
+  const chunkSize = 512 * 1024; // 512 KiB per chunk; 5th chunk pushes past 2 MiB
+  const hugeStream = new ReadableStream({
+    pull(controller) {
+      chunksPulled++;
+      if (chunksPulled > 20) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(new Uint8Array(chunkSize).fill(0x61));
+    },
+    cancel() {
+      streamCancelled = true;
+    }
+  });
+  const streamResult = await readBoundedJson({
+    headers: new Headers(),
+    body: hugeStream,
+    async text() { throw new Error('must not buffer entire body via res.text()'); }
+  });
+  assert.equal(streamResult, null);
+  assert.equal(streamCancelled, true);
+  assert.ok(chunksPulled <= 6, `Expected early cancel around 5 chunks, pulled ${chunksPulled}`);
+
+  // 3. Valid multi-chunk UTF-8 JSON stream within limit parses cleanly
+  const payload = Buffer.from(JSON.stringify({ data: [{ id: '中文-model' }] }), 'utf8');
+  const splitAt = Math.floor(payload.length / 2);
+  let idx = 0;
+  const parts = [payload.subarray(0, splitAt), payload.subarray(splitAt)];
+  const validStream = new ReadableStream({
+    pull(controller) {
+      if (idx < parts.length) controller.enqueue(parts[idx++]);
+      else controller.close();
+    }
+  });
+  const validResult = await readBoundedJson({
+    headers: new Headers({ 'content-length': String(payload.length) }),
+    body: validStream
+  });
+  assert.deepEqual(validResult, { data: [{ id: '中文-model' }] });
 });

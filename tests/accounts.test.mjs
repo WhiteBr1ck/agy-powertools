@@ -11175,6 +11175,16 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
       modelMeta: {},
       needsAuth: true,
       latencyMs: 8
+    },
+    {
+      id: 'ollama',
+      name: 'Ollama',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      models: ['qwen2.5-coder:7b'],
+      modelMeta: {},
+      needsAuth: false,
+      latencyMs: 6
     }
   ];
 
@@ -11239,5 +11249,64 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
   tree = ui.renderSettings();
   assert.equal(ui.find(tree, 'agy-provider-name').props.value, 'LM Studio');
   assert.equal(ui.find(tree, 'agy-provider-base-url').props.value, 'http://127.0.0.1:1234/v1');
-  assert.ok(ui.find(tree, 'agy-provider-detected-import-magpie'));
+  // Already-configured Magpie must NOT offer an active one-click import button that creates duplicates
+  assert.equal(ui.find(tree, 'agy-provider-detected-import-magpie'), null);
+  const configuredBtn = ui.find(tree, 'agy-provider-detected-configured-magpie');
+  assert.ok(configuredBtn);
+  assert.equal(configuredBtn.props.disabled, true);
+  assert.equal(ui.collectText(configuredBtn), '已配置');
+  // Unconfigured Ollama still offers one-click import
+  assert.ok(ui.find(tree, 'agy-provider-detected-import-ollama'));
+});
+
+test('SSH remote windows hide local AI provider detection controls and handle SSH_UNSUPPORTED responses cleanly', async () => {
+  const sshUi = createPanelHarness(
+    null,
+    { enabled: true, language: 'zh-CN', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
+    {
+      isRemoteSsh: true,
+      betaProviders: () => [],
+      betaProvidersList: async () => ({ ok: true, providers: [] }),
+      betaDetectLocalProviders: async () => ({ ok: false, code: 'SSH_UNSUPPORTED', providers: [] })
+    }
+  );
+  let tree = sshUi.renderSettings();
+  sshUi.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = sshUi.renderSettings();
+  assert.equal(sshUi.find(tree, 'agy-ai-provider-detect'), null);
+
+  sshUi.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = sshUi.renderSettings();
+  const picker = sshUi.find(tree, 'agy-model-assign-picker-enhance');
+  assert.equal(sshUi.find(picker, 'agy-model-picker-detect-local'), null);
+
+  sshUi.find(tree, 'agy-ai-provider-add').props.onClick();
+  tree = sshUi.renderSettings();
+  const modal = sshUi.find(tree, 'agy-ai-provider-modal');
+  assert.ok(modal);
+  assert.equal(sshUi.find(modal, 'agy-provider-detect-local'), null);
+
+  // Even if the renderer hasn't flagged SSH yet and receives SSH_UNSUPPORTED from host, feedback is clean and non-error
+  const fallbackUi = createPanelHarness(
+    null,
+    { enabled: true, language: 'en', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
+    {
+      isRemoteSsh: false,
+      betaProviders: () => [],
+      betaProvidersList: async () => ({ ok: true, providers: [] }),
+      betaDetectLocalProviders: async () => ({ ok: false, code: 'SSH_UNSUPPORTED', providers: [] })
+    }
+  );
+  tree = fallbackUi.renderSettings();
+  fallbackUi.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = fallbackUi.renderSettings();
+  fallbackUi.find(tree, 'agy-ai-provider-add').props.onClick();
+  tree = fallbackUi.renderSettings();
+  await fallbackUi.find(tree, 'agy-provider-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = fallbackUi.renderSettings();
+  const fb = fallbackUi.find(tree, 'agy-provider-feedback');
+  assert.ok(fb);
+  assert.equal(fb.props['data-tone'], 'info');
+  assert.match(fallbackUi.collectText(fb), /unavailable in SSH remote windows/);
 });

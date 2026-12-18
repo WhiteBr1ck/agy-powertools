@@ -5365,3 +5365,26 @@ test('Issue #748: Antigravity 2.42.0 native UI strings translate across all 13 l
     assert.equal(uiNodes[i].nodeValue, samples[i][0]);
   }
 });
+
+test('local AI provider SSH unsupported and Configured labels are localized across all 13 languages', () => {
+  const labels = [
+    ['SSH 远端窗口不支持检测本机接口', 'Local provider detection is unavailable in SSH remote windows'],
+    ['已配置', 'Configured']
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, en] of labels) {
+      const translated = context.__agyI18n.uiText(zh, en, language);
+      assert.ok(translated?.trim(), `${language}: ${en}`);
+      assert.doesNotMatch(translated, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: ${en}`);
+      if (pack) {
+        assert.equal(translated, pack.uiEntries[en], `${language}: ${en}`);
+        assert.notEqual(translated, en, `${language}: ${en}`);
+      }
+    }
+  }
+});

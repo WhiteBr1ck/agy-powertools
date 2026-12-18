@@ -2432,3 +2432,32 @@ test('SSH remote sidecar skips implicit DevToolsActivePort polling while honorin
   const overrideHealth = await overrideHost.health();
   assert.equal(overrideHealth.debugPortReached, true);
 });
+
+test('beta.detectLocalProviders returns SSH_UNSUPPORTED on SSH remote windows without probing localhost', async t => {
+  let detectCalls = 0;
+  const detectStub = async () => {
+    detectCalls++;
+    return {
+      ok: true,
+      providers: [{ id: 'magpie', name: 'Magpie', protocol: 'openai', baseUrl: 'http://127.0.0.1:3425/v1', models: ['m1'], modelMeta: {}, needsAuth: false, latencyMs: 3 }]
+    };
+  };
+
+  for (const [label, hostCfg] of [
+    ['ssh window probe', { evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh', sshHost: 'prod-box' } } }) }],
+    ['ssh remote env', { platform: 'linux', env: { SSH_CONNECTION: '10.0.0.1 5555 10.0.0.2 22' }, evaluateProbe: () => ({ result: { value: { isHub: true } } }), options: { wsl: false } }]
+  ]) {
+    await t.test(label, async sub => {
+      const { rpc } = await startHost(sub, {
+        ...hostCfg,
+        options: {
+          ...(hostCfg.options || {}),
+          detectLocalAiProviders: detectStub
+        }
+      });
+      const res = await rpc('beta.detectLocalProviders', undefined, {});
+      assert.deepEqual(res, { ok: false, code: 'SSH_UNSUPPORTED', providers: [] });
+      assert.equal(detectCalls, 0, `${label} must not invoke local provider detector`);
+    });
+  }
+});
