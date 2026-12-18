@@ -1417,3 +1417,109 @@ if (req.prompt === 'multi-step') {
     tmp.clean();
   }
 });
+
+test('Subagent Adapter v1.1 forwards flat onParentQuestion payload matching MCP wakeup contract', async () => {
+  const tmp = makeTempDir('agy-adapter-parent-q-');
+  try {
+    const dataDir = join(tmp.dir, 'data');
+    const pluginsDir = join(tmp.dir, 'plugins');
+    const workspaceDir = join(tmp.dir, 'workspace');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(pluginsDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+
+    const modId = 'agy-powertools-mods-steer-wake';
+    const modDir = join(pluginsDir, modId);
+    mkdirSync(modDir, { recursive: true });
+    writeFileSync(join(modDir, 'plugin.json'), JSON.stringify({
+      name: modId,
+      displayName: 'Steer Wake',
+      version: '1.0.0'
+    }), 'utf8');
+    writeFileSync(join(modDir, SUBAGENT_ADAPTER_FILENAME), JSON.stringify({
+      schemaVersion: 1,
+      id: 'steer-wake',
+      displayName: 'Steer Wake',
+      runtime: 'node',
+      entry: 'adapter.mjs',
+      defaultModel: 'wake-1',
+      capabilities: {
+        streaming: true,
+        resume: true,
+        steering: true,
+        cleanup: false,
+        permissions: ['read-only']
+      }
+    }), 'utf8');
+    writeFileSync(join(modDir, 'adapter.mjs'), `
+import readline from 'node:readline';
+const action = process.argv[2] || '';
+const emit = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+if (action === 'probe') {
+  for await (const _ of process.stdin) {}
+  emit({ available: true, version: '1.0.0', defaultModel: 'wake-1', models: [{ model: 'wake-1' }] });
+  process.exit(0);
+}
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let initReq = null;
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (!initReq) {
+    initReq = msg;
+    emit({ type: 'init', sessionId: 'wake_ext_1', model: 'wake-1' });
+    emit({ type: 'question', requestId: 'rq_wake', question: 'Keep legacy flag?', options: ['Keep', 'Drop'], waitMs: 5000 });
+    return;
+  }
+  if (msg.type === 'question_reply') {
+    emit({ type: 'done', sessionId: 'wake_ext_1', model: 'wake-1', text: 'replied:' + (msg.answer || '') });
+    rl.close();
+    process.exit(0);
+  }
+});
+`, 'utf8');
+
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'mod:steer-wake::wake-1',
+      externalPermission: 'read-only',
+      trustedCompanionAdapters: [modId]
+    }), 'utf8');
+
+    clearCompanionAdapterCaches();
+    const service = createExternalAgentService({ dataDir, pluginsDir });
+    const received = [];
+    const res = await service.runWorker({
+      target: 'mod:steer-wake::wake-1',
+      prompt: 'Check flag',
+      role: 'Code Auditor',
+      cwd: workspaceDir,
+      permission: 'read-only',
+      timeoutMs: 10_000,
+      onParentQuestion: evt => {
+        received.push(evt);
+        service.steerWorker({
+          sessionId: evt.sessionId,
+          sender: 'parent',
+          message: 'Keep',
+          replyTo: evt.questionId
+        });
+        return Promise.reject(new Error('non-fatal wake error'));
+      }
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.text, 'replied:Keep');
+    assert.equal(received.length, 1);
+    assert.equal(typeof received[0].questionId, 'string');
+    assert.ok(received[0].questionId.length > 0);
+    assert.equal(received[0].question, 'Keep legacy flag?');
+    assert.deepEqual(received[0].options, ['Keep', 'Drop']);
+    assert.equal(received[0].role, 'Code Auditor');
+    assert.equal(received[0].sessionId, res.sessionId);
+    assert.equal(received[0].runId, res.runId);
+  } finally {
+    tmp.clean();
+  }
+});
