@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createExchangeRateStore, createPricingStore, CURRENCIES, CURRENCY_META, DEFAULT_CNY_RATE, DEFAULT_FX_RATES,
-  estimateCacheSavingsUsd, estimateCost, formatCurrency, FX_CURRENCIES, isValidFxRate, parseExchangeRate,
+  estimateCacheSavingsUsd, estimateCost, formatCurrency, FX_CURRENCIES, isValidFxRate, modelKey, parseExchangeRate,
   parseExchangeRates, parseOfficialPricing
 } from '../lib/pricing.mjs';
 import { nativeSource, startNativeIntegration } from '../lib/native-host.mjs';
@@ -523,4 +523,29 @@ test('Issue #264: estimateCacheSavingsUsd computes cache savings respecting pric
   assert.equal(estimateCacheSavingsUsd([], rates), 0);
   assert.equal(estimateCacheSavingsUsd([{ model: 'Unknown', cacheReadTokens: 500_000 }], rates), 0);
   assert.equal(estimateCacheSavingsUsd([{ model: 'Gemini 4 Neon', cacheReadTokens: 0 }], rates), 0);
+});
+
+test('modelKey and estimateCost normalize short Gemini 4 display names without the "4"', () => {
+  const cases = [
+    ['Gemini Neon (High)', 'gemini-4-neon', 3],
+    ['Gemini Hydrogen (High)', 'gemini-4-hydrogen', 1.5],
+    ['Gemini Carbon (High)', 'gemini-4-carbon', 4],
+    ['Gemini Argon (High)', 'gemini-4-argon', 4],
+    ['Gemini Helium (High)', 'gemini-4-helium', null]
+  ];
+  const rates = [
+    { model: 'gemini-4-carbon', input: 2, cache: 0.1, output: 10, until: '2026-12-01', next: { input: 4, cache: 0.2, output: 20 } },
+    { model: 'gemini-4-argon', input: 2, cache: 0.1, output: 10, until: '2026-12-01', next: { input: 4, cache: 0.2, output: 20 } },
+    { model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 },
+    { model: 'gemini-4-hydrogen', input: 1.5, cache: 0.075, output: 7.5 }
+  ];
+  for (const [label, expectedKey, expectedInputCost] of cases) {
+    assert.equal(modelKey(label), expectedKey, `modelKey mismatch for ${label}`);
+    const cost = estimateCost(
+      { model: label, inputTokens: 1_000_000, cacheReadTokens: 0, outputTokens: 0 },
+      rates,
+      { pricingMode: 'standard' }
+    );
+    assert.equal(cost, expectedInputCost, `estimateCost mismatch for ${label}`);
+  }
 });

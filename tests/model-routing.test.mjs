@@ -289,3 +289,31 @@ test('turnValueSig and stateValueSig include L1 responseModel fields so memo cac
   assert.notEqual(stateValueSig(baseState), stateValueSig({ ...baseState, latestResponseModel: 'gemini-4-neon-a' }));
   assert.notEqual(stateValueSig(baseState), stateValueSig({ ...baseState, modelBreakdown: [{ id: 'gemini-4-neon', responseModels: ['gemini-4-neon', 'gemini-4-neon-a'] }] }));
 });
+
+test('modelIdentity and classifyModelRouting normalize short Gemini 4 display names to prevent false mismatch', () => {
+  const models = [
+    ['Gemini Neon (High)', 'gemini-4-neon', 'gemini-neon'],
+    ['Gemini Hydrogen (High)', 'gemini-4-hydrogen', 'gemini-hydrogen'],
+    ['Gemini Carbon (High)', 'gemini-4-carbon', 'gemini-carbon'],
+    ['Gemini Argon (High)', 'gemini-4-argon', 'gemini-argon'],
+    ['Gemini Helium (High)', 'gemini-4-helium', 'gemini-helium']
+  ];
+  for (const [label, canonical, shortResponse] of models) {
+    assert.deepEqual(modelIdentity(label), { id: canonical, effort: 'high' });
+
+    const matchedCanonical = classifyModelRouting({ model: label, responseModel: canonical });
+    assert.equal(matchedCanonical.kind, 'matched', `expected matched for ${label} -> ${canonical}`);
+
+    const matchedShort = classifyModelRouting({ model: label, responseModel: shortResponse });
+    assert.equal(matchedShort.kind, 'matched', `expected matched for ${label} -> ${shortResponse}`);
+
+    const matchedVariant = classifyModelRouting({ model: label, responseModel: `${canonical}-a` });
+    assert.equal(matchedVariant.kind, 'variant', `expected variant for ${label} -> ${canonical}-a`);
+
+    const matchedShortVariant = classifyModelRouting({ model: label, responseModel: `${shortResponse}-a` });
+    assert.equal(matchedShortVariant.kind, 'variant', `expected variant for ${label} -> ${shortResponse}-a`);
+  }
+
+  const realMismatch = classifyModelRouting({ model: 'Gemini Neon (High)', responseModel: 'gemini-4-hydrogen' });
+  assert.equal(realMismatch.kind, 'mismatch');
+});
