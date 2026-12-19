@@ -2643,22 +2643,22 @@ test('sidebarHideLocalMachine defaults false, validates booleans, and stays port
   assert.equal(store.reset().sidebarHideLocalMachine, false);
 });
 
-test('centerConversationWithOverview defaults false, validates booleans, and stays portable across export/import', t => {
+test('centerConversationWithOverview defaults true, validates booleans, and stays portable across export/import', t => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-settings-center-overview-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = createSettingsStore(dir);
-  assert.equal(DEFAULT_SETTINGS.centerConversationWithOverview, false);
-  assert.equal(store.get().centerConversationWithOverview, false);
-  assert.equal(store.set({ centerConversationWithOverview: true }).centerConversationWithOverview, true);
-  assert.equal(createSettingsStore(dir).get().centerConversationWithOverview, true);
+  assert.equal(DEFAULT_SETTINGS.centerConversationWithOverview, true);
+  assert.equal(store.get().centerConversationWithOverview, true);
+  assert.equal(store.set({ centerConversationWithOverview: false }).centerConversationWithOverview, false);
+  assert.equal(createSettingsStore(dir).get().centerConversationWithOverview, false);
   assert.throws(() => store.set({ centerConversationWithOverview: 'yes' }), /设置/);
   const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.21.0' });
-  assert.equal(exported.settings.centerConversationWithOverview, true);
+  assert.equal(exported.settings.centerConversationWithOverview, false);
   const imported = sanitizeImportedSettings({
     format: SETTINGS_EXPORT_FORMAT,
     schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
-    settings: { centerConversationWithOverview: true }
+    settings: { centerConversationWithOverview: false }
   });
-  assert.deepEqual(imported.patch, { centerConversationWithOverview: true });
-  assert.equal(store.reset().centerConversationWithOverview, false);
+  assert.deepEqual(imported.patch, { centerConversationWithOverview: false });
+  assert.equal(store.reset().centerConversationWithOverview, true);
 });

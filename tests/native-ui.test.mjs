@@ -23310,9 +23310,9 @@ test('sidebarHideLocalMachine ignores unsafe chrome.i18n message characters in C
   p.context.__agyPowertools.dispose();
 });
 
-test('centerConversationWithOverview is opt-in, measures each pane gutter width dynamically without fixed 336px, and cleans up on toggle/dispose', async () => {
+test('centerConversationWithOverview defaults on, measures each pane gutter width dynamically without repeated steady-state reflows, and cleans up on toggle/dispose', async () => {
   const p = page(true);
-  const settings = { enabled: true, centerConversationWithOverview: false };
+  const settings = { enabled: true };
   p.context.__agyInitialSettings = settings;
 
   const props = new Map();
@@ -23325,10 +23325,12 @@ test('centerConversationWithOverview is opt-in, measures each pane gutter width 
   let gutterWidth = 320;
   let gutterRightInset = 8;
   let endingStyle = false;
+  let rectReads = 0;
   const gutter = {
     getAttribute(name) { return name === 'data-testid' ? 'overview-panel-host-gutter' : null; },
     hasAttribute(name) { return name === 'data-ending-style' ? endingStyle : false; },
     getBoundingClientRect() {
+      rectReads += 1;
       const right = hostWidth - gutterRightInset;
       return { left: right - gutterWidth, right, width: gutterWidth, top: 0, bottom: 800, height: 800 };
     }
@@ -23336,7 +23338,10 @@ test('centerConversationWithOverview is opt-in, measures each pane gutter width 
   const host = {
     children: [gutter],
     style: makeStyle(),
-    getBoundingClientRect() { return { left: 0, right: hostWidth, width: hostWidth, top: 0, bottom: 800, height: 800 }; }
+    getBoundingClientRect() {
+      rectReads += 1;
+      return { left: 0, right: hostWidth, width: hostWidth, top: 0, bottom: 800, height: 800 };
+    }
   };
   const splitHostProps = new Map();
   const splitHost = {
@@ -23380,18 +23385,17 @@ test('centerConversationWithOverview is opt-in, measures each pane gutter width 
   assert.match(styleNode?.textContent || '', /padding-right:var\(--agy-overview-gutter-reserve, 0px\)!important/);
   assert.doesNotMatch(styleNode?.textContent || '', /padding-right:336px/);
 
-  // Off by default: no root attribute, no inline CSS var, no ResizeObserver attached
-  assert.equal(p.document.documentElement.hasAttribute('data-agy-center-conversation'), false);
-  assert.equal(props.get('--agy-overview-gutter-reserve'), undefined);
-  assert.equal(observed.size, 0);
-
-  // Turn on: dynamically computes 320 + 8*2 = 336px on the pane with gutter; split pane stays untouched
-  await change({ centerConversationWithOverview: true });
+  // On by default: dynamically computes 320 + 8*2 = 336px on the pane with gutter; split pane stays untouched
   assert.equal(p.document.documentElement.hasAttribute('data-agy-center-conversation'), true);
   assert.equal(props.get('--agy-overview-gutter-reserve'), '336px');
   assert.equal(splitHostProps.get('--agy-overview-gutter-reserve'), undefined);
   assert.equal(observed.has(host), true);
   assert.equal(observed.has(gutter), true);
+
+  // Repeated steady-state mounts skip redundant getBoundingClientRect reads while ResizeObserver tracks the same nodes
+  const readsAfterInitial = rectReads;
+  p.context.__agyPowertools.syncSettings({});
+  assert.equal(rectReads, readsAfterInitial);
 
   // Resize gutter dynamically (e.g. client changes panel width or zoom changes geometry)
   gutterWidth = 360;
