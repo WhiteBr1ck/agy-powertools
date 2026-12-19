@@ -9012,7 +9012,7 @@ test('Issue #218 / PR #219: autoCollapseMcpTools renders subordinate autoCollaps
   }
 });
 
-test('macOS animation FPS is selectable from Motion & sidebar', () => {
+test('animation FPS is selectable from Motion & sidebar when motion controller is available', () => {
   const changes = [];
   const ui = createPanelHarness(null, { animationFps: 30 }, {
     platform: 'darwin',
@@ -9036,9 +9036,18 @@ test('macOS animation FPS is selectable from Motion & sidebar', () => {
   ui.find(tree, 'agy-setting-animationFps-0').props.onClick();
   assert.deepEqual(JSON.parse(JSON.stringify(changes)), [{ animationFps: 45 }, { animationFps: 0 }]);
 
-  const other = createPanelHarness(null, { animationFps: 30 }, { platform: 'win32' });
-  other.find(other.renderSettings(), 'agy-settings-cat-beams').props.onClick();
-  assert.equal(other.find(other.renderSettings(), 'agy-setting-row-animationFps'), null);
+  for (const platform of ['linux', 'win32']) {
+    const enabled = createPanelHarness(null, { animationFps: 30 }, {
+      platform,
+      motion: { fpsOptions: [15, 24, 30, 45, 60, 0] },
+    });
+    enabled.find(enabled.renderSettings(), 'agy-settings-cat-beams').props.onClick();
+    assert.ok(enabled.find(enabled.renderSettings(), 'agy-setting-row-animationFps'));
+  }
+
+  const unavailable = createPanelHarness(null, { animationFps: 30 }, { platform: 'win32' });
+  unavailable.find(unavailable.renderSettings(), 'agy-settings-cat-beams').props.onClick();
+  assert.equal(unavailable.find(unavailable.renderSettings(), 'agy-setting-row-animationFps'), null);
 });
 
 test('Issue #225: unified Settings typography keeps sub-settings and slider labels at 13px/400 (never heavier than native UP rows) with clean spacing and zero raw numeric font-weight', () => {
