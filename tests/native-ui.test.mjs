@@ -20628,3 +20628,192 @@ test('official Antigravity Chinese Worked for labels ("处理用时" / "已工�
   assert.equal(labelSpan.textContent, '用时 42秒');
   p.context.__agyPowertools.dispose();
 });
+
+test('confirmArchive guards convActions.handleArchive, extendedMenu, nativeContextMenu (project & conversation), and DOM archive triggers without double dialogs', async () => {
+  const p = page(true);
+  const settings = { enabled: true, confirmArchive: false, localizeHostUi: true, language: 'zh-CN' };
+  p.context.__agyInitialSettings = settings;
+  const docListeners = new Map();
+  const origAdd = p.document.addEventListener.bind(p.document);
+  p.document.addEventListener = (type, fn, opts) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+    return origAdd(type, fn, opts);
+  };
+  const origRemove = p.document.removeEventListener?.bind(p.document);
+  p.document.removeEventListener = (type, fn, opts) => {
+    docListeners.get(type)?.delete(fn);
+    return origRemove?.(type, fn, opts);
+  };
+  p.document.body.appendChild = el => { p.nodes.push(el); return el; };
+
+  const renderedModals = [];
+  p.context.ReactDOM = {
+    createRoot: host => ({
+      render: tree => { renderedModals.push({ host, tree, unmounted: false }); },
+      unmount: () => {
+        const last = [...renderedModals].reverse().find(m => m.host === host);
+        if (last) last.unmounted = true;
+      }
+    })
+  };
+  p.context.React = {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: { ...(props || {}), children: children.length <= 1 ? children[0] : children }
+    }),
+    Fragment: Symbol.for('react.fragment'),
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useRef: init => ({ current: init }),
+    useEffect: () => {}
+  };
+  p.context.__agyNativeAdapter.wrap = node => node;
+  p.context.dq = () => null;
+  p.context.__agyI18n = { t: s => s, uiText: (zh, en, lang) => (lang === 'en' ? en : zh) };
+
+  const calls = [];
+  const rawConvActions = id => ({
+    handleArchive: () => { calls.push(['convActions.archive', id]); return true; },
+    handleRestore: () => { calls.push(['convActions.restore', id]); return true; }
+  });
+  const rawMenu = (id, opts) => [
+    { id: 'archive', testId: 'conversation-archive-menu-item', label: 'Archive', onClick: () => { calls.push(['menu.archive', id]); opts?.onArchiveClick?.(); } },
+    { id: 'delete', testId: 'conversation-delete-menu-item', label: 'Delete', onClick: () => { calls.push(['menu.delete', id]); } }
+  ];
+  let lastShownNativeItems = null;
+  const rawNativeContextMenu = items => { lastShownNativeItems = items; };
+
+  p.context.__agyScopeHooks = { P0: rawConvActions, lHc: rawMenu, vxb: rawNativeContextMenu };
+  p.context.__agyNativeBindings = { names: { menu: 'lHc', convActions: 'P0', nativeContextMenu: 'vxb' } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.conversationSummary = id => ({ title: `Chat ${id}` });
+  let change;
+  p.context.__agyPanels = env => { change = env.change; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyPowertoolsHost = raw => {
+    const { id, method, settings: patch } = JSON.parse(raw);
+    if (method === 'settings.set') Object.assign(settings, patch);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { ...settings }));
+  };
+
+  const expand = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type(node.props || {}));
+    return { ...node, props: node.props ? { ...node.props, children: expand(node.props.children) } : node.props };
+  };
+  const walk = (node, list = []) => {
+    if (!node || typeof node !== 'object') return list;
+    if (Array.isArray(node)) { node.forEach(n => walk(n, list)); return list; }
+    list.push(node);
+    if (node.props?.children) walk(node.props.children, list);
+    return list;
+  };
+  const latestModalNodes = () => {
+    const entry = renderedModals.at(-1);
+    assert.ok(entry, 'archive confirm modal should render');
+    return walk(expand(entry.tree));
+  };
+
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.notEqual(p.context.__agyScopeHooks.P0, rawConvActions, 'convActions hook must be installed');
+
+  // 1. Off by default: passes straight through without opening modal
+  const actionsOff = p.context.__agyScopeHooks.P0('conv-1');
+  assert.equal(actionsOff.handleArchive(), true);
+  assert.deepEqual(calls, [['convActions.archive', 'conv-1']]);
+  assert.equal(renderedModals.length, 0);
+
+  // 2. Enable confirmArchive: convActions.handleArchive opens dialog, Cancel does not archive, Confirm archives once
+  await change({ confirmArchive: true });
+  calls.length = 0;
+  const actionsOn = p.context.__agyScopeHooks.P0('conv-2');
+  assert.equal(actionsOn.handleArchive(), false);
+  assert.deepEqual(calls, [], 'archive must wait for confirmation');
+  assert.equal(renderedModals.length, 1);
+  let modalNodes = latestModalNodes();
+  assert.equal(modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-dialog')?.props?.['data-archive-kind'], 'conversation');
+  assert.equal(modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-title')?.props?.children, 'Chat conv-2');
+  modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-cancel').props.onClick();
+  assert.deepEqual(calls, [], 'canceling must not archive');
+
+  assert.equal(actionsOn.handleArchive(), false);
+  modalNodes = latestModalNodes();
+  modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-ok').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(calls, [['convActions.archive', 'conv-2']], 'confirming archives exactly once');
+  // Restore must never be intercepted
+  assert.equal(actionsOn.handleRestore(), true);
+  assert.deepEqual(calls, [['convActions.archive', 'conv-2'], ['convActions.restore', 'conv-2']]);
+
+  // 3. extendedMenu + nested convActions must not trigger a double dialog
+  calls.length = 0;
+  const modalsBeforeMenu = renderedModals.length;
+  const menuItems = p.context.__agyScopeHooks.lHc('conv-3', {
+    onArchiveClick: () => p.context.__agyScopeHooks.P0('conv-3').handleArchive()
+  });
+  const menuArchive = menuItems.find(item => item.id === 'archive');
+  menuArchive.onClick();
+  assert.equal(renderedModals.length, modalsBeforeMenu + 1);
+  assert.deepEqual(calls, []);
+  latestModalNodes().find(n => n.props?.['data-testid'] === 'agy-archive-confirm-ok').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(renderedModals.length, modalsBeforeMenu + 1, 'confirming menu archive must not open a second dialog');
+  assert.deepEqual(calls, [['menu.archive', 'conv-3'], ['convActions.archive', 'conv-3']]);
+
+  // 4. nativeContextMenu project archive item opens project confirmation dialog with project label
+  calls.length = 0;
+  const modalsBeforeProj = renderedModals.length;
+  const fakeProjHeader = { getAttribute: k => (k === 'data-project-label' ? 'Demo Project' : null) };
+  const fakeProjContainer = { querySelector: sel => (sel === '[data-testid="project-header"]' ? fakeProjHeader : null) };
+  const fakeProjTarget = { closest: sel => (sel === '[data-testid="project-header-container"]' ? fakeProjContainer : null) };
+  for (const fn of docListeners.get('contextmenu') || []) fn({ target: fakeProjTarget, preventDefault() {}, stopPropagation() {} });
+  p.context.__agyScopeHooks.vxb([
+    { id: 'archive', testId: 'group-header-archive-item', label: 'Archive Project', onClick: () => { calls.push(['project.archive']); } }
+  ]);
+  assert.ok(Array.isArray(lastShownNativeItems));
+  lastShownNativeItems[0].onClick();
+  assert.equal(renderedModals.length, modalsBeforeProj + 1);
+  assert.deepEqual(calls, []);
+  modalNodes = latestModalNodes();
+  assert.equal(modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-dialog')?.props?.['data-archive-kind'], 'project');
+  assert.equal(modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-title')?.props?.children, 'Demo Project');
+  modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-ok').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(calls, [['project.archive']]);
+
+  // 5. DOM click capture on conversation-archive-button intercepts before React, then bypasses on Confirm
+  calls.length = 0;
+  const modalsBeforeBtn = renderedModals.length;
+  const fakeRow = { getAttribute: k => (k === 'data-cascade-id' ? 'conv-btn' : null), querySelector: () => null };
+  const fakeBtn = {
+    getAttribute: k => (k === 'data-testid' ? 'conversation-archive-button' : null),
+    closest: sel => (sel.includes('conversation-archive-button') ? fakeBtn : sel.includes('data-cascade-id') ? fakeRow : null),
+    isConnected: true,
+    __reactProps$test: { onClick: () => { calls.push(['dom.archive', 'conv-btn']); p.context.__agyScopeHooks.P0('conv-btn').handleArchive(); } }
+  };
+  let prevented = false, stopped = false;
+  for (const fn of docListeners.get('click') || []) {
+    fn({ target: fakeBtn, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }, stopImmediatePropagation() {} });
+  }
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(renderedModals.length, modalsBeforeBtn + 1);
+  assert.deepEqual(calls, []);
+  latestModalNodes().find(n => n.props?.['data-testid'] === 'agy-archive-confirm-ok').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(renderedModals.length, modalsBeforeBtn + 1, 'DOM button confirm must not reopen dialog via convActions');
+  assert.deepEqual(calls, [['dom.archive', 'conv-btn'], ['convActions.archive', 'conv-btn']]);
+
+  // 6. Disposing restores original convActions hook
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.context.__agyScopeHooks.P0, rawConvActions, 'dispose must restore convActions hook');
+});
+
+test('native-host includes convActions in installScopeHooks hookVars and native-bindings exports names.convActions', () => {
+  const hostSrc = readFileSync('lib/native-host.mjs', 'utf8');
+  const bindingsSrc = readFileSync('lib/native-bindings.js', 'utf8');
+  assert.match(hostSrc, /names\.convActions/);
+  assert.match(bindingsSrc, /convActions:names\.convActions/);
+});

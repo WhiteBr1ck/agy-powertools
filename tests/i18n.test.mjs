@@ -4017,6 +4017,30 @@ test('Issue #443 & #447: all Antigravity v2.38 start-screen greetings/personas a
       assert.notEqual(hideMachineLabel, 'Hide sidebar "This computer" label', `${lang}: missing Hide sidebar "This computer" label`);
       assert.notEqual(hideMachineDesc, 'Off by default. Hide the "This computer" suffix on local project headers and conversation subtitles in the left sidebar to reclaim project title width (remote devices and offline badges stay visible).', `${lang}: missing Hide sidebar "This computer" label desc`);
     }
+    const confirmArchivePairs = [
+      ['归档前二次确认', 'Confirm before archiving'],
+      [
+        '默认关闭。归档会话或项目前弹出确认窗口（支持按钮、右键菜单与快捷键），防止侧栏悬停或菜单误触。',
+        'Off by default. Show a confirmation dialog before archiving a conversation or project from buttons, menus, or shortcuts to prevent accidental clicks.'
+      ],
+      ['归档会话', 'Archive conversation'],
+      [
+        '确定要归档此会话吗？归档后可在归档列表中恢复。',
+        'Archive this conversation? You can restore it later from archived conversations.'
+      ],
+      [
+        '确定要归档此项目吗？归档后可在已归档项目中恢复。',
+        'Archive this project? You can restore it later from archived projects.'
+      ],
+      ['归档会话失败', 'Failed to archive conversation']
+    ];
+    for (const [zh, en] of confirmArchivePairs) {
+      const resolved = uiText(zh, en, lang);
+      assert.doesNotMatch(resolved, forbiddenDot, `${lang}: forbidden dot in ${resolved}`);
+      if (lang !== 'en' && !lang.startsWith('zh')) {
+        assert.notEqual(resolved, en, `${lang}: missing translation for ${en}`);
+      }
+    }
   }
   ctx.__agyLocalization.dispose();
   assert.deepEqual(nodes.map(n => n.nodeValue), originals);
