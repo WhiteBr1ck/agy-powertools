@@ -113,6 +113,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-delete-guard",
+      "name": "agy-powertools-mods-delete-guard",
+      "author": "k08255-lxm",
+      "repoUrl": "https://github.com/k08255-lxm/agy-powertools-mods-delete-guard",
+      "releasesUrl": "https://github.com/k08255-lxm/agy-powertools-mods-delete-guard/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "Turbo 模式双层防误删插件：本地零延迟硬熔断高危递归删除，并将其他删除命令交由 Codex 审查模型把关（拒绝转人工确认或无人值守直拒，不覆盖原生 ask/deny）。",
+        "en": "Two-layer delete guard for Turbo mode: local zero-token fuse for destructive recursive deletes plus Codex model review for all other delete commands (attended force_ask or unattended deny, preserving native ask/deny rules)."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册仅匹配命令类工具的 PreToolUse Hook 与 127.0.0.1 令牌鉴权侧栏 Sidecar；仅读写自身 plugin_data 目录，触发删除审查时只读会话 transcript.jsonl 并通过 SHA-256 校验的 ag-guardian-host.exe 复用本机 ~/.codex 登录态发起审查请求；非删除与硬熔断零外网请求，不修改 app.asar、Powertools 或系统钥匙串，运行时无静默远程下载。",
+        "en": "Community-maintained companion mod. Registers a command-only PreToolUse hook and token-authenticated 127.0.0.1 Sidecar UI. Writes only to its own plugin_data directory; reads session transcript.jsonl read-only during delete reviews and invokes SHA-256-verified ag-guardian-host.exe reusing existing ~/.codex login; zero outbound requests for non-deletes or Layer 1 fuse; never touches app.asar, Powertools files, or OS keyrings, and never silently downloads remote code at runtime."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
