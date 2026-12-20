@@ -6604,3 +6604,49 @@ test('Gemini aliases preserve capability metadata when calibrating thinking leve
   assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-hydrogen', 'none'), null);
   assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-hydrogen', 'none', { reasoningEfforts: ['none'] }), { thinkingConfig: { thinkingBudget: 0 } });
 });
+
+test('OpenCode Go endpoints include x-opencode-session header across listModels, single-turn, and agent requests', async () => {
+  const goEndpoints = [
+    { protocol: 'openai', baseUrl: 'https://opencode.ai/zen/go/v1' },
+    { protocol: 'openai-responses', baseUrl: 'https://opencode.ai/inference/go/v1' },
+    { protocol: 'anthropic', baseUrl: 'https://opencode.ai/zen/go/v1' }
+  ];
+  for (const endpoint of goEndpoints) {
+    const req = buildCompletionRequest({
+      endpoint,
+      model: 'deepseek-v4-pro',
+      apiKey: 'test-key',
+      userText: 'ping',
+      promptCacheKey: 'session-123'
+    });
+    assert.equal(req.init.headers['x-opencode-session'], 'session-123');
+
+    const agentReq = buildAgentTurnRequest({
+      endpoint,
+      model: 'deepseek-v4-pro',
+      apiKey: 'test-key',
+      messages: [{ role: 'user', content: 'hello' }]
+    });
+    assert.match(agentReq.init.headers['x-opencode-session'], /^agy-[0-9a-f]{24}$/);
+  }
+
+  let listHeaders = null;
+  await listModels({
+    protocol: 'openai',
+    baseUrl: 'https://opencode.ai/zen/go/v1',
+    apiKey: 'test-key',
+    fetcher: async (_url, init) => {
+      listHeaders = init.headers;
+      return makeJsonResponse({ data: [{ id: 'deepseek-v4-pro' }] });
+    }
+  });
+  assert.match(listHeaders['x-opencode-session'], /^agy-[0-9a-f]{24}$/);
+
+  const nonGoReq = buildCompletionRequest({
+    endpoint: { protocol: 'openai', baseUrl: 'https://api.openai.com/v1' },
+    model: 'gpt-6',
+    apiKey: 'test-key',
+    userText: 'ping'
+  });
+  assert.equal(nonGoReq.init.headers['x-opencode-session'], undefined);
+});
