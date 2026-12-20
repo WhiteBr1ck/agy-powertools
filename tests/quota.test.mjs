@@ -10,7 +10,7 @@ import { nativeSource } from '../lib/native-host.mjs';
 const BASE = 1_796_300_000_000;
 const MINUTE = 60_000;
 const EMAIL = 'user@example.com';
-const RATES = [{ model: 'gemini-4-neon', input: 2, output: 12, cache: 0.2 }];
+const RATES = [{ model: 'gemini-neon', input: 2, output: 12, cache: 0.2 }];
 
 function request(timestampMs, isRemotePeer = false) {
   return {

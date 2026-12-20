@@ -2373,7 +2373,7 @@ test('capabilities walks the React Fiber ancestor chain once per call', () => {
         email: 'dev@example.com',
         name: 'Dev',
         userTier: { id: 'pro', name: 'Pro' },
-        cascadeModelConfigData: { clientModelConfigs: [{ label: 'Gemini 4 Carbon', modelId: 'gemini-4-carbon' }] }
+        cascadeModelConfigData: { clientModelConfigs: [{ label: 'Gemini 4 Carbon', modelId: 'gemini-carbon' }] }
       }
     }),
     dispatch() {}

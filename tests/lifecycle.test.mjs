@@ -1453,7 +1453,7 @@ test('Issue #93 & PR #105: sidecar.json and update-manager explicitly disable NO
             ok: true,
             status: 200,
             async text() {
-              return '## Gemini 4 Neon {% id="gemini-4-neon" %}\n{% tab title="Standard" %}\n* Input price\n* $3.50\n---\n* Output price\n* $16.00\n---\n* Context caching price\n* $0.20\n---\n{% /tab %}';
+              return '## Gemini 4 Neon {% id="gemini-neon" %}\n{% tab title="Standard" %}\n* Input price\n* $3.50\n---\n* Output price\n* $16.00\n---\n* Context caching price\n* $0.20\n---\n{% /tab %}';
             }
           };
         }
@@ -1465,7 +1465,7 @@ test('Issue #93 & PR #105: sidecar.json and update-manager explicitly disable NO
     assert.equal(requested.length, 2);
     assert.equal(requested[0].opts.timeoutMs, 10000);
     assert.equal(requested[1].opts.timeoutMs, 8000);
-    const neon = refreshed.rates.find(r => r.model === 'gemini-4-neon');
+    const neon = refreshed.rates.find(r => r.model === 'gemini-neon');
     assert.equal(neon.input, 3.5);
     assert.equal(neon.output, 16);
   } finally {

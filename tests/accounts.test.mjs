@@ -239,8 +239,8 @@ test('quota tracker isolates cycle samples by accountKey without cross-account b
   try {
     const tracker = createQuotaTracker(dir);
     const now = 1_700_000_000_000;
-    const reqs = [{ model: 'gemini-4-neon', timestampMs: now - 600_000, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 500 }];
-    const rates = [{ model: 'gemini-4-neon', input: 3, output: 15, cache: 0.15 }];
+    const reqs = [{ model: 'gemini-neon', timestampMs: now - 600_000, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 500 }];
+    const rates = [{ model: 'gemini-neon', input: 3, output: 15, cache: 0.15 }];
     tracker.observe([{ buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.8, resetTimeMs: now + 3600_000 }] }], reqs, rates, now, 'alpha@example.com');
     tracker.observe([{ buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.5, resetTimeMs: now + 7200_000 }] }], reqs, rates, now + 1000, 'beta@example.com');
 
@@ -1005,7 +1005,7 @@ test('quota tracker account timeline isolates multi-account quota estimates and 
   try {
     const tracker = createQuotaTracker(dir);
     const base = 1_795_000_000_000;
-    const rates = [{ model: 'gemini-4-neon', input: 2, output: 12, cache: 0.2 }];
+    const rates = [{ model: 'gemini-neon', input: 2, output: 12, cache: 0.2 }];
     const makeReq = (id, ts, inputTokens = 500_000) => ({
       id,
       model: 'Gemini 4 Neon (High)',
@@ -1176,7 +1176,7 @@ test('quota tracker uses incremental checkpoint calibration when cross-device us
     const tracker = createQuotaTracker(dir);
     const base = 1_795_400_000_000;
     const weeklyReset = base + 6 * 86400_000;
-    const rates = [{ model: 'gemini-4-neon', input: 2, output: 12, cache: 0.2 }];
+    const rates = [{ model: 'gemini-neon', input: 2, output: 12, cache: 0.2 }];
     const mkReq = (id, ts, inputTokens = 1_000_000) => ({
       id, model: 'Gemini 4 Neon (High)', timestampMs: ts, durationMs: 1000,
       inputTokens, cacheReadTokens: 0, outputTokens: 50_000 // cost = $2 + $0.6 = $2.60
@@ -1684,7 +1684,7 @@ test('QuickPopover reuses full panels across all 6 tabs with lazy loading, badge
   const sampleDashboard = {
     activeAccountEmail: 'alice@example.com',
     accountEmails: ['alice@example.com'],
-    pricing: { rates: [{ model: 'gemini-4-neon', input: 2, output: 12, cache: 0.2 }] },
+    pricing: { rates: [{ model: 'gemini-neon', input: 2, output: 12, cache: 0.2 }] },
     requests: [
       { id: 'r1', timestampMs: now - 3600_000, model: 'Gemini 4 Neon', inputTokens: 1000, cacheReadTokens: 3000, outputTokens: 500, costUsd: 0.12, status: 'success', tps: 42, ttftMs: 1200, cacheHitPercent: 75, conversationId: 'conv-1', accountEmail: 'alice@example.com' }
     ],
@@ -1877,8 +1877,8 @@ test('Pricing provides standard vs API promo basis switch, clean single-row rate
       status: 'live',
       checkedAt: '2026-11-24T10:00:00Z',
       rates: [
-        { model: 'gemini-4-carbon', input: 2, output: 10, cache: 0.1, until: futureUntil, next: { input: 4, output: 20, cache: 0.2 }, source: 'https://aistudio.google.com/docs/pricing' },
-        { model: 'gemini-4-neon', input: 3, output: 15, cache: 0.15, source: 'https://aistudio.google.com/docs/pricing' }
+        { model: 'gemini-carbon', input: 2, output: 10, cache: 0.1, until: futureUntil, next: { input: 4, output: 20, cache: 0.2 }, source: 'https://aistudio.google.com/docs/pricing' },
+        { model: 'gemini-neon', input: 3, output: 15, cache: 0.15, source: 'https://aistudio.google.com/docs/pricing' }
       ]
     },
     requests: [
@@ -1898,8 +1898,8 @@ test('Pricing provides standard vs API promo basis switch, clean single-row rate
   assert.equal(ui.find(priceTree, 'agy-pricing-mode-standard')?.props?.['aria-pressed'], true);
   assert.equal(ui.find(priceTree, 'agy-pricing-mode-promo')?.props?.['aria-pressed'], false);
 
-  const carbonRow = ui.findAll(priceTree, n => n.type === 'tr' && n.props?.['data-model'] === 'gemini-4-carbon')[0];
-  const neonRow = ui.findAll(priceTree, n => n.type === 'tr' && n.props?.['data-model'] === 'gemini-4-neon')[0];
+  const carbonRow = ui.findAll(priceTree, n => n.type === 'tr' && n.props?.['data-model'] === 'gemini-carbon')[0];
+  const neonRow = ui.findAll(priceTree, n => n.type === 'tr' && n.props?.['data-model'] === 'gemini-neon')[0];
   assert.ok(carbonRow && neonRow);
   const carbonText = ui.collectText(carbonRow);
   assert.equal(ui.find(carbonRow, 'agy-price-promo-tag'), null);
@@ -1938,7 +1938,7 @@ test('Pricing provides standard vs API promo basis switch, clean single-row rate
   assert.equal(changes[0].pricingMode, 'promo');
   priceTree = ui.renderPricing({ ...sampleDash, pricing: { ...sampleDash.pricing, mode: 'promo' } });
   assert.equal(ui.find(priceTree, 'agy-pricing-mode-promo')?.props?.['aria-pressed'], true);
-  const promoCarbonRow = ui.findAll(priceTree, n => n.type === 'tr' && n.props?.['data-model'] === 'gemini-4-carbon')[0];
+  const promoCarbonRow = ui.findAll(priceTree, n => n.type === 'tr' && n.props?.['data-model'] === 'gemini-carbon')[0];
   const promoTag = ui.find(promoCarbonRow, 'agy-price-promo-tag');
   assert.equal(promoTag?.props?.['data-active'], 'true');
   const promoText = ui.collectText(promoCarbonRow);
@@ -2819,7 +2819,7 @@ test('Token unit (compact/zh), silent live FX currency display (USD/CNY with 6.7
     pricing: {
       mode: 'standard',
       rates: [
-        { model: 'gemini-4-carbon', input: 4, output: 20, cache: 0.2, cacheWrite: 5, until: '2099-01-01', next: { input: 4, output: 20, cache: 0.2, cacheWrite: 5 } }
+        { model: 'gemini-carbon', input: 4, output: 20, cache: 0.2, cacheWrite: 5, until: '2099-01-01', next: { input: 4, output: 20, cache: 0.2, cacheWrite: 5 } }
       ]
     },
     requests: [
@@ -5216,7 +5216,7 @@ test('Issue #228 follow-up: custom provider thinking levels match model capabili
       hasApiKey: true,
       models: [
         'ais/gemini-3.8-flash',
-        'gemini-4-neon',
+        'gemini-neon',
         'gemini-3.8-flash-high',
         'gpt-4o',
         'deepseek-v4-flash-vision',
@@ -5258,12 +5258,12 @@ test('Issue #228 follow-up: custom provider thinking levels match model capabili
   assert.equal(ui.collectText(ui.find(tree, 'agy-setting-externalWorkerTarget-effort-badge')).trim(), 'High');
 
   // Gemini 4 Neon keeps High selected and exposes XHigh.
-  ui.find(tree, 'agy-setting-externalWorkerTarget-option-prov-cpa::gemini-4-neon').props.onClick();
-  assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'prov-cpa::gemini-4-neon' });
+  ui.find(tree, 'agy-setting-externalWorkerTarget-option-prov-cpa::gemini-neon').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'prov-cpa::gemini-neon' });
   tree = ui.renderSettings();
   pane = ui.find(tree, 'agy-external-effort-pane');
   for (const lvl of ['default', 'low', 'medium', 'high', 'xhigh']) {
-    assert.ok(ui.find(pane, `agy-setting-externalWorkerEffort-${lvl}`), `gemini-4-neon should expose ${lvl}`);
+    assert.ok(ui.find(pane, `agy-setting-externalWorkerEffort-${lvl}`), `gemini-neon should expose ${lvl}`);
   }
   assert.equal(ui.find(pane, 'agy-setting-externalWorkerEffort-none'), null);
 
@@ -7125,7 +7125,7 @@ test('Issue #208 CLI source badges/filters/search & includeCliUsage toggle and h
   ui.find(ovTree, 'agy-overview-source-filter-cli').props.onClick();
   ovTree = ui.renderOverview(mixedDash);
   assert.ok(ui.collectText(ovTree).includes('claude-sonnet-4-6'));
-  assert.equal(ui.collectText(ovTree).includes('gemini-4-carbon'), false);
+  assert.equal(ui.collectText(ovTree).includes('gemini-carbon'), false);
 
   // 3. Settings -> Stats & Chat: includeCliUsage toggle
   let settingsTree = ui.renderSettings();
@@ -8751,11 +8751,11 @@ test('pricing and error tables apply fixed height styles to all of their data ro
   const ui = createPanelHarness(null, { language: 'en' }, {
     document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append: item => styles.push(item.textContent) } },
     capabilities: { models: [
-      { modelId: 'gemini-4-neon-high' }, { modelId: 'gemini-4-neon-low' }, { modelId: 'gemini-4-argon' }, { modelId: 'Orchestrator (Neon)' }
+      { modelId: 'gemini-neon-high' }, { modelId: 'gemini-neon-low' }, { modelId: 'gemini-argon' }, { modelId: 'Orchestrator (Neon)' }
     ] }
   });
   const priceTree = ui.renderPricing({ pricing: { rates: [
-    { model: 'gemini-4-argon', input: 1, output: 2 },
+    { model: 'gemini-argon', input: 1, output: 2 },
     { model: 'gemini-3.6-flash', input: 0.5, output: 1 }
   ] } });
   const prices = ui.find(priceTree, 'agy-price-table');

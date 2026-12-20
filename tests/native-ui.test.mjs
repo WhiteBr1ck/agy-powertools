@@ -8634,11 +8634,11 @@ test('MultiDeviceSyncSection skips loadSyncStatus while disabled, loads on deman
         return [collectText(model).trim(), collectText(count).trim()];
       }).sort();
     };
-    assert.deepEqual(modelRows(), [['gemini-4-argon', '1'], ['gemini-4-carbon', '1'], ['gemini-4-neon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-argon', '1'], ['gemini-carbon', '1'], ['gemini-neon', '1']]);
 
     ovTree = renderOverview();
     findByTestId(ovTree, 'agy-overview-account-filter-user@example.com').props.onClick();
-    assert.deepEqual(modelRows(), [['gemini-4-carbon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-carbon', '1']]);
   });
 
   await t.test('Overview defaults to All accounts when syncSharedQuotaPool is enabled with multiple accounts and still allows manual single-account selection (#237)', () => {
@@ -8664,27 +8664,27 @@ test('MultiDeviceSyncSection skips loadSyncStatus while disabled, loads on deman
     ovTree = renderOverview();
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-user@example.com').props.selected, true);
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-all').props.selected, false);
-    assert.deepEqual(modelRows(), [['gemini-4-carbon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-carbon', '1']]);
 
     // Toggling syncSharedQuotaPool: true before manual pick switches default to 'all'
     opts = { ...opts, syncSharedQuotaPool: true };
     ovTree = renderOverview();
     ovTree = renderOverview();
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-all').props.selected, true);
-    assert.deepEqual(modelRows(), [['gemini-4-argon', '1'], ['gemini-4-carbon', '1'], ['gemini-4-neon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-argon', '1'], ['gemini-carbon', '1'], ['gemini-neon', '1']]);
 
     // Fresh mount with syncSharedQuotaPool: true -> immediately defaults to 'all'
     clearOverviewHooks();
     ovTree = renderOverview();
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-all').props.selected, true);
-    assert.deepEqual(modelRows(), [['gemini-4-argon', '1'], ['gemini-4-carbon', '1'], ['gemini-4-neon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-argon', '1'], ['gemini-carbon', '1'], ['gemini-neon', '1']]);
 
     // User can still manually pick a single email at any time and manual selection persists across re-renders
     findByTestId(ovTree, 'agy-overview-account-filter-user@example.com').props.onClick();
     ovTree = renderOverview();
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-user@example.com').props.selected, true);
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-all').props.selected, false);
-    assert.deepEqual(modelRows(), [['gemini-4-carbon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-carbon', '1']]);
   });
 
   panels.dispose();
@@ -16347,8 +16347,8 @@ test('Issue #264 composer popovers: context children accordion, TTFT quantiles, 
     costUsd: 0.45,
     cacheSavingsUsd: 1.5,
     modelBreakdown: [
-      { id: 'gemini-4-neon', modelName: 'Gemini 4 Neon (High)', shortName: 'Neon', requestCount: 3, totalTokens: 180000, avgTps: 112.4, costUsd: 0.35 },
-      { id: 'gemini-4-hydrogen', modelName: 'Gemini 4 Hydrogen (High)', shortName: 'Hydrogen', requestCount: 2, totalTokens: 64000, avgTps: 168.0, costUsd: 0.1 }
+      { id: 'gemini-neon', modelName: 'Gemini 4 Neon (High)', shortName: 'Neon', requestCount: 3, totalTokens: 180000, avgTps: 112.4, costUsd: 0.35 },
+      { id: 'gemini-hydrogen', modelName: 'Gemini 4 Hydrogen (High)', shortName: 'Hydrogen', requestCount: 2, totalTokens: 64000, avgTps: 168.0, costUsd: 0.1 }
     ],
     contextWindow: {
       usedTokens: 120000,
@@ -16547,9 +16547,9 @@ test('Issue #264 composer popovers: context children accordion, TTFT quantiles, 
   const modelsText = collectText(modelsList);
   assert.ok(modelsText.includes('Neon') && modelsText.includes('$0.35'));
   assert.ok(modelsText.includes('Hydrogen') && modelsText.includes('$0.10'));
-  const neonRow = findAll(modelsList, n => n.props?.['data-testid'] === 'agy-stats-model-row-gemini-4-neon')[0];
+  const neonRow = findAll(modelsList, n => n.props?.['data-testid'] === 'agy-stats-model-row-gemini-neon')[0];
   assert.ok(neonRow.props['data-pt-tip'].includes('3 次请求') && neonRow.props['data-pt-tip'].includes('180.0k') && neonRow.props['data-pt-tip'].includes('112.4 tok/s'));
-  const hydroRow = findAll(modelsList, n => n.props?.['data-testid'] === 'agy-stats-model-row-gemini-4-hydrogen')[0];
+  const hydroRow = findAll(modelsList, n => n.props?.['data-testid'] === 'agy-stats-model-row-gemini-hydrogen')[0];
   assert.ok(hydroRow.props['data-pt-tip'].includes('2 次请求') && hydroRow.props['data-pt-tip'].includes('64.0k') && hydroRow.props['data-pt-tip'].includes('168 tok/s'));
 
   // Sparkline detail bar is ALWAYS mounted (idle shows latest point #2 -> zero height jump!) with output+TTFT on left and mode+retries on right
