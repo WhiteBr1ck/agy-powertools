@@ -2702,3 +2702,56 @@ test('Issue #780: contextLimit supports 400000 (400K) preset across validation, 
   assert.deepEqual(imported.patch, { contextLimit: 400000 });
   assert.equal(portableSettings({ contextLimit: 400000 }, { strict: true }).contextLimit, 400000);
 });
+
+test('Issue #383: S3 cloud sync settings default cleanly, validate inputs, and stay non-portable', async t => {
+  const { portableSettings } = await import('../lib/webdav-snapshot.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-s3-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  const initial = store.get();
+  assert.equal(initial.webdavProvider, 'webdav');
+  assert.equal(initial.s3Endpoint, '');
+  assert.equal(initial.s3Region, 'auto');
+  assert.equal(initial.s3Bucket, '');
+  assert.equal(initial.s3Prefix, 'agy-powertools');
+  assert.equal(initial.s3PathStyle, true);
+
+  const updated = store.set({
+    webdavProvider: 's3',
+    s3Endpoint: 'https://r2.example.com',
+    s3Region: 'us-east-1',
+    s3Bucket: 'my-bucket',
+    s3Prefix: 'sync/prod',
+    s3PathStyle: false
+  });
+  assert.equal(updated.webdavProvider, 's3');
+  assert.equal(updated.s3Endpoint, 'https://r2.example.com');
+  assert.equal(updated.s3Region, 'us-east-1');
+  assert.equal(updated.s3Bucket, 'my-bucket');
+  assert.equal(updated.s3Prefix, 'sync/prod');
+  assert.equal(updated.s3PathStyle, false);
+
+  assert.throws(() => store.set({ webdavProvider: 'ftp' }), /设置/);
+  assert.throws(() => store.set({ s3PathStyle: 'yes' }), /设置/);
+  assert.throws(() => store.set({ s3Endpoint: 'https://bad\nendpoint' }), /设置/);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.21.0' });
+  for (const key of ['webdavProvider', 's3Endpoint', 's3Region', 's3Bucket', 's3Prefix', 's3PathStyle']) {
+    assert.equal(Object.hasOwn(exported.settings, key), false, `${key} must not export`);
+  }
+  assert.throws(() => sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { webdavProvider: 's3', s3Endpoint: 'https://evil.example', s3Bucket: 'evil-bucket' }
+  }), { code: 'no-applicable-settings' });
+  const mixedImport = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: false, webdavProvider: 's3', s3Endpoint: 'https://evil.example', s3Bucket: 'evil-bucket' }
+  });
+  assert.deepEqual(mixedImport.patch, { compact: false });
+  const portable = portableSettings(store.get());
+  for (const key of ['webdavProvider', 's3Endpoint', 's3Region', 's3Bucket', 's3Prefix', 's3PathStyle']) {
+    assert.equal(Object.hasOwn(portable, key), false, `${key} must not enter portable snapshot`);
+  }
+});

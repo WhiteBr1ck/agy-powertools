@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -1288,6 +1289,364 @@ test('WebdavSyncSection enforces two-step delete confirmation, force syncNow, an
   assert.deepEqual(webdavCalls.filter(call => call.action === 'delete'), [{ action: 'delete', payload: { file: 'agy-v1-a.json.gz' } }]);
   assert.equal(findById(tree, 'agy-webdav-delete-agy-v1-a.json.gz'), null);
   assert.ok(findById(tree, 'agy-webdav-delete-agy-v1-b.json.gz'));
+
+  panels.dispose();
+});
+
+test('Issue #383: S3 backend syncs snapshots and usage end-to-end, keeps credentials in keyring only, and cleans/rolls back on config change', async t => {
+  const objects = new Map();
+  const s3ListXml = items => `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>${items.map(({ key, size, modified }) => `<Contents><Key>${key}</Key><LastModified>${modified}</LastModified><Size>${size}</Size></Contents>`).join('')}</ListBucketResult>`;
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const url = new URL(req.url, endpointUrl);
+      if (!String(req.headers.authorization || '').startsWith('AWS4-HMAC-SHA256 ')) {
+        res.writeHead(403).end('<Error><Code>AccessDenied</Code></Error>');
+        return;
+      }
+      if (req.method === 'GET' && url.searchParams.get('list-type') === '2') {
+        const prefix = url.searchParams.get('prefix') || '';
+        const items = [...objects.entries()]
+          .filter(([key]) => key.startsWith(prefix) && !key.slice(prefix.length).includes('/'))
+          .map(([key, value]) => ({ key, size: value.bytes.length, modified: new Date(value.timestamp).toISOString() }));
+        res.writeHead(200, { 'Content-Type': 'application/xml' }).end(s3ListXml(items));
+        return;
+      }
+      const key = decodeURIComponent(url.pathname.replace(/^\/[^/]+\//, ''));
+      if (req.method === 'PUT') {
+        if (req.headers['if-none-match'] === '*' && objects.has(key)) { res.writeHead(412).end(); return; }
+        objects.set(key, { bytes: body, timestamp: Date.now() });
+        res.writeHead(200).end();
+        return;
+      }
+      if (req.method === 'GET') {
+        const item = objects.get(key);
+        if (!item) { res.writeHead(404).end(); return; }
+        res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(item.bytes);
+        return;
+      }
+      if (req.method === 'DELETE') {
+        res.writeHead(objects.delete(key) ? 204 : 404).end();
+        return;
+      }
+      res.writeHead(400).end();
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const endpointUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-s3-sync-test-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const appDataDir = join(dataDir, 'app-data');
+  seedConversationDb(appDataDir, 'conv-s3-1', { requestId: 'req-s3-1', inTok: 120, cacheTok: 10, outTok: 60, sec: 1730000000 });
+  const settings = createSettingsStore(dataDir);
+  settings.set({
+    updateChannel: 'beta',
+    webdavEnabled: true,
+    webdavProvider: 's3',
+    s3Endpoint: endpointUrl,
+    s3Region: 'auto',
+    s3Bucket: 'my-bucket',
+    s3Prefix: 'sync',
+    s3PathStyle: true,
+    webdavSyncSettings: true,
+    webdavSyncThemes: false,
+    webdavSyncI18n: false,
+    webdavSyncAccountMeta: false,
+    webdavSyncUsage: true,
+    webdavMaxSnapshots: 1
+  });
+  const accounts = createAccountsStore(dataDir, { vault: {} });
+  const secrets = new Map();
+  const keyring = {
+    present: key => secrets.has(key),
+    read: key => secrets.get(key) || '',
+    write: (key, val) => { secrets.set(key, val); },
+    delete: key => { secrets.delete(key); }
+  };
+  const usageSync = createUsageSyncCoordinator({
+    dataDir,
+    appDataDirGetter: () => appDataDir,
+    settingsGetter: () => settings.get(),
+    env: {},
+    home: dataDir
+  });
+  const sync = createWebdavSync({
+    dataDir, settings, accounts, keyring, device: 'Office PC',
+    usageSync,
+    getUsageExportContext: () => ({ activeEmail: 'user@example.com', knownAccountCount: 1, now: Date.now() })
+  });
+  const ak = 'AKIA-TEST-KEY-123';
+  const sk = 'SECRET-TEST-KEY-456';
+
+  assert.deepEqual(await sync.dispatch('status'), { enabled: true, passwordSaved: false });
+  await assert.rejects(() => sync.dispatch('test'), { code: 'webdavAuth' });
+
+  // Save S3 credentials into keyring and confirm settings.json never stores them
+  assert.deepEqual(await sync.dispatch('password', { accessKeyId: ak, secretAccessKey: sk }), { passwordSaved: true });
+  assert.equal((await sync.dispatch('status')).passwordSaved, true);
+  const rawSettings = readFileSync(join(dataDir, 'settings.json'), 'utf8');
+  assert.equal(rawSettings.includes(ak), false);
+  assert.equal(rawSettings.includes(sk), false);
+
+  assert.deepEqual(await sync.dispatch('test'), { connected: true });
+  const firstUpload = await sync.dispatch('upload');
+  assert.equal(firstUpload.duplicate, false);
+  assert.equal((await sync.dispatch('upload')).duplicate, true);
+
+  const listResult = await sync.dispatch('list');
+  assert.equal(listResult.snapshots.length, 1);
+  const snapshotFile = listResult.snapshots[0].file;
+
+  // Modify a portable setting, then preview + apply restore to revert it
+  settings.set({ tokenUnit: 'zh' });
+  const preview = await sync.dispatch('preview', { file: snapshotFile });
+  assert.ok(preview.previewToken);
+  const applied = await sync.dispatch('apply', { file: snapshotFile, previewToken: preview.previewToken, mode: 'merge' });
+  assert.equal(applied.restored, true);
+  assert.equal(settings.get().tokenUnit, DEFAULT_SETTINGS.tokenUnit);
+
+  // Sync usage + config via syncNow
+  const synced = await sync.syncNow({ force: true });
+  assert.ok(synced.usage?.uploaded);
+  assert.ok([...objects.keys()].some(key => key.startsWith('sync/usage/agy-usage-v1-')));
+
+  // Delete snapshot
+  const deleted = await sync.delete({ file: snapshotFile });
+  assert.equal(deleted.deleted, true);
+  assert.equal(deleted.snapshots.length, 0);
+
+  // Failed configure write rolls back removed S3 credentials
+  const s3Scope = `s3|${endpointUrl}|my-bucket`;
+  await assert.rejects(
+    () => sync.configure({ s3Bucket: 'next-bucket' }, () => { throw new Error('disk-full'); }),
+    /disk-full/
+  );
+  assert.equal(await keyring.present(s3Scope), true);
+
+  // Changing bucket deletes old credentials and invalidates saved status
+  await sync.configure({ s3Bucket: 'next-bucket' });
+  assert.equal(await keyring.present(s3Scope), false);
+  assert.equal((await sync.dispatch('status')).passwordSaved, false);
+
+  // Resetting clears newly saved S3 credentials
+  const nextScope = `s3|${endpointUrl}|next-bucket`;
+  await sync.dispatch('password', { accessKeyId: ak, secretAccessKey: sk });
+  assert.equal(await keyring.present(nextScope), true);
+  await sync.configure(WEBDAV_DEFAULTS, () => settings.reset(), { resetting: true });
+  assert.equal(await keyring.present(nextScope), false);
+});
+
+test('Issue #383: WebdavSyncSection switches to S3 provider, saves config and AK/SK credentials, and tests connection', async () => {
+  const panelsCode = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const i18nCode = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const hookStore = new Map();
+  let curHooks = null;
+  let stateIdx = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+    Fragment: 'fragment',
+    useId: () => 'id-s3',
+    useState: init => {
+      const i = stateIdx++;
+      if (!(i in curHooks)) curHooks[i] = typeof init === 'function' ? init() : init;
+      const bag = curHooks;
+      return [bag[i], val => { bag[i] = typeof val === 'function' ? val(bag[i]) : val; }];
+    },
+    useMemo: (fn, deps) => {
+      const i = stateIdx++;
+      const prev = curHooks[i];
+      const changed = !prev || !deps || deps.length !== prev.deps.length || deps.some((d, idx) => d !== prev.deps[idx]);
+      if (changed) curHooks[i] = { value: fn(), deps: deps ? [...deps] : null };
+      return curHooks[i].value;
+    },
+    useEffect: (fn, deps) => {
+      const i = stateIdx++;
+      const prev = curHooks[i];
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, idx) => d !== prev[idx]);
+      if (changed) { curHooks[i] = deps ? [...deps] : null; fn(); }
+    },
+    useLayoutEffect: () => {},
+    useRef: v => {
+      const i = stateIdx++;
+      if (!(i in curHooks)) curHooks[i] = { current: v };
+      return curHooks[i];
+    },
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+
+  let opts = {
+    enabled: true,
+    language: 'en',
+    updateChannel: 'beta',
+    ...WEBDAV_DEFAULTS,
+    webdavEnabled: true,
+    webdavProvider: 's3'
+  };
+  let credsSaved = false;
+  const calls = [];
+  const messages = getWebdavMessages('en');
+
+  const ctx = vm.createContext({
+    React,
+    Intl,
+    URL,
+    document: {
+      createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+      head: { append() {} },
+      body: {},
+      documentElement: { style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '' } },
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelectorAll: () => []
+    },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    __agyToZhTw: toZhTw,
+    __agyWebdavStrings: messages,
+    __agyDashboard: {
+      dateRange: () => ({ preset: 'weeklyQuota', start: 0, end: 1 }),
+      summarizeRequests: () => ({ requests: [], success: 0, errors: 0, tokens: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, cost: 0, priced: 0, points: [], models: [] }),
+      distributionModels: () => [],
+      subscriptionIdentity: () => ({ family: 'pro', style: 'pro', label: 'Pro' }),
+      annotateCacheAnomalies: () => new Map()
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    Uy: props => ({ type: 'button', props, children: props.children || [] }),
+    Sy: 'tooltip',
+    dq: ({ name }) => ({ type: 'icon', props: { name }, children: [] }),
+    HC: ({ children }) => ({ type: 'popover', props: {}, children }),
+    IC: ({ children }) => ({ type: 'popover-trigger', props: {}, children }),
+    JC: props => ({ type: 'popover-content', props, children: props.children || [] }),
+    kT: ({ children }) => ({ type: 'select', props: {}, children }),
+    lT: ({ children }) => ({ type: 'select-trigger', props: {}, children }),
+    mT: ({ children }) => ({ type: 'select-menu', props: {}, children }),
+    nT: props => ({ type: 'select-item', props, children: props.children || [] }),
+    VP: props => ({ type: 'section', props, children: props.children || [] }),
+    TP: props => ({ type: 'card', props, children: props.children || [] }),
+    UP: props => ({ type: 'row', props, children: [props.rightElement, props.extraContent].filter(Boolean) }),
+    XP: props => ({ type: 'switch', props, children: [] }),
+    Wz: props => ({ type: 'modal', props, children: props.children || [] }),
+    pT: props => ({ type: 'div', props, children: props.children || [] }),
+    vP: props => ({ type: 'div', props, children: props.children || [] })
+  });
+  vm.runInContext(i18nCode, ctx);
+  vm.runInContext(panelsCode, ctx);
+
+  const panels = ctx.__agyPanels({
+    t: s => s,
+    state: () => null,
+    options: () => opts,
+    revision: () => 1,
+    subscribe: () => () => {},
+    fxRate: () => 6.7,
+    capabilities: () => ({}),
+    settingsError: () => '',
+    customFontError: () => '',
+    customFontNotice: () => '',
+    fontInfo: () => ({}),
+    proxyStatus: () => null,
+    updateNotice: () => null,
+    macDirectLauncher: () => null,
+    change: async patch => { opts = { ...opts, ...patch }; },
+    webdav: async (action, payload) => {
+      calls.push(JSON.parse(JSON.stringify({ action, payload })));
+      if (action === 'status') return { enabled: true, passwordSaved: credsSaved };
+      if (action === 'configure') {
+        opts = { ...opts, ...payload.settings };
+        return { settings: { ...opts } };
+      }
+      if (action === 'password') {
+        credsSaved = payload.clear !== true;
+        return { passwordSaved: credsSaved };
+      }
+      if (action === 'test') return { connected: true };
+      return {};
+    }
+  });
+
+  const renderNode = (node, path = 'root') => {
+    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node;
+    if (Array.isArray(node)) return node.map((child, i) => renderNode(child, `${path}[${i}]`));
+    if (typeof node.type === 'function') {
+      const key = `${path}:${node.props?.key ?? node.type.name}`;
+      if (!hookStore.has(key)) hookStore.set(key, []);
+      const prevHooks = curHooks, prevIdx = stateIdx;
+      curHooks = hookStore.get(key);
+      stateIdx = 0;
+      let out;
+      try { out = node.type({ ...node.props, children: node.children }); }
+      finally { curHooks = prevHooks; stateIdx = prevIdx; }
+      return renderNode(out, key);
+    }
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map((child, i) => renderNode(child, `${path}.${node.type}[${i}]`)) };
+  };
+  const findById = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) { for (const c of node) { const h = findById(c, id); if (h) return h; } return null; }
+    if (node.props?.['data-testid'] === id) return node;
+    return findById(node.children, id);
+  };
+
+  let tree = renderNode(React.createElement(panels.Settings));
+  findById(tree, 'agy-settings-cat-system').props.onClick();
+  tree = renderNode(React.createElement(panels.Settings));
+
+  assert.ok(findById(tree, 'agy-webdav-provider'));
+  findById(tree, 'agy-s3-endpoint').props.onChange({ target: { value: 'https://r2.example.com' } });
+  findById(tree, 'agy-s3-region').props.onChange({ target: { value: 'auto' } });
+  findById(tree, 'agy-s3-bucket').props.onChange({ target: { value: 'my-bucket' } });
+  findById(tree, 'agy-s3-prefix').props.onChange({ target: { value: 'team/sync' } });
+  findById(tree, 'agy-s3-path-style').props.onCheckedChange(false);
+  tree = renderNode(React.createElement(panels.Settings));
+
+  findById(tree, 'agy-s3-save-config').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderNode(React.createElement(panels.Settings));
+
+  assert.deepEqual(
+    calls.find(c => c.action === 'configure'),
+    {
+      action: 'configure',
+      payload: {
+        settings: {
+          webdavProvider: 's3',
+          s3Endpoint: 'https://r2.example.com',
+          s3Region: 'auto',
+          s3Bucket: 'my-bucket',
+          s3Prefix: 'team/sync',
+          s3PathStyle: false
+        }
+      }
+    }
+  );
+
+  findById(tree, 'agy-s3-access-key').props.onChange({ target: { value: 'AKIA123' } });
+  findById(tree, 'agy-s3-secret-key').props.onChange({ target: { value: 'SECRET456' } });
+  tree = renderNode(React.createElement(panels.Settings));
+  findById(tree, 'agy-s3-save-credentials').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderNode(React.createElement(panels.Settings));
+
+  assert.deepEqual(
+    calls.find(c => c.action === 'password'),
+    { action: 'password', payload: { accessKeyId: 'AKIA123', secretAccessKey: 'SECRET456' } }
+  );
+  assert.ok(findById(tree, 'agy-s3-clear-credentials'));
+
+  findById(tree, 'agy-webdav-test').props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.ok(calls.some(c => c.action === 'test'));
+
+  findById(tree, 'agy-s3-clear-credentials').props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.ok(calls.some(c => c.action === 'password' && c.payload.clear === true));
 
   panels.dispose();
 });
