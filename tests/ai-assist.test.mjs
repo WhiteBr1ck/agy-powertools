@@ -254,7 +254,7 @@ test('OpenAI prompt caching is restricted to official endpoints and falls back o
 test('intent prediction raises reasoning-model token limits and switches off Gemini Flash thinking', async () => {
   const predictor = createIntentPredictor();
   const payloads = [];
-  for (const [provider, model] of [['openai', 'o3-mini'], ['openai', 'gpt-4.1-mini'], ['gemini', 'models/gemini-2.5-flash']]) {
+  for (const [provider, model] of [['openai', 'o3-mini'], ['openai', 'gpt-4.1-mini'], ['gemini', 'models/gemini-2.5-flash'], ['gemini', 'gemini-4-helium'], ['gemini', 'gemini-helium'], ['gemini', 'gemini-3.1-pro'], ['gemini', 'gemini-2.5-pro'], ['gemini', 'gemini-2.0-flash']]) {
     const result = await predictor.predict({
       conversationId: 'reasoning-limits', turnId: model, language: 'en',
       turns: [{ user: 'Build the backend.', assistant: 'The backend is ready.' }],
@@ -272,6 +272,7 @@ test('intent prediction raises reasoning-model token limits and switches off Gem
   assert.equal(payloads[0].max_tokens, 1024);
   assert.equal(payloads[1].max_tokens, 256);
   assert.deepEqual(payloads[2].generationConfig.thinkingConfig, { thinkingBudget: 0 });
+  assert.deepEqual(payloads.slice(3).map(p => p.generationConfig.maxOutputTokens), [1024, 1024, 1024, 1024, 256]);
 });
 
 function makeWebStreamResponse(chunks, { status = 200, contentType = 'text/event-stream' } = {}) {
