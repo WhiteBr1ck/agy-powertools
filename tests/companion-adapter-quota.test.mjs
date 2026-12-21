@@ -465,3 +465,128 @@ test('native host serves companionQuotas.read for trusted quota adapters and rep
   assert.deepEqual(withoutStamp(JSON.parse(pushed[0].slice(prefix.length, -1))), expected);
   assert.equal(readCount(), 3, 'worker completion forces a refresh');
 });
+
+test('native host force-refreshes and pushes companion quota when mod settings.json changes', async t => {
+  const tmp = makeTempDir('agy-quota-settings-watch-');
+  const sentinel = join(tmp.dir, 'sentinel');
+  const previousSentinel = process.env.QUOTA_SENTINEL;
+  process.env.QUOTA_SENTINEL = sentinel;
+  let stop;
+  t.after(async () => {
+    await stop?.();
+    if (previousSentinel === undefined) delete process.env.QUOTA_SENTINEL; else process.env.QUOTA_SENTINEL = previousSentinel;
+    tmp.clean();
+  });
+  const dataDir = join(tmp.dir, 'data');
+  const homeDir = join(tmp.dir, 'home');
+  const modDir = createQuotaMod(join(homeDir, '.gemini', 'config', 'plugins'), { quota: true });
+  const pluginDataDir = join(homeDir, '.gemini', 'config', 'plugin_data', MOD_ID);
+  const pluginSettingsPath = join(pluginDataDir, 'settings.json');
+  mkdirSync(pluginDataDir, { recursive: true });
+  writeFileSync(pluginSettingsPath, JSON.stringify({ monthlyCredits: 4000 }), 'utf8');
+  writeFileSync(join(modDir, 'adapter.mjs'), `
+import { appendFileSync, readFileSync } from 'node:fs';
+const settingsPath = ${JSON.stringify(pluginSettingsPath)};
+let raw = '';
+for await (const chunk of process.stdin) raw += chunk;
+const req = JSON.parse(raw || '{}');
+if (process.env.QUOTA_SENTINEL) appendFileSync(process.env.QUOTA_SENTINEL, req.action + '\\n', 'utf8');
+const totalCredits = JSON.parse(readFileSync(settingsPath, 'utf8')).monthlyCredits;
+process.stdout.write(JSON.stringify({
+  available: true,
+  label: 'CodeBuddy',
+  pills: [{ id: 'monthly', window: 'monthly', label: '月', labelEn: 'mo', remainingFraction: 0.5, usedCredits: 2000, totalCredits, resetsAt: 1767225600, detail: '2000 / ' + totalCredits, tone: 'ok' }]
+}) + '\\n');
+`, 'utf8');
+  const portFile = join(tmp.dir, 'port');
+  writeFileSync(portFile, '12398\n');
+  const origin = 'https://127.0.0.1:5038';
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (String(url).includes('/json/list')) {
+      return { json: async () => [{ id: 'local-quota-watch', type: 'page', title: 'Antigravity', url: origin, webSocketDebuggerUrl: 'ws://127.0.0.1:12398/devtools/page/local-quota-watch' }] };
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  const mock = createMockCdpClient({ origin });
+  const settings = createSettingsStore(dataDir);
+  settings.set({ overviewQuota: true, trustedCompanionAdapters: [MOD_ID] });
+  stop = startNativeIntegration({
+    portFile, dataDir, home: homeDir, pluginDir: resolve('.'), onStatus() {}, settings,
+    parseSessionData: () => null, discover: async () => ['sampleNativeName'], connect: async () => mock.client
+  });
+  await stop.ready;
+  await mock.attachContext();
+  const readCount = () => {
+    try { return (readFileSync(sentinel, 'utf8').match(/quota/g) || []).length; }
+    catch { return 0; }
+  };
+
+  const initialReply = await mock.rpc(1, { method: 'companionQuotas.read' });
+  assert.equal(initialReply.companionQuotas[0].pills[0].totalCredits, 4000);
+  assert.equal(readCount(), 1);
+
+  await new Promise(done => setTimeout(done, 25));
+  writeFileSync(pluginSettingsPath, JSON.stringify({ monthlyCredits: 12000 }), 'utf8');
+  const prefix = 'globalThis.__agyPowertoolsSetCompanionQuotas?.(';
+  const deadline = Date.now() + 7000;
+  while (!mock.client.evals.some(expr => expr.startsWith(prefix)) && Date.now() < deadline) {
+    await new Promise(done => setTimeout(done, 50));
+  }
+  const pushed = mock.client.evals.filter(expr => expr.startsWith(prefix));
+  assert.equal(pushed.length, 1);
+  assert.equal(JSON.parse(pushed[0].slice(prefix.length, -1))[0].pills[0].totalCredits, 12000);
+  assert.equal(readCount(), 2, 'settings.json change forces a single quota refresh');
+
+  await new Promise(done => setTimeout(done, 1100));
+  assert.equal(readCount(), 2, 'unchanged settings.json does not re-trigger quota refresh');
+});
+
+test('external.workers.status still refreshes companion quota when overviewCodexQuota is false', async t => {
+  const tmp = makeTempDir('agy-quota-no-codex-');
+  const sentinel = join(tmp.dir, 'sentinel');
+  const previousSentinel = process.env.QUOTA_SENTINEL;
+  process.env.QUOTA_SENTINEL = sentinel;
+  let stop;
+  t.after(async () => {
+    await stop?.();
+    if (previousSentinel === undefined) delete process.env.QUOTA_SENTINEL; else process.env.QUOTA_SENTINEL = previousSentinel;
+    tmp.clean();
+  });
+  const dataDir = join(tmp.dir, 'data');
+  const homeDir = join(tmp.dir, 'home');
+  createQuotaMod(join(homeDir, '.gemini', 'config', 'plugins'), { quota: true });
+  const portFile = join(tmp.dir, 'port');
+  writeFileSync(portFile, '12399\n');
+  const origin = 'https://127.0.0.1:5039';
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (String(url).includes('/json/list')) {
+      return { json: async () => [{ id: 'local-quota-nocodex', type: 'page', title: 'Antigravity', url: origin, webSocketDebuggerUrl: 'ws://127.0.0.1:12399/devtools/page/local-quota-nocodex' }] };
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  const mock = createMockCdpClient({ origin });
+  const settings = createSettingsStore(dataDir);
+  settings.set({ overviewQuota: true, overviewCodexQuota: false, trustedCompanionAdapters: [MOD_ID] });
+  stop = startNativeIntegration({
+    portFile, dataDir, home: homeDir, pluginDir: resolve('.'), onStatus() {}, settings,
+    parseSessionData: () => null, discover: async () => ['sampleNativeName'], connect: async () => mock.client
+  });
+  await stop.ready;
+  await mock.attachContext();
+
+  const statusDir = join(dataDir, 'external-workers', 'live-status');
+  mkdirSync(statusDir, { recursive: true });
+  writeFileSync(join(statusDir, 'buddy-worker-2.json'), JSON.stringify({ updatedAt: Date.now(), record: {
+    sessionId: 'buddy-worker-2', backend: 'companion', finishedAt: Date.now(), status: 'completed'
+  } }));
+  await mock.rpc(1, { method: 'external.workers.status' });
+
+  const prefix = 'globalThis.__agyPowertoolsSetCompanionQuotas?.(';
+  const deadline = Date.now() + 3000;
+  while (!mock.client.evals.some(expr => expr.startsWith(prefix)) && Date.now() < deadline) {
+    await new Promise(done => setTimeout(done, 25));
+  }
+  const pushed = mock.client.evals.filter(expr => expr.startsWith(prefix));
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0].includes('CodeBuddy'), true);
+});
