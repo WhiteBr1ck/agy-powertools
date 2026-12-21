@@ -9100,6 +9100,14 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   tree = renderTree(React.createElement(panels.Settings));
   assert.match(collectText(findById(tree, 'agy-provider-feedback')), /请求头格式无效/);
   assert.equal(rpcLog.filter(([op]) => op === 'test').length, testsBeforeInvalid);
+  findById(tree, 'agy-provider-headers').props.onChange({ target: { value: '{"User-Agent": "opencode/1.0.0"}' } });
+  tree = renderTree(React.createElement(panels.Settings));
+  findById(tree, 'agy-provider-test-conn').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  const jsonTestHeaders = rpcLog.filter(([op]) => op === 'test').at(-1)?.[1]?.headers;
+  assert.deepEqual({ ...jsonTestHeaders }, { 'user-agent': 'opencode/1.0.0' });
+  assert.equal(rpcLog.filter(([op]) => op === 'test').length, testsBeforeInvalid + 1);
   findById(tree, 'agy-provider-cancel').props.onClick();
   tree = renderTree(React.createElement(panels.Settings));
 
