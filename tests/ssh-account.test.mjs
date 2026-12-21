@@ -17,6 +17,7 @@ import {
   recordRemoteAccountObservation,
   recoverStandaloneOAuthCommit,
   resolveAccountFromTimeline,
+  resolveStandaloneTokenPath,
   scanRemoteLanguageServers,
   stopRemoteLanguageServers
 } from '../lib/ssh-account.mjs';
@@ -921,4 +922,58 @@ test('applyStandaloneOAuthEnvelope recovers cleanly from abrupt mid-commit, clea
   assert.equal(readFileSync(c4Scope, 'utf8'), 'old-scope');
   assert.deepEqual(readdirSync(c4TokenDir), ['token']);
   assert.deepEqual(readdirSync(c4ScopeDir), ['scope']);
+});
+
+test('resolveStandaloneTokenPath and readStandaloneOAuthAccount support unified token file with journal awareness and legacy fallback', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-ssh-unified-'));
+  try {
+    const geminiDir = join(root, '.gemini');
+    mkdirSync(geminiDir, { recursive: true });
+    const legacyPath = join(geminiDir, 'jetski-standalone-oauth-token');
+    const unifiedPath = join(geminiDir, 'jetski-standalone-oauth-token-unified');
+    const unifiedJournalPath = join(geminiDir, '.jetski-standalone-oauth-token-unified.agy-switch-journal.json');
+
+    // Falls back to legacy path when neither unified file nor unified journal exists
+    assert.equal(resolveStandaloneTokenPath({ home: root, env: {} }), legacyPath);
+
+    // Explicit env override always wins
+    const customPath = join(root, 'custom-token');
+    assert.equal(
+      resolveStandaloneTokenPath({ home: root, env: { ANTIGRAVITY_STANDALONE_TOKEN_PATH: customPath } }),
+      customPath
+    );
+
+    // Unified recovery journal alone still resolves to unified path so interrupted switches recover cleanly
+    writeFileSync(unifiedJournalPath, '{"v":1}\n', 'utf8');
+    assert.equal(resolveStandaloneTokenPath({ home: root, env: {} }), unifiedPath);
+    rmSync(unifiedJournalPath, { force: true });
+    assert.equal(resolveStandaloneTokenPath({ home: root, env: {} }), legacyPath);
+
+    // Unified token file takes precedence and is read by readStandaloneOAuthAccount & readStandaloneOAuthEnvelope
+    writeFileSync(
+      unifiedPath,
+      JSON.stringify({
+        auth_method: 'oauth',
+        id_token_email: 'UnifiedUser@Example.com',
+        token: {
+          access_token: 'ya29.unified-access',
+          refresh_token: '1//unified-refresh'
+        }
+      }),
+      'utf8'
+    );
+    assert.equal(resolveStandaloneTokenPath({ home: root, env: {} }), unifiedPath);
+
+    const acct = readStandaloneOAuthAccount({ home: root, env: {} });
+    assert.ok(acct);
+    assert.equal(acct.email, 'unifieduser@example.com');
+    assert.equal(acct.source, 'standalone-oauth-file');
+    assert.match(acct.refreshHash, /^[a-f0-9]{12}$/);
+
+    const envRes = readStandaloneOAuthEnvelope({ home: root, env: {} });
+    assert.equal(envRes.ok, true);
+    assert.equal(envRes.email, 'unifieduser@example.com');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
