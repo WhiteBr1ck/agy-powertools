@@ -486,9 +486,10 @@ test('remote wakeup Sidecar entrypoint ships in release archives and is required
   assert.throws(() => validatePackage({ ...bundle, files: bundle.files.filter(file => file.path !== path) }), /scripts\/external-wakeup-sidecar\.mjs/);
 });
 
-test('WebDAV runtime and locale modules are required in release archives', () => {
+test('WebDAV and S3 runtime and locale modules are required in release archives', () => {
   const required = [
     'lib/locales/webdav.mjs',
+    'lib/s3-client.mjs',
     ...['client', 'keyring', 'local', 'snapshot', 'sync'].map(name => `lib/webdav-${name}.mjs`)
   ];
   for (const path of required) {
