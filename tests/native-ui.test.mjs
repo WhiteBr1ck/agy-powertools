@@ -8867,7 +8867,7 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
     betaProviderSave: async payload => {
       rpcLog.push(['providerSave', payload]);
       const p = payload?.provider || payload;
-      const saved = { id: p.id || 'prov_test1', name: p.name, protocol: p.protocol, baseUrl: p.baseUrl, apiKey: p.apiKey, models: p.models || [] };
+      const saved = { id: p.id || 'prov_test1', name: p.name, protocol: p.protocol, baseUrl: p.baseUrl, apiKey: p.apiKey, models: p.models || [], ...(p.headers && Object.keys(p.headers).length ? { headers: p.headers } : {}) };
       savedProviders = [...savedProviders.filter(x => x.id !== saved.id), saved];
       return { ok: true, provider: saved, providers: savedProviders };
     },
@@ -9069,18 +9069,39 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   findById(tree, 'agy-provider-name').props.onChange({ target: { value: 'My Relay' } });
   findById(tree, 'agy-provider-base-url').props.onChange({ target: { value: 'https://relay.example.com/v1' } });
   findById(tree, 'agy-provider-api-key').props.onChange({ target: { value: 'sk-relay-key' } });
+  const headersInput = findById(tree, 'agy-provider-headers');
+  assert.ok(headersInput);
+  assert.equal(headersInput.props.value, '');
+  headersInput.props.onChange({ target: { value: 'X-Tenant: acme\nX-Trace: trace-1' } });
   findById(tree, 'agy-provider-models').props.onChange({ target: { value: 'gpt-4o-mini, gpt-4.1-mini' } });
   tree = renderTree(React.createElement(panels.Settings));
   findById(tree, 'agy-provider-test-conn').props.onClick();
   await new Promise(r => setImmediate(r));
   tree = renderTree(React.createElement(panels.Settings));
   assert.match(collectText(findById(tree, 'agy-ai-provider-modal')), /88 ms/);
+  const testHeaders = rpcLog.filter(([op]) => op === 'test').at(-1)?.[1]?.headers;
+  assert.deepEqual({ ...testHeaders }, { 'x-tenant': 'acme', 'x-trace': 'trace-1' });
   const modalForm = findAll(findById(tree, 'agy-ai-provider-modal'), n => n.type === 'form')[0];
   assert.ok(modalForm);
   await modalForm.props.onSubmit({ preventDefault() {} });
   await new Promise(r => setImmediate(r));
   tree = renderTree(React.createElement(panels.Settings));
   assert.ok(findById(tree, 'agy-ai-provider-row-prov_test1'));
+  const savedHeaders = rpcLog.filter(([op]) => op === 'providerSave').at(-1)?.[1]?.headers;
+  assert.deepEqual({ ...savedHeaders }, { 'x-tenant': 'acme', 'x-trace': 'trace-1' });
+  findById(tree, 'agy-ai-provider-edit-prov_test1').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.ok(findById(tree, 'agy-provider-headers'));
+  findById(tree, 'agy-provider-headers').props.onChange({ target: { value: 'not-a-header' } });
+  tree = renderTree(React.createElement(panels.Settings));
+  const testsBeforeInvalid = rpcLog.filter(([op]) => op === 'test').length;
+  findById(tree, 'agy-provider-test-conn').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.match(collectText(findById(tree, 'agy-provider-feedback')), /请求头格式无效/);
+  assert.equal(rpcLog.filter(([op]) => op === 'test').length, testsBeforeInvalid);
+  findById(tree, 'agy-provider-cancel').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
 
   // 5. Zero middle dots anywhere in Advanced Settings tab
   assert.doesNotMatch(collectText(tree), /[\u00b7\u2022\u2027\u30fb]/);

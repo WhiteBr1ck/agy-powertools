@@ -614,3 +614,12 @@ test('Wave 4 Claude bridge, companion mods registry/docs, and locale modules are
   const updateMgrSrc = readFileSync(join(repoRoot, 'lib', 'update-manager.mjs'), 'utf8');
   assert.ok(updateMgrSrc.includes("'locales/wave4'"), 'update-manager.mjs must bootstrap locales/wave4');
 });
+
+test('custom provider header locale module is required in release archives and update bootstrap', () => {
+  const path = 'lib/locales/ai-provider-headers.mjs';
+  assert(bundle.files.some(file => file.path === path), `bundle must include ${path}`);
+  const files = bundle.files.filter(file => file.path !== path);
+  assert.throws(() => validatePackage({ ...bundle, files }), error => error.message.includes(path));
+  const updateMgrSrc = readFileSync(join(repoRoot, 'lib', 'update-manager.mjs'), 'utf8');
+  assert.ok(updateMgrSrc.includes("'locales/ai-provider-headers'"), 'update-manager.mjs must bootstrap locales/ai-provider-headers');
+});

@@ -20,6 +20,7 @@ import {
   completeText,
   isLoopbackHost,
   listModels,
+  normalizeAiHeaders,
   normalizeAiReasoningEffort,
   resolveAnthropicMaxTokens,
   resolveProtocolReasoningParams,
@@ -2862,6 +2863,7 @@ test('createIntentPredictor is strictly memory-only, caches by full key, dedupli
       const body = JSON.parse(init.body);
       assert.equal(body.max_output_tokens, 256);
       assert.equal(body.temperature, expectedTemperature);
+      assert.equal(new Headers(init.headers).get('x-intent'), 'yes');
       if (fetchCalls === 1) await firstGate;
       return makeJsonResponse({
         output_text: `"Next action #${fetchCalls}"`
@@ -2878,7 +2880,8 @@ test('createIntentPredictor is strictly memory-only, caches by full key, dedupli
         provider: 'openai-responses',
         baseUrl: 'https://api.openai.com/v1',
         model: 'gpt-4.1-mini',
-        apiKey: 'sk-1'
+        apiKey: 'sk-1',
+        headers: { 'X-Intent': 'yes' }
       },
       home: tmpDir,
       fetcher
@@ -4425,12 +4428,14 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
         protocol: 'anthropic',
         baseUrl: 'https://api.anthropic.com/v1/',
         apiKey: 'sk-ant-live',
-        models: ['claude-3-5-haiku-latest']
+        models: ['claude-3-5-haiku-latest'],
+        headers: { 'X-Tenant': 'acme', 'X-Trace': 'ant' }
       }
     });
     assert.equal(savedAnt.ok, true);
     assert.equal(savedAnt.provider.protocol, 'anthropic');
     assert.equal(savedAnt.provider.baseUrl, 'https://api.anthropic.com/v1');
+    assert.deepEqual(savedAnt.provider.headers, { 'x-tenant': 'acme', 'x-trace': 'ant' });
     const antId = savedAnt.provider.id;
 
     const savedResp = await rpc({
@@ -4440,10 +4445,12 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
         protocol: 'openai-responses',
         baseUrl: 'https://api.openai.com/v1',
         apiKey: 'sk-resp-live',
-        models: ['gpt-4.1-mini']
+        models: ['gpt-4.1-mini'],
+        headers: { 'X-Trace': 'resp' }
       }
     });
     assert.equal(savedResp.ok, true);
+    assert.deepEqual(savedResp.provider.headers, { 'x-trace': 'resp' });
     const respId = savedResp.provider.id;
 
     // Flat providerSave fallback must ignore top-level numeric JSON-RPC request.id and support providerId
@@ -4487,6 +4494,7 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     assert.deepEqual(modelsById.modelMeta, {});
     assert.equal(listCalls[0].protocol, 'anthropic');
     assert.equal(listCalls[0].apiKey, 'sk-ant-live');
+    assert.deepEqual(listCalls[0].headers, { 'x-tenant': 'acme', 'x-trace': 'ant' });
 
     const draft = { protocol: 'anthropic', baseUrl: 'https://catalog.example/v1', apiKey: 'sk-catalog' };
     const discovered = await rpc({ method: 'beta.aiListModels', ...draft });
@@ -4498,7 +4506,7 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     const selectedMeta = { [catalogModel]: catalogMeta };
     const catalogSave = await rpc({
       method: 'beta.providerSave',
-      provider: { ...draft, name: 'Catalog Relay', models: [catalogModel], modelMeta: selectedMeta }
+      provider: { ...draft, name: 'Catalog Relay', models: [catalogModel], modelMeta: selectedMeta, headers: { 'X-Catalog': 'yes' } }
     });
     assert.equal(catalogSave.ok, true, catalogSave.error);
     const catalogProviderId = catalogSave.provider.id;
@@ -4521,6 +4529,7 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       providerStore: store,
       fetcher: async (_url, init) => {
         assert.equal(JSON.parse(init.body).max_tokens, 96_000);
+        assert.equal(new Headers(init.headers).get('x-catalog'), 'yes');
         return Response.json({ content: [{ type: 'text', text: 'OK' }] });
       }
     });
@@ -4556,6 +4565,7 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     assert.equal(testById.model, 'gpt-4.1-mini');
     assert.equal(testCalls[0].protocol, 'openai-responses');
     assert.equal(testCalls[0].apiKey, 'sk-resp-live');
+    assert.deepEqual(testCalls[0].headers, { 'x-trace': 'resp' });
 
     const testDraftFail = await rpc({
       method: 'beta.aiTest',
@@ -4600,7 +4610,8 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       model: 'claude-3-5-haiku-latest',
       modelMeta: undefined,
       reasoningEffort: 'high',
-      apiKey: 'sk-ant-live'
+      apiKey: 'sk-ant-live',
+      headers: { 'x-tenant': 'acme', 'x-trace': 'ant' }
     });
 
     const prRes = await rpc({
@@ -4621,7 +4632,8 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       model: 'gpt-4.1-mini',
       modelMeta: undefined,
       reasoningEffort: 'low',
-      apiKey: 'sk-resp-live'
+      apiKey: 'sk-resp-live',
+      headers: { 'x-trace': 'resp' }
     });
 
     const writeTurn = (conversationId, stepIndex) => {
@@ -6453,7 +6465,7 @@ test('PR #196 native-host beta.enhancePrompt & beta.abortEnhance enforce early a
     });
     const p2 = await rpc({
       method: 'beta.providerSave',
-      provider: { name: 'Enhance Prov', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-enhance-secret-8888', models: ['claude-sonnet-4'] }
+      provider: { name: 'Enhance Prov', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-enhance-secret-8888', models: ['claude-sonnet-4'], headers: { 'X-Enhance': 'yes' } }
     });
     await rpc({
       method: 'settings.set',
@@ -6481,6 +6493,7 @@ test('PR #196 native-host beta.enhancePrompt & beta.abortEnhance enforce early a
     assert.equal(noHistRes.ok, true);
     assert.equal(enhanceCalls.length, 1);
     assert.equal(enhanceCalls[0].aiConfig.model, 'claude-sonnet-4');
+    assert.equal(enhanceCalls[0].aiConfig.headers['x-enhance'], 'yes');
     assert.equal(enhanceCalls[0].includeHistory, false);
     assert.deepEqual(enhanceCalls[0].turns, []);
     assert.equal(enhanceCalls[0].workspaceUri, 'file:///workspace/demo');
@@ -6680,6 +6693,7 @@ test('PR #196 end-to-end native-host + real createPromptEnhancer wires native-be
         };
       }
       if (u === 'https://api.openai.com/v1/chat/completions') {
+        assert.equal(new Headers(init?.headers).get('x-e2e'), 'yes');
         capturedBody = JSON.parse(String(init?.body || '{}'));
         return makeJsonResponse({
           choices: [{ message: { content: 'Fix auth bug and run unit tests per AGENTS.md.' } }]
@@ -6745,7 +6759,7 @@ test('PR #196 end-to-end native-host + real createPromptEnhancer wires native-be
 
     const prov = await rpc({
       method: 'beta.providerSave',
-      provider: { name: 'OpenAI E2E', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-e2e-test-1234', models: ['gpt-4.1-mini'] }
+      provider: { name: 'OpenAI E2E', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-e2e-test-1234', models: ['gpt-4.1-mini'], headers: { 'X-E2E': 'yes' } }
     });
     await rpc({
       method: 'settings.set',
@@ -7506,8 +7520,9 @@ test('thinking translation keeps cached output separate for each effort', async 
   const translate = reasoningEffort => translator.translate({
     text: 'Check the translation for this sentence.', targetLang: 'zh-CN', engine: 'ai',
     aiConfig: {
-      provider: 'openai', baseUrl: 'https://relay.example.com/v1', model: 'gpt-6', apiKey: 'test-key', reasoningEffort,
+      provider: 'openai', baseUrl: 'https://relay.example.com/v1', model: 'gpt-6', apiKey: 'test-key', reasoningEffort, headers: { 'X-Translate': 'yes' },
       fetcher: async (_url, init) => {
+        assert.equal(new Headers(init.headers).get('x-translate'), 'yes');
         bodies.push(JSON.parse(init.body));
         return makeJsonResponse({ choices: [{ message: { content: `Translation ${bodies.length}` } }] });
       }
@@ -8249,3 +8264,156 @@ test('native-host beta.predictIntent preserves candidate pools across completed 
   }
 });
 
+test('custom headers are validated, normalized, and cannot override transport-controlled headers', () => {
+  assert.deepEqual(normalizeAiHeaders(undefined), { ok: true, headers: {} });
+  assert.deepEqual(normalizeAiHeaders(null), { ok: true, headers: {} });
+  assert.deepEqual(
+    normalizeAiHeaders({ ' X-Tenant ': ' acme ', 'X-Trace': 'trace-1' }),
+    { ok: true, headers: { 'x-tenant': 'acme', 'x-trace': 'trace-1' } }
+  );
+  assert.equal(normalizeAiHeaders([]).code, 'invalid-headers');
+  assert.equal(normalizeAiHeaders('x-tenant: acme').code, 'invalid-headers');
+  assert.equal(normalizeAiHeaders({ 'bad name': 'v' }).code, 'invalid-headers');
+  assert.equal(normalizeAiHeaders({ 'X-A': 1 }).code, 'invalid-headers');
+  assert.equal(normalizeAiHeaders({ 'X-A': '1', 'x-a': '2' }).code, 'invalid-headers');
+  assert.equal(normalizeAiHeaders({ 'X-A': 'bad\r\nX-Injected: 1' }).code, 'invalid-headers');
+  assert.equal(normalizeAiHeaders({ 'X-A': 'x'.repeat(4097) }).code, 'invalid-headers');
+  const tooMany = Object.fromEntries(Array.from({ length: 33 }, (_, index) => [`x-${index}`, 'v']));
+  assert.equal(normalizeAiHeaders(tooMany).code, 'invalid-headers');
+  for (const name of ['Host', 'Content-Length', 'Transfer-Encoding', 'Connection', 'Proxy-Authorization', 'Accept-Encoding']) {
+    const result = normalizeAiHeaders({ [name]: 'v' });
+    assert.equal(result.code, 'invalid-headers', name);
+    assert.match(result.error, /not allowed/);
+  }
+  const proto = normalizeAiHeaders(JSON.parse('{"__proto__":"safe","constructor":"ctor"}'));
+  assert.equal(proto.ok, true);
+  assert.equal(Object.getPrototypeOf(proto.headers), Object.prototype);
+  assert.equal(proto.headers.__proto__, 'safe');
+  assert.equal(proto.headers.constructor, 'ctor');
+});
+
+test('custom headers reach every protocol request and override generated header defaults case-insensitively', () => {
+  const custom = { 'X-Tenant': 'acme', Authorization: 'Token custom', 'User-Agent': 'my-agent', 'anthropic-version': '2025-01-01' };
+  const expectHeaders = headers => {
+    assert.equal(headers['x-tenant'], 'acme');
+    assert.equal(headers.authorization, 'Token custom');
+    assert.equal(headers.Authorization, undefined);
+    assert.equal(headers['user-agent'], 'my-agent');
+    assert.equal(headers.accept, undefined);
+  };
+  for (const protocol of AI_PROTOCOLS) {
+    const baseUrl = `https://relay.example/${protocol}/v1`;
+    const completion = buildCompletionRequest({ endpoint: { protocol, baseUrl }, model: 'm', prompt: 'hi', apiKey: 'sk-key', headers: custom });
+    expectHeaders(completion.init.headers);
+    assert.equal(completion.init.headers['anthropic-version'], '2025-01-01');
+    const turn = buildAgentTurnRequest({ endpoint: { protocol, baseUrl }, model: 'm', messages: [{ role: 'user', content: 'hi' }], apiKey: 'sk-key', headers: custom });
+    expectHeaders(turn.init.headers);
+    assert.equal(turn.init.headers['anthropic-version'], '2025-01-01');
+  }
+  const anthropic = buildCompletionRequest({ endpoint: { protocol: 'anthropic', baseUrl: 'https://relay.example/v1' }, model: 'm', prompt: 'hi', apiKey: 'sk-key', headers: { 'X-Api-Key': 'header-key' } });
+  assert.equal(anthropic.init.headers['x-api-key'], 'header-key');
+  const gemini = buildCompletionRequest({ endpoint: { protocol: 'gemini', baseUrl: 'https://relay.example/v1beta' }, model: 'm', prompt: 'hi', apiKey: 'sk-key', headers: { 'X-Goog-Api-Key': 'header-key' } });
+  assert.equal(gemini.init.headers['x-goog-api-key'], 'header-key');
+  assert.throws(() => buildCompletionRequest({ endpoint: { protocol: 'openai', baseUrl: 'https://relay.example/v1' }, model: 'm', prompt: 'hi', headers: { Host: 'evil' } }), err => err.code === 'invalid-headers');
+});
+
+test('custom headers are sent through model discovery, connection tests, completions, streaming, and agent turns', async () => {
+  const seen = [];
+  const fetcher = async (url, init) => {
+    const headers = new Headers(init.headers);
+    seen.push({ url, headers, body: init.body ? JSON.parse(init.body) : null });
+    if (url.endsWith('/models')) return makeJsonResponse({ data: [{ id: 'fixture-model' }] });
+    if (init.body && JSON.parse(init.body).stream === true) {
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: 'OK' } }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+    }
+    return makeJsonResponse({ choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+  };
+  const common = { provider: 'openai', baseUrl: 'https://relay.example/v1', apiKey: 'fixture-key', fetcher };
+  const headers = { 'X-Tenant': 'acme' };
+  assert.equal((await listModels({ ...common, headers })).ok, true);
+  assert.equal((await testConnection({ ...common, headers, model: 'fixture-model' })).ok, true);
+  assert.equal(await completeText({ ...common, headers, model: 'fixture-model', prompt: 'hi' }), 'OK');
+  assert.equal(await streamText({ ...common, headers, model: 'fixture-model', prompt: 'hi' }), 'OK');
+  const turn = await completeAgentTurn({ ...common, headers, model: 'fixture-model', messages: [{ role: 'user', content: 'hi' }], stream: false, tools: [] });
+  assert.equal(turn.ok, true);
+  assert.equal(turn.text, 'OK');
+  assert.equal(seen.length, 5);
+  for (const call of seen) assert.equal(call.headers.get('x-tenant'), 'acme', call.url);
+});
+
+test('custom headers survive same-origin redirects but are stripped on cross-origin redirects', async () => {
+  const seen = [];
+  const fetcher = async (url, init) => {
+    seen.push({ url, headers: { ...init.headers } });
+    if (seen.length === 1) return new Response(null, { status: 307, headers: { location: '/v2/chat/completions' } });
+    if (seen.length === 2) return new Response(null, { status: 307, headers: { location: 'https://other.example/v1/chat/completions' } });
+    return makeJsonResponse({ choices: [{ message: { content: 'OK' } }] });
+  };
+  const text = await completeText({
+    provider: 'openai', baseUrl: 'https://relay.example/v1', apiKey: 'sk-key', model: 'm', prompt: 'hi',
+    headers: { 'X-Tenant': 'acme', Authorization: 'Token custom' }, fetcher
+  });
+  assert.equal(text, 'OK');
+  assert.equal(seen.length, 3);
+  assert.equal(seen[0].headers['x-tenant'], 'acme');
+  assert.equal(seen[1].headers['x-tenant'], 'acme');
+  assert.equal(seen[1].headers.authorization, 'Token custom');
+  assert.equal(seen[2].url, 'https://other.example/v1/chat/completions');
+  assert.equal(seen[2].headers['x-tenant'], undefined);
+  assert.equal(seen[2].headers.authorization, undefined);
+});
+
+test('explicit OpenCode Go routing headers override the automatic defaults', async () => {
+  const seen = [];
+  const sessionId = `ses_${'a'.repeat(32)}`;
+  const fetcher = async (_url, init) => {
+    seen.push(new Headers(init.headers));
+    return makeJsonResponse({ choices: [{ message: { content: 'OK' } }] });
+  };
+  const text = await completeText({
+    provider: 'openai', baseUrl: 'https://opencode.ai/inference/go/openai/v1', apiKey: 'fixture-key', model: 'kimi-k3', prompt: 'hi',
+    headers: { 'x-opencode-session': sessionId, 'User-Agent': 'custom-agent' }, fetcher
+  });
+  assert.equal(text, 'OK');
+  assert.equal(seen[0].get('x-opencode-session'), sessionId);
+  assert.equal(seen[0].get('user-agent'), 'custom-agent');
+});
+
+test('ai provider store persists custom headers, preserves them on partial updates, and clears cached metadata when they change', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-provider-headers-'));
+  try {
+    const store = createAiProvidersStore(dir);
+    const created = store.upsert({
+      name: 'Relay', protocol: 'openai', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-key', models: ['m'],
+      modelMeta: { m: { contextWindow: 128000 } }, headers: { ' X-Tenant ': ' acme ', 'X-Trace': 'trace-1' }
+    });
+    assert.equal(created.ok, true);
+    assert.deepEqual(created.provider.headers, { 'x-tenant': 'acme', 'x-trace': 'trace-1' });
+    const persisted = JSON.parse(readFileSync(join(dir, 'ai-providers.json'), 'utf8'));
+    assert.equal(persisted.providers[0].headers['x-tenant'], 'acme');
+    if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'ai-providers.json')).mode & 0o777, 0o600);
+    const id = created.provider.id;
+    const resolved = createAiProvidersStore(dir).resolveModel(`${id}::m`);
+    assert.deepEqual(resolved.headers, { 'x-tenant': 'acme', 'x-trace': 'trace-1' });
+    assert.equal(resolved.modelMeta.contextWindow, 128000);
+
+    const preserved = store.upsert({ id, name: 'Relay Renamed', protocol: 'openai', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-key', models: ['m'] });
+    assert.deepEqual(preserved.provider.headers, { 'x-tenant': 'acme', 'x-trace': 'trace-1' });
+    assert.equal(preserved.provider.modelMeta.m.contextWindow, 128000);
+
+    const changed = store.upsert({ id, name: 'Relay Renamed', protocol: 'openai', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-key', models: ['m'], headers: { 'x-tenant': 'other' } });
+    assert.deepEqual(changed.provider.headers, { 'x-tenant': 'other' });
+    assert.equal(Object.hasOwn(changed.provider, 'modelMeta'), false);
+
+    assert.equal(store.upsert({ id, name: 'Relay Renamed', protocol: 'openai', headers: { Host: 'evil' } }).code, 'invalid-headers');
+    assert.equal(store.upsert({ id, name: 'Relay Renamed', protocol: 'openai', headers: [['x-a', '1']] }).code, 'invalid-headers');
+    assert.deepEqual(store.get(id).headers, { 'x-tenant': 'other' });
+
+    const cleared = store.upsert({ id, name: 'Relay Renamed', protocol: 'openai', headers: null });
+    assert.equal(cleared.ok, true);
+    assert.equal(Object.hasOwn(cleared.provider, 'headers'), false);
+    assert.deepEqual(createAiProvidersStore(dir).resolveModel(`${id}::m`).headers, {});
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
