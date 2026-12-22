@@ -1272,6 +1272,115 @@ test('Issue #671: refreshSidebarList falls back to localized/aside sidebar selec
   adapter.dispose();
 });
 
+test('Issue #800: sidebarProjectLimit re-applies on same value and retries with backoff when sidebar mounts after startup',async t=>{
+  const { JSDOM }=await import('jsdom');
+  const nativeClientCode=readFileSync(new URL('../lib/native-client.js',import.meta.url),'utf8');
+  const nativeFlat=args=>{
+    const out=[];
+    for(const g of args.groups){
+      out.push({type:'header',id:`header-${g.id}`,label:g.label});
+      const collapsed=args.onlyShowFirstFewConvos?.[g.id]??true;
+      const slice=collapsed?g.items.slice(0,6):g.items;
+      for(const it of slice)out.push({type:'row',id:it.cascadeId,cascadeId:it.cascadeId,isIndented:true,groupId:g.id});
+    }
+    return out;
+  };
+  const createHarness=()=>{
+    const { window }=new JSDOM('<div id="app"></div>');
+    t.after(()=>window.close());
+    const { document }=window;
+    let timerId=1;
+    const timers=new Map();
+    const clearedIds=[];
+    const context=vm.createContext({
+      document,
+      setTimeout(fn,ms){const id=timerId++;timers.set(id,{fn,ms});return id;},
+      clearTimeout(id){clearedIds.push(id);timers.delete(id);},
+      __agyNativeBindings:{names:{resolve:'sjc',segment:'Yyc',menu:'lHc',sidebarItems:'VWc'}},
+      VWc:nativeFlat
+    });
+    vm.runInContext(nativeClientCode,context);
+    let sidebarState={onlyShowFirstFewConvos:{p1:false},otherFlag:true};
+    let dispatchCount=0;
+    const mountSidebar=()=>{
+      const aside=document.createElement('aside');
+      aside.setAttribute('role','navigation');
+      aside.setAttribute('aria-label','Sidebar');
+      const listFiber={
+        memoizedState:{
+          memoizedState:sidebarState,
+          queue:{
+            dispatch(updater){
+              dispatchCount++;
+              sidebarState=typeof updater==='function'?updater(sidebarState):updater;
+              listFiber.memoizedState.memoizedState=sidebarState;
+            }
+          }
+        }
+      };
+      aside['__reactFiber$sb']=listFiber;
+      document.getElementById('app').appendChild(aside);
+    };
+    const groups=[{id:'p1',label:'Proj1',items:Array.from({length:5},(_,i)=>({cascadeId:`c${i}`}))}];
+    const call=()=>context.VWc({groups,groupBy:'project',onlyShowFirstFewConvos:{}});
+    return{
+      adapter:context.__agyNativeAdapter,
+      timers,
+      clearedIds,
+      mountSidebar,
+      call,
+      get dispatchCount(){return dispatchCount;},
+      get sidebarState(){return sidebarState;}
+    };
+  };
+
+  // Scenario 1: same-value setSidebarProjectLimit(1) re-applies immediately once sidebar mounts
+  const h1=createHarness();
+  h1.adapter.setEnabled(true);
+  h1.adapter.setSidebarProjectLimit(1);
+  assert.equal(h1.dispatchCount,0);
+  assert.equal(h1.timers.size,1);
+  h1.mountSidebar();
+  h1.adapter.setSidebarProjectLimit(1);
+  assert.equal(h1.dispatchCount,1);
+  assert.equal(h1.timers.size,0);
+  assert.equal(h1.call().filter(x=>x.type==='row').length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(h1.sidebarState)),{onlyShowFirstFewConvos:{p1:false},otherFlag:true});
+  h1.adapter.dispose();
+
+  // Scenario 2: backoff retry automatically refreshes after delayed mount and stops; dispose clears pending timers
+  const h2=createHarness();
+  h2.adapter.setEnabled(true);
+  h2.adapter.setSidebarProjectLimit(1);
+  assert.equal(h2.dispatchCount,0);
+  assert.equal(h2.timers.size,1);
+  // First retry runs before sidebar mounts -> schedules next backoff timer
+  const [firstId,firstTimer]=[...h2.timers.entries()][0];
+  h2.timers.delete(firstId);
+  firstTimer.fn();
+  assert.equal(h2.dispatchCount,0);
+  assert.equal(h2.timers.size,1);
+  // Sidebar mounts before second retry -> dispatches once, preserves manual expand state, stops retrying
+  h2.mountSidebar();
+  const [secondId,secondTimer]=[...h2.timers.entries()][0];
+  h2.timers.delete(secondId);
+  secondTimer.fn();
+  assert.equal(h2.dispatchCount,1);
+  assert.equal(h2.timers.size,0);
+  assert.deepEqual(JSON.parse(JSON.stringify(h2.sidebarState)),{onlyShowFirstFewConvos:{p1:false},otherFlag:true});
+  h2.adapter.dispose();
+
+  // Scenario 3: dispose clears pending un-fired retry timer
+  const h3=createHarness();
+  h3.adapter.setEnabled(true);
+  h3.adapter.setSidebarProjectLimit(2);
+  assert.equal(h3.timers.size,1);
+  const [pendingId]=[...h3.timers.keys()];
+  h3.adapter.dispose();
+  assert.equal(h3.timers.size,0);
+  assert.ok(h3.clearedIds.includes(pendingId));
+});
+
 test('composerCascadeId resolves nearest conversationId or effectiveCascadeId for side-question and split-pane composers',()=>{
   const context=vm.createContext({document:{querySelector:()=>null}});
   vm.runInContext(readFileSync(new URL('../lib/native-client.js',import.meta.url),'utf8'),context);
