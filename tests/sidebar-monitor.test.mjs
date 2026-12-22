@@ -1215,10 +1215,15 @@ test('sidebar monitor decorates running rows with flowing beam, hides only 4-dot
   assert.doesNotMatch(css, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/);
   assert.doesNotMatch(css, /font-weight\s*:\s*\d+/);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(monitorSrc), false);
-  assert.deepEqual([...context.__agySidebarMonitorHelpers.BEAM_STYLES], ['sweep', 'pulse-inner', 'pulse-outside']);
+  assert.deepEqual([...context.__agySidebarMonitorHelpers.BEAM_STYLES], ['sweep', 'pulse-inner', 'pulse-outside', 'neon-dots', 'radar', 'spinner', 'equalizer', 'glow-bar', 'beacon']);
+  assert.deepEqual([...context.__agySidebarMonitorHelpers.INDICATOR_ONLY_STYLES], ['neon-dots', 'radar', 'spinner', 'equalizer']);
+  assert.deepEqual([...context.__agySidebarMonitorHelpers.CUSTOM_INDICATOR_STYLES], ['neon-dots', 'radar', 'spinner', 'equalizer', 'glow-bar', 'beacon']);
   assert.equal(context.__agySidebarMonitorHelpers.resolveEffectiveStyle({}), 'sweep');
   assert.equal(context.__agySidebarMonitorHelpers.resolveEffectiveStyle({ sidebarRunningBeamStyle: 'pulse-inner' }), 'pulse-inner');
   assert.equal(context.__agySidebarMonitorHelpers.resolveEffectiveStyle({ sidebarRunningBeamStyle: 'pulse-outside' }), 'pulse-outside');
+  for (const style of ['neon-dots', 'radar', 'spinner', 'equalizer', 'glow-bar', 'beacon']) {
+    assert.equal(context.__agySidebarMonitorHelpers.resolveEffectiveStyle({ sidebarRunningBeamStyle: style }), style);
+  }
   assert.equal(context.__agySidebarMonitorHelpers.resolveEffectiveStyle({ sidebarRunningBeamStyle: 'bogus' }), 'sweep');
   assert.equal(context.__agySidebarMonitorHelpers.expandPaletteStops(context.__agySidebarMonitorHelpers.PALETTE_DEFS.gemini).length, 6);
   assert.equal(context.__agySidebarMonitorHelpers.resolveEffectivePalette({ sidebarRunningBeamPalette: 'sync', composerWorkingBeamPalette: 'aurora' }), 'aurora');
@@ -1567,6 +1572,13 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   assert.equal(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-outside')?.props?.selected, true);
   assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-inner')), '内发光脉冲');
   assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-outside')), '外光晕脉冲');
+  assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-neon-dots')), '荧光霓虹四点');
+  assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-radar')), '雷达脉冲光环');
+  assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-spinner')), '炫彩旋转光圈');
+  assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-equalizer')), '三柱律动音浪');
+  assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-glow-bar')), '整行发光条');
+  assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-beacon')), '动态警报条');
+  assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-stage-indicator'));
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-inner').props.onClick();
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-sweep').props.onClick();
   // Composer working beam renders a dedicated 360-degree live composer preview stage (not the bottom-sweep sidebar stage) alongside the Try preview button.
@@ -1638,6 +1650,20 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   assert.equal(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-inner')?.props?.selected, true);
   assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-inner')), 'Inner pulse');
   assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-outside')), 'Outer pulse');
+  assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-neon-dots')), 'Neon dots');
+  assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-radar')), 'Radar pulse');
+  assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-spinner')), 'Neon spinner');
+  assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-equalizer')), 'Equalizer bars');
+  assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-glow-bar')), 'Row glow bar');
+  assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-beacon')), 'Beacon stripe');
+  const glowTree = renderWith({ enabled: true, language: 'en', sidebarRunningBeam: true, sidebarRunningBeamPalette: 'neon', sidebarRunningBeamStyle: 'glow-bar', sidebarHideNativeSpinner: false, sidebarRunningGroup: false, sidebarProjectLimit: 0 });
+  const glowNodes = collectNodes(glowTree);
+  const glowStage = glowNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-stage');
+  assert.equal(glowStage?.props?.['data-style'], 'glow-bar');
+  assert.equal(glowStage?.props?.['data-hide-spinner'], undefined);
+  assert.equal(glowNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-glow-bar')?.props?.selected, true);
+  glowNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-beacon').props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(changes.at(-1))), { sidebarRunningBeamStyle: 'beacon' });
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(collectText(innerTree)), false);
 
   const offTree = renderWith({ enabled: true, language: 'zh-CN', composerWorkingBeam: false, sidebarRunningBeam: false, sidebarRunningBeamPalette: 'gemini', sidebarRunningBeamStyle: 'pulse-inner', sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarRunningGroupCompact: true, sidebarProjectLimit: 0 });
@@ -5117,4 +5143,99 @@ test('Issue #785: sidebarCacheState stays stable on /c/<id> routes across unrela
   assert.equal(map.get('sub-1'), 'waiting');
 
   adapter.dispose();
+});
+
+test('sidebar running styles support 6 new indicator and row-accent styles with spinner visibility rules', () => {
+  const { document, makeEl, body, documentElement } = createMiniDom();
+  const makeSvgSpinner = () => {
+    const svg = makeEl('SVG', { rect: { width: 16, height: 16 } });
+    for (let i = 0; i < 4; i++) svg.append(makeEl('CIRCLE'));
+    return svg;
+  };
+  const row = makeEl('DIV', { className: 'agy-sidebar-row flex items-center' });
+  const link = makeEl('A', { attrs: { href: '/c/c-new' } });
+  const spinner = makeSvgSpinner();
+  link.append(makeEl('SPAN', { textContent: 'Active Task' }));
+  link.append(spinner);
+  row.append(link);
+  body.append(row);
+
+  const subBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-new' } });
+  const subSpinner = makeSvgSpinner();
+  subBtn.append(subSpinner);
+  body.append(subBtn);
+
+  let stateSlot = false;
+  const ReactStub = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+    useSyncExternalStore: (_, getSnap) => getSnap(),
+    useState: () => [stateSlot, next => { stateSlot = typeof next === 'function' ? next(stateSlot) : next; }]
+  };
+  const context = vm.createContext({ window: {}, document, setTimeout, clearTimeout, React: ReactStub });
+  vm.runInContext(monitorSrc, context);
+  const css = context.__agySidebarMonitorHelpers.buildStylesheet();
+  for (const style of ['neon-dots', 'radar', 'spinner', 'equalizer', 'glow-bar', 'beacon']) {
+    assert.match(css, new RegExp(`html\\[data-agy-sb-style="${style}"\\]`));
+  }
+  assert.match(css, /@keyframes agy-sb-neon-dot\{/);
+  assert.match(css, /@keyframes agy-sb-radar-wave\{/);
+  assert.match(css, /@keyframes agy-sb-spin\{/);
+  assert.match(css, /@keyframes agy-sb-eq-bar\{/);
+  assert.match(css, /@keyframes agy-sb-beacon-stripe\{/);
+
+  let opts = {
+    enabled: true,
+    language: 'zh-CN',
+    sidebarRunningBeam: true,
+    sidebarRunningBeamPalette: 'neon',
+    sidebarRunningBeamStyle: 'radar',
+    sidebarRunningBeamSpeed: 120,
+    sidebarHideNativeSpinner: true,
+    sidebarRunningGroup: true
+  };
+  const monitor = context.__agySidebarMonitor({
+    document,
+    React: ReactStub,
+    adapter: {
+      runningConversations: () => [{ id: 'c-new', status: 'running', title: 'Active Task', projectName: 'Demo', updatedAtMs: 1000 }],
+      runningConversationIds: () => ['c-new', 'sub-new'],
+      subagents: () => [{ id: 'sub-new', status: 'running' }],
+      conversationDirectory: () => ({ byId: {} })
+    },
+    options: () => opts,
+    currentId: () => 'c-new',
+    sidebarBeamPreview: () => false
+  });
+
+  // Indicator-only styles bypass data-agy-sb-hide-spinner even when sidebarHideNativeSpinner is true,
+  // still mark row native spinners for custom styling, keep .pt-run-spinner rendered, and leave subtask nodes untouched.
+  for (const style of ['neon-dots', 'radar', 'spinner', 'equalizer']) {
+    opts = { ...opts, sidebarRunningBeamStyle: style, sidebarHideNativeSpinner: true };
+    monitor.sync(true);
+    assert.equal(documentElement.getAttribute('data-agy-sb-style'), style);
+    assert.equal(documentElement.getAttribute('data-agy-sb-hide-spinner'), null, `${style} must not hide its own indicator`);
+    assert.equal(spinner.getAttribute('data-agy-sb-native-spinner'), 'true', `${style} marks native spinner for styling`);
+    assert.equal(subBtn.getAttribute('data-agy-sb-subtask-active'), null, `${style} does not hide subtask spinners`);
+    const groupNodes = collectNodes(monitor.RunningGroup());
+    assert.ok(groupNodes.some(n => n.props?.className === 'pt-run-spinner'), `${style} keeps .pt-run-spinner visible`);
+  }
+
+  // Row-accent styles (glow-bar, beacon) respect sidebarHideNativeSpinner while still marking spinners when visible.
+  for (const style of ['glow-bar', 'beacon']) {
+    opts = { ...opts, sidebarRunningBeamStyle: style, sidebarHideNativeSpinner: true };
+    monitor.sync(true);
+    assert.equal(documentElement.getAttribute('data-agy-sb-style'), style);
+    assert.equal(documentElement.getAttribute('data-agy-sb-hide-spinner'), 'true');
+    assert.equal(spinner.getAttribute('data-agy-sb-native-spinner'), 'true');
+    assert.equal(subBtn.getAttribute('data-agy-sb-subtask-active'), 'true');
+    assert.equal(collectNodes(monitor.RunningGroup()).some(n => n.props?.className === 'pt-run-spinner'), false);
+
+    opts = { ...opts, sidebarRunningBeamStyle: style, sidebarHideNativeSpinner: false };
+    monitor.sync(true);
+    assert.equal(documentElement.getAttribute('data-agy-sb-hide-spinner'), null);
+    assert.equal(spinner.getAttribute('data-agy-sb-native-spinner'), 'true', `${style} still marks native spinner for upgrade when visible`);
+    assert.ok(collectNodes(monitor.RunningGroup()).some(n => n.props?.className === 'pt-run-spinner'));
+  }
+
+  monitor.dispose();
 });

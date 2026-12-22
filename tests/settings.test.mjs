@@ -285,7 +285,7 @@ test('settings persist, merge safely, and reject unknown options without changin
     store.set({ sidebarProjectLimit: 3 }); assert.equal(store.get().sidebarProjectLimit, 3);
     store.set({ sidebarProjectLimit: -1 }); assert.equal(store.get().sidebarProjectLimit, -1);
     store.set({ sidebarProjectLimit: 0 });
-    assert.deepEqual([...SIDEBAR_BEAM_STYLES], ['sweep', 'pulse-inner', 'pulse-outside']);
+    assert.deepEqual([...SIDEBAR_BEAM_STYLES], ['sweep', 'pulse-inner', 'pulse-outside', 'neon-dots', 'radar', 'spinner', 'equalizer', 'glow-bar', 'beacon']);
     assert.equal(store.get().sidebarRunningBeam, false);
     assert.equal(store.get().sidebarRunningBeamPalette, 'sync');
     assert.equal(store.get().sidebarRunningBeamStyle, 'sweep');
@@ -304,6 +304,10 @@ test('settings persist, merge safely, and reject unknown options without changin
     store.set({ sidebarRunningBeamStyle: 'pulse-outside', sidebarRunningBeamSpeed: 25 });
     assert.equal(store.get().sidebarRunningBeamStyle, 'pulse-outside');
     assert.equal(store.get().sidebarRunningBeamSpeed, 25);
+    for (const style of ['neon-dots', 'radar', 'spinner', 'equalizer', 'glow-bar', 'beacon']) {
+      store.set({ sidebarRunningBeamStyle: style });
+      assert.equal(store.get().sidebarRunningBeamStyle, style);
+    }
     store.set({ sidebarRunningBeamSpeed: 200 });
     assert.equal(store.get().sidebarRunningBeamSpeed, 200);
     store.set({ sidebarRunningBeam: false, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'sweep', sidebarRunningBeamSpeed: 100, sidebarHideNativeSpinner: true, sidebarRunningGroup: false, sidebarRunningGroupKeepUnread: false });

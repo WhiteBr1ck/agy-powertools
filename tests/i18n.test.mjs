@@ -425,6 +425,12 @@ test('Traditional Chinese (zh-TW) uses Taiwan IT terminology, converts UI string
   assert.equal(toZhTw('智能体每次运行时应执行什么任务？'), '智能體每次執行時應執行什麼任務？');
   assert.equal(toZhTw('内发光脉冲'), '內發光脈衝');
   assert.equal(toZhTw('外光晕脉冲'), '外光暈脈衝');
+  assert.equal(toZhTw('荧光霓虹四点'), '螢光霓虹四點');
+  assert.equal(toZhTw('雷达脉冲光环'), '雷達脈衝光環');
+  assert.equal(toZhTw('炫彩旋转光圈'), '炫彩旋轉光圈');
+  assert.equal(toZhTw('三柱律动音浪'), '三柱律動音浪');
+  assert.equal(toZhTw('整行发光条'), '整行發光條');
+  assert.equal(toZhTw('动态警报条'), '動態警報條');
   assert.equal(toZhTw('无缝切换渐变红色动画，悬停查看，通过拖拽置顶'), '無縫切換漸變紅色動畫，懸停查看，透過拖曳置頂');
   assert.equal(toZhTw('21小时53分18秒'), '21小時53分18秒');
   assert.equal(toZhTw('Token 计数单位：K / M / B（国际通用）或 万 / 亿（中文计数）'), 'Token 計數單位：K / M / B（國際通用）或 萬 / 億（中文計數）');
@@ -995,7 +1001,7 @@ test('every pack covers the native catalog, static UI calls, and sidebar menus',
     for (const key of keys) if (key && !/[\u3400-\u9fff]/u.test(key)) assert.ok((pack.entries[key] || pack.uiEntries[key])?.trim(), `${lang}: ${key}`);
     assert.ok(pack.uiEntries[mismatchToastEn]?.trim(), `${lang}: missing Issue #97 mismatch toast`);
     assert.doesNotMatch(pack.uiEntries[mismatchToastEn], /[\u00b7\u2022\u2027\u30fb]/u, `${lang}: forbidden dot in Issue #97 toast`);
-    for (const beamKey of ['Inner pulse', 'Outer pulse', 'Choose from bottom sweep, inner pulse, or outer pulse glow.']) {
+    for (const beamKey of ['Inner pulse', 'Outer pulse', 'Choose from bottom sweep, inner pulse, or outer pulse glow.', 'Neon dots', 'Radar pulse', 'Neon spinner', 'Equalizer bars', 'Row glow bar', 'Beacon stripe', 'Choose a border beam or running indicator animation style for active sidebar chats.']) {
       assert.ok(pack.uiEntries[beamKey]?.trim(), `${lang}: missing beam style key ${beamKey}`);
       assert.doesNotMatch(pack.uiEntries[beamKey], /[\u00b7\u2022\u2027\u30fb]|Pulse Inner|Pulse Outside/u, `${lang}: invalid beam style translation for ${beamKey}`);
     }
