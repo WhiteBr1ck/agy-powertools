@@ -296,7 +296,7 @@ sh ./install.sh
 | 输入框意图预测 | 关闭 | 空闲且输入框为空时在行内提示下一步续写，按 `Tab` 采纳 |
 | 输入框提示词增强 (Beta) | 关闭 | 默认 `Alt+Shift+E`（支持自定义快捷键）结合项目上下文原位改写草稿并支持一键还原 |
 | 子智能体 (Powertools) | 关闭 | 通过官方 MCP 将本地代码库任务委派给本机 Codex、Claude Code CLI (Beta) 或自定义模型 |
-| 自定义供应商与模型选择 | - | 管理 OpenAI、OpenAI Responses、Anthropic 与 Gemini 供应商，支持自定义请求头，统一多列分配各功能模型 |
+| 自定义供应商与模型选择 | - | 管理 OpenAI、OpenAI Responses、Anthropic 与 Gemini 供应商，统一多列分配各功能模型 |
 
 ### 环境变量与文件路径
 

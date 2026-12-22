@@ -8417,3 +8417,32 @@ test('ai provider store persists custom headers, preserves them on partial updat
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('sensitive custom header values are redacted from upstream HTTP error text while benign header values stay intact', async () => {
+  const fetcher = async () => new Response(
+    JSON.stringify({ error: { message: 'Rejected Token custom-secret-999 and x-auth-token val-secret-777 for tenant acme-corp' } }),
+    { status: 401, headers: { 'content-type': 'application/json' } }
+  );
+  await assert.rejects(
+    () => completeText({
+      provider: 'openai',
+      baseUrl: 'https://relay.example/v1',
+      apiKey: 'sk-primary-1234',
+      model: 'm',
+      prompt: 'hi',
+      headers: {
+        Authorization: 'Token custom-secret-999',
+        'X-Auth-Token': 'val-secret-777',
+        'X-Tenant': 'acme-corp'
+      },
+      fetcher
+    }),
+    err => {
+      assert.equal(err.message.includes('custom-secret-999'), false);
+      assert.equal(err.message.includes('val-secret-777'), false);
+      assert.equal(err.message.includes('[REDACTED]'), true);
+      assert.equal(err.message.includes('acme-corp'), true);
+      return true;
+    }
+  );
+});

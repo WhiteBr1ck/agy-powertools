@@ -296,7 +296,7 @@ All options apply live across the 6 categorized tabs in **Powertools -> Settings
 | Composer intent prediction | Off | Inline `Tab` follow-up suggestions in idle empty composers |
 | Composer prompt enhancer (Beta) | Off | `Alt+Shift+E` (customizable hotkey) in-place draft rewrite using workspace context with one-click restore |
 | Subagents (Powertools) | Off | Delegates local repository tasks via MCP to local Codex, Claude Code CLI (Beta), or custom models |
-| Custom providers & model picker | - | Configure OpenAI, OpenAI Responses, Anthropic, and Gemini providers with custom request headers and unified multi-column selection |
+| Custom providers & model picker | - | Configure OpenAI, OpenAI Responses, Anthropic, and Gemini providers with unified multi-column selection |
 
 ### Environment variables & paths
 
