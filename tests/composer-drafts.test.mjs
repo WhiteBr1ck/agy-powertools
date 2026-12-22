@@ -367,6 +367,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
   const winListeners = new Map();
   const timeouts = new Map();
   const messages = new Map();
+  const menuNodes = [];
   let nextTimerId = 1;
   let routePath = startRoute;
   let interval;
@@ -381,10 +382,15 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
 
   function makeComposer(text = '') {
     const listeners = new Set();
+    const attrs = new Map();
     const editor = {
       nodeType: 1,
       isConnected: true,
       textContent: text,
+      attrs,
+      getAttribute(name) { return attrs.get(name) ?? null; },
+      setAttribute(name, value) { attrs.set(name, String(value)); },
+      removeAttribute(name) { attrs.delete(name); },
       get innerText() { return this.textContent; },
       contains(node) { return node === this; },
       closest(sel) { return sel.includes('.surface-composer-card') ? card : null; }
@@ -475,6 +481,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
         querySelectorAll(sel) {
           if (sel === '.surface-composer-card') return [composer.card];
           if (sel === '[data-testid="user-input-step"]') return [...messages.keys()];
+          if (sel.includes('[role="listbox"]')) return [...menuNodes];
           return [];
         },
         addEventListener: (...args) => addListener(docListeners, ...args)
@@ -565,7 +572,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
   }
 
   return {
-    boot, update, fire, send, runTimer, renderMessage, storage, disk, docListeners, rpcCalls,
+    boot, update, fire, send, runTimer, renderMessage, storage, disk, docListeners, rpcCalls, menuNodes,
     get adapter() { return ctx.__agyNativeAdapter; },
     get composer() { return composer; },
     get sendCount() { return sendCount; },
@@ -1061,4 +1068,70 @@ test('Issue #606: composerMessageText export, mention/multiline normalization, s
   assert.equal(ui2.diskText('conv:conv-a'), undefined);
   assert.equal(ui2.composer.card.notice, undefined);
   assert.equal(ui2.composer.editor.textContent, '');
+});
+
+test('Issue #797: slash-command completion menus and bare slash commands do not stage unconfirmed drafts while parameterized commands stay protected', async t => {
+  // Scenario A1: aria-activedescendant completion menu open + Enter + clear -> no unconfirmed draft / notice
+  const uiA1 = createDraftHarness(t);
+  uiA1.boot({ withService: false });
+  uiA1.update('/com');
+  uiA1.composer.editor.setAttribute('aria-activedescendant', 'slash-option-0');
+  uiA1.fire('keydown', { key: 'Enter' });
+  uiA1.composer.editor.removeAttribute('aria-activedescendant');
+  uiA1.update('');
+  await uiA1.refresh();
+  uiA1.advance(120001);
+  await uiA1.refresh();
+  assert.equal(uiA1.disk.list()['conv:conv-a'], undefined);
+  assert.equal(uiA1.localText('conv:conv-a'), undefined);
+  assert.equal(uiA1.composer.card.notice, undefined);
+
+  // Scenario A2: visible [role="listbox"] with [role="option"] open + Enter + clear -> no unconfirmed draft / notice
+  const uiA2 = createDraftHarness(t);
+  uiA2.boot({ withService: false });
+  uiA2.update('/com');
+  uiA2.menuNodes.push({
+    isConnected: true,
+    hidden: false,
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    closest: () => null,
+    getClientRects: () => [{ width: 200, height: 120 }],
+    querySelector: sel => (sel.includes('[role="option"]') ? { nodeType: 1 } : null)
+  });
+  uiA2.fire('keydown', { key: 'Enter' });
+  uiA2.menuNodes.length = 0;
+  uiA2.update('');
+  await uiA2.refresh();
+  uiA2.advance(120001);
+  await uiA2.refresh();
+  assert.equal(uiA2.disk.list()['conv:conv-a'], undefined);
+  assert.equal(uiA2.localText('conv:conv-a'), undefined);
+  assert.equal(uiA2.composer.card.notice, undefined);
+
+  // Scenario B: bare slash command /compact without menu + Enter + clear -> no unconfirmed draft / notice
+  const uiB = createDraftHarness(t);
+  uiB.boot({ withService: false });
+  uiB.update('/compact');
+  uiB.fire('keydown', { key: 'Enter' });
+  uiB.update('');
+  await uiB.refresh();
+  uiB.advance(120001);
+  await uiB.refresh();
+  assert.equal(uiB.disk.list()['conv:conv-a'], undefined);
+  assert.equal(uiB.localText('conv:conv-a'), undefined);
+  assert.equal(uiB.composer.card.notice, undefined);
+
+  // Scenario C (regression guard): parameterized slash command /plan ... still keeps unconfirmed draft protection
+  const uiC = createDraftHarness(t);
+  uiC.boot({ withService: false });
+  uiC.update('/plan migrate auth middleware');
+  uiC.fire('keydown', { key: 'Enter' });
+  uiC.update('');
+  await uiC.refresh();
+  uiC.advance(120001);
+  await uiC.refresh();
+  assert.equal(uiC.disk.list()['conv:conv-a']?.text, '/plan migrate auth middleware');
+  assert.equal(uiC.disk.list()['conv:conv-a']?.unconfirmed, true);
+  assert.match(uiC.composer.card.notice?.textContent || '', /无法确认/);
 });
