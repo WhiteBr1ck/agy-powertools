@@ -478,3 +478,145 @@ test('startNativeIntegration ingests Remote Control trajectory for state, rev ca
   assert.equal(subStats.items[RC_SUB_ID].contextWindow.usedTokens, 12000);
   assert.equal(subStats.items[RC_SUB_ID].telemetry.outputTokens, 350);
 });
+
+test('native-client fits huge long Remote Control trajectories under the 512KB host binding budget without losing telemetry or progress', () => {
+  const summaries = {
+    [RC_ID]: {
+      status: 1,
+      stepCount: 900,
+      lastModifiedTime: { seconds: 1797159999n }
+    }
+  };
+  const bigText = 'x'.repeat(5000);
+  const stepsInSlice = [];
+  const generatorMetadatasInSlice = [];
+  const tBase = 1797150000n;
+  for (let turn = 0; turn < 180; turn++) {
+    const baseIdx = turn * 4;
+    stepsInSlice.push(
+      {
+        type: 14,
+        status: 3,
+        metadata: { createdAt: { seconds: tBase + BigInt(turn * 10), nanos: 0 }, sourceTrajectoryStepInfo: { stepIndex: baseIdx } },
+        step: { case: 'userInput', value: { userResponse: `Turn ${turn}: ${bigText}` } }
+      },
+      {
+        type: 15,
+        status: 3,
+        metadata: {
+          createdAt: { seconds: tBase + BigInt(turn * 10 + 1), nanos: 0 },
+          viewableAt: { seconds: tBase + BigInt(turn * 10 + 2), nanos: 0 },
+          finishedGeneratingAt: { seconds: tBase + BigInt(turn * 10 + 4), nanos: 0 },
+          completedAt: { seconds: tBase + BigInt(turn * 10 + 4), nanos: 0 },
+          generatorModel: 1532,
+          sourceTrajectoryStepInfo: { stepIndex: baseIdx + 1 }
+        },
+        step: {
+          case: 'plannerResponse',
+          value: {
+            response: `Answer ${turn}: ${bigText}`,
+            toolCalls: [
+              { id: `w-${turn}`, name: 'write_file', argumentsJson: JSON.stringify({ Path: `/srv/repo/file_${turn}.py`, Content: bigText }) },
+              ...(turn === 179 ? [{ id: 'steps-final', name: 'update_steps', argumentsJson: JSON.stringify({ steps: [{ title: 'Keep long RC telemetry alive', status: 'done' }] }) }] : [])
+            ]
+          }
+        }
+      },
+      {
+        type: 3,
+        status: 3,
+        metadata: {
+          toolCall: { id: `w-${turn}`, name: 'write_file' },
+          toolSummary: `Wrote file_${turn}.py`,
+          startedAt: { seconds: tBase + BigInt(turn * 10 + 4), nanos: 0 },
+          completedAt: { seconds: tBase + BigInt(turn * 10 + 5), nanos: 0 },
+          sourceTrajectoryStepInfo: { stepIndex: baseIdx + 2 }
+        },
+        step: { case: 'generic', value: {} }
+      }
+    );
+    generatorMetadatasInSlice.push({
+      executionId: `ex-${turn}`,
+      stepIndices: [baseIdx + 1, baseIdx + 2],
+      metadata: {
+        case: 'chatModel',
+        value: {
+          model: 1532,
+          modelDisplayName: 'Gemini Neon (High)',
+          responseModel: 'gemini-4-neon-high',
+          retries: 0,
+          retryInfos: [],
+          customMetadata: { request_id: `req-long-${turn}` },
+          usage: {
+            model: 1532,
+            inputTokens: 1000n,
+            cacheReadTokens: BigInt(9000 + turn * 500),
+            outputTokens: 200n,
+            thinkingOutputTokens: 50n,
+            responseOutputTokens: 150n,
+            apiProvider: 24
+          },
+          chatStartMetadata: {
+            contextWindowMetadata: {
+              estimatedTokensUsed: BigInt(10000 + turn * 500),
+              maxContextTokens: 1000000n,
+              tokenBreakdown: { groups: [{ name: 'Messages', estimatedTokens: BigInt(10000 + turn * 500), items: [] }] }
+            }
+          },
+          timeToFirstToken: { seconds: 1n, nanos: 0 },
+          streamingDuration: { seconds: 2n, nanos: 0 }
+        }
+      }
+    });
+  }
+
+  let emitState;
+  const service = {
+    forkConversation: async () => ({}),
+    createAgentStateProviderForConvo() {
+      let current = null;
+      const listeners = new Set();
+      emitState = st => { current = st; for (const fn of listeners) fn(st); };
+      return {
+        getState: () => current,
+        onDidChange: fn => { listeners.add(fn); return { dispose: () => listeners.delete(fn) }; },
+        dispose() { listeners.clear(); }
+      };
+    }
+  };
+  const reduxStore = { getState: () => ({ trajectorySummaries: { summaries }, projects: { projects: {} } }), dispatch() {} };
+  const rootEl = {
+    '__reactFiber$rc': {
+      tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } },
+      return: { tag: 10, type: {}, memoizedProps: { value: service }, return: null }
+    }
+  };
+  const ctx = vm.createContext({
+    location: { pathname: `/c/${RC_ID}`, search: '' },
+    document: { querySelector: () => rootEl, querySelectorAll: () => [] },
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(clientSrc, ctx);
+  const adapter = ctx.__agyNativeAdapter;
+
+  adapter.ensureRemoteTrajectory(RC_ID);
+  emitState({ status: 1, trajectorySlice: { stepsSlice: { startIndex: 0 }, stepsInSlice, generatorMetadatasInSlice } });
+  const snap = adapter.ensureRemoteTrajectory(RC_ID);
+  assert.ok(snap?.data, 'expected serialized remote trajectory snapshot');
+
+  const serializedLen = JSON.stringify({ id: 1, method: 'state', conversationId: RC_ID, remoteTrajectory: { rev: snap.rev, data: snap.data } }).length;
+  assert.ok(serializedLen <= 524288, `expected RPC payload <= 524288 chars, got ${serializedLen}`);
+
+  const parsed = parseRemoteTrajectorySession(RC_ID, snap.data);
+  assert.equal(parsed.turns.length, 180);
+  assert.equal(parsed.telemetry.requestCount, 180);
+  assert.equal(parsed.telemetry.outputTokens, 180 * 200);
+  assert.equal(parsed.telemetry.cacheReadTokens, 180 * 9000 + (179 * 180 / 2) * 500);
+  assert.equal(parsed.contextWindow.usedTokens, 10000 + 179 * 500);
+  assert.equal(parsed.contextWindow.maxTokens, 1000000);
+  assert.equal(parsed.progress.tasks.length, 1);
+  assert.equal(parsed.progress.tasks[0].title, 'Keep long RC telemetry alive');
+
+  adapter.dispose();
+});
