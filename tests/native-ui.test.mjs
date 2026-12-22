@@ -8742,6 +8742,17 @@ test('mountBetaAi scopes isTurnRunning to the current conversation so background
     execByConv['conv-idle'] = { conversationId: 'conv-bg', status: 2 };
     p.context.location.pathname = '/c/conv-idle';
     assert.equal(mountedArgs.isTurnRunning(), false, 'execution state from another conversation should be ignored');
+
+    // Running only a Side Question must not mark the main composer turn as running.
+    execByConv['conv-sq-only'] = {
+      conversationId: 'conv-sq-only',
+      status: 1,
+      notFullyIdle: true,
+      hasOnlySideQuestions: true,
+      activeSubagents: [{ id: 'sq-1', isSideQuestion: true }]
+    };
+    p.context.location.pathname = '/c/conv-sq-only';
+    assert.equal(mountedArgs.isTurnRunning(), false, 'side-question-only activity must not lock the main composer');
   } finally {
     p.context.__agyPowertools.dispose();
   }

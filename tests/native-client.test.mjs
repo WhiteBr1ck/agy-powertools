@@ -3182,3 +3182,164 @@ test('collectActiveChildren, runningConversationIds, and activeChildStatusMap fi
 
   adapter.dispose();
 });
+
+test('Issue #793: sideQuestionSurface/sideQuestionTurns preserve global fiber(), isolate parent agentState, and truncate turns safely', () => {
+  const longBody = `${'A'.repeat(900)}${'M'.repeat(1200)}${'Z'.repeat(2100)}`;
+  const sideState = {
+    conversationId: 'sq-client-1',
+    status: 1,
+    turns: [{ startStepIndex: 0 }, { startStepIndex: 2 }],
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: { items: [{ chunk: { case: 'text', value: 'First side question' } }] } } },
+        { step: { case: 'plannerResponse', value: { modifiedResponse: 'First side answer' } } },
+        { step: { case: 'userInput', value: { items: [{ chunk: { case: 'text', value: 'Second side question' } }] } } },
+        { step: { case: 'plannerResponse', value: { response: longBody } } },
+        { step: { case: 'notifyUser', value: { message: 'Tail notification' } } }
+      ]
+    }
+  };
+  const parentState = {
+    conversationId: 'main-conv-1',
+    status: 2,
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: { items: [{ chunk: { case: 'text', value: 'PARENT SECRET TURN' } }] } } },
+        { step: { case: 'plannerResponse', value: { response: 'PARENT SECRET REPLY' } } }
+      ]
+    }
+  };
+  let sideReduxRunning = false;
+  const reduxStore = {
+    getState: () => ({
+      trajectorySummaries: {
+        summaries: {
+          'main-conv-1': { status: 2 },
+          'sq-client-1': { status: 1, isSideQuestion: true, parentCascadeId: 'main-conv-1', stepCount: 5 }
+        }
+      },
+      sideQuestion: {
+        states: {
+          'main-conv-1': { cascadeId: 'sq-client-1', status: sideReduxRunning ? 2 : 1 }
+        }
+      }
+    }),
+    dispatch() {}
+  };
+
+  // Outer main conversation fiber carrying parent active agentState and isRunning=true.
+  const storeFiber = {
+    tag: 10,
+    type: {},
+    memoizedProps: { value: { store: reduxStore } },
+    return: null
+  };
+  const mainFiber = {
+    tag: 10,
+    type: {},
+    memoizedProps: {
+      cascadeId: 'main-conv-1',
+      isRunning: true,
+      value: { cascadeContext: { cascadeId: 'main-conv-1', state: { agentStateProvider: { getState: () => parentState } } } }
+    },
+    return: storeFiber
+  };
+
+  // 1) Side question composer where fiber lives on parentElement (not the leaf editor itself).
+  const sideFiber = {
+    tag: 10,
+    type: {},
+    memoizedProps: {
+      isSideQuestion: true,
+      parentCascadeId: 'main-conv-1',
+      cascadeId: 'sq-client-1',
+      value: { cascadeContext: { state: { agentStateProvider: { getState: () => sideState } } } }
+    },
+    return: mainFiber
+  };
+  const sideContainer = {
+    '__reactFiber$sq': sideFiber,
+    parentElement: null,
+    getAttribute: attr => (attr === 'data-cascade-id' ? 'sq-client-1' : null),
+    closest(sel) { return sel.includes('side-question-tab-conversation') ? this : null; }
+  };
+  const sideLeafWithoutFiber = {
+    parentElement: sideContainer,
+    closest(sel) { return sideContainer.closest(sel); }
+  };
+
+  // 2) Side question mounted inside main conversation with NO own agentState yet: must NOT adopt parentState or parent isRunning.
+  const emptySideFiber = {
+    tag: 10,
+    type: {},
+    memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv-1', cascadeId: 'sq-empty-2' },
+    return: mainFiber
+  };
+  const emptySideEl = {
+    '__reactFiber$sq': emptySideFiber,
+    parentElement: null,
+    closest(sel) { return sel.includes('side-question-tab-conversation') ? this : null; }
+  };
+
+  // 3) Regular main composer: sideQuestionSurface/sideQuestionTurns must return null.
+  const mainComposerEl = {
+    '__reactFiber$sq': mainFiber,
+    parentElement: null,
+    closest() { return null; }
+  };
+
+  const context = vm.createContext({
+    location: { pathname: '/c/main-conv-1' },
+    document: { querySelector: () => mainComposerEl, querySelectorAll: () => [] }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  // Global fiber() contract MUST remain unchanged (no parentElement climbing).
+  assert.equal(adapter.fiber(sideLeafWithoutFiber), undefined, 'Global fiber() must not walk parentElement');
+  assert.equal(adapter.fiber(sideContainer), sideFiber);
+
+  // Side question surface resolves via local parent fiber walk and honors Redux running transitions.
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sideLeafWithoutFiber))), {
+    isSideQuestion: true,
+    conversationId: 'sq-client-1',
+    parentId: 'main-conv-1',
+    running: false
+  });
+  sideReduxRunning = true;
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sideLeafWithoutFiber))), {
+    isSideQuestion: true,
+    conversationId: 'sq-client-1',
+    parentId: 'main-conv-1',
+    running: true
+  });
+  sideReduxRunning = false;
+
+  // sideQuestionTurns extracts userInput, plannerResponse, notifyUser and truncates long responses head+tail.
+  const turnsRes = JSON.parse(JSON.stringify(adapter.sideQuestionTurns(sideLeafWithoutFiber)));
+  assert.equal(turnsRes.stepCount, 5);
+  assert.equal(turnsRes.turns.length, 2);
+  assert.deepEqual(turnsRes.turns[0], { user: 'First side question', assistant: 'First side answer' });
+  assert.equal(turnsRes.turns[1].user, 'Second side question');
+  assert.ok(turnsRes.turns[1].assistant.startsWith('A'.repeat(20)));
+  assert.ok(turnsRes.turns[1].assistant.includes('\n...\n'));
+  assert.ok(turnsRes.turns[1].assistant.endsWith('Tail notification'));
+  assert.ok(turnsRes.turns[1].assistant.length <= 2420);
+
+  // Side question without own agentState must NEVER inherit parent's running state or turns.
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(emptySideEl))), {
+    isSideQuestion: true,
+    conversationId: 'sq-empty-2',
+    parentId: 'main-conv-1',
+    running: false
+  });
+  const emptyTurnsRes = JSON.parse(JSON.stringify(adapter.sideQuestionTurns(emptySideEl)));
+  assert.deepEqual(emptyTurnsRes, { turns: [], stepCount: 0 });
+
+  // Main composer returns null for both side-question helpers.
+  assert.equal(adapter.sideQuestionSurface(mainComposerEl), null);
+  assert.equal(adapter.sideQuestionTurns(mainComposerEl), null);
+
+  adapter.dispose();
+});
+
