@@ -1418,6 +1418,82 @@ test('parseModelRef, formatModelRef, and createAiProvidersStore manage CRUD, val
   }
 });
 
+test('provider store accepts API keys up to 8192 chars and warns without leaking secrets on skipped entries (#801)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-provider-key-limit-'));
+  const origWarn = console.warn;
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const store = createAiProvidersStore(dir);
+    const key1024 = 'eyJ' + 'a'.repeat(1021);
+    const key8192 = 'sk-' + 'b'.repeat(8189);
+    const key8193 = 'sk-' + 'c'.repeat(8190);
+
+    const saved1024 = store.upsert({
+      name: 'JWT Gateway',
+      protocol: 'openai',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: key1024
+    });
+    assert.equal(saved1024.ok, true);
+    assert.equal(saved1024.provider.apiKey.length, 1024);
+
+    const saved8192 = store.upsert({
+      name: 'Max Key Gateway',
+      protocol: 'openai',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: key8192
+    });
+    assert.equal(saved8192.ok, true);
+    assert.equal(saved8192.provider.apiKey.length, 8192);
+
+    const reloaded = createAiProvidersStore(dir);
+    assert.equal(reloaded.get(saved1024.provider.id)?.apiKey, key1024);
+    assert.equal(reloaded.get(saved8192.provider.id)?.apiKey, key8192);
+
+    const rejected = reloaded.upsert({
+      name: 'Too Long Gateway',
+      protocol: 'openai',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: key8193
+    });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.code, 'invalid-api-key');
+    assert.match(rejected.error, /8192/);
+
+    // Hand-write an entry with a 9000-char secret key and confirm it is skipped with one redacted warning
+    const secretMarker = 'SECRET_JWT_PAYLOAD_DO_NOT_LOG';
+    const oversizedKey = `${secretMarker}_${'x'.repeat(9000 - secretMarker.length - 1)}`;
+    const filePath = join(dir, 'ai-providers.json');
+    const existing = JSON.parse(readFileSync(filePath, 'utf8'));
+    existing.providers.push({
+      id: 'prov_oversized',
+      name: 'Legacy Oversized',
+      protocol: 'openai',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: oversizedKey,
+      models: ['gpt-4o-mini'],
+      createdAt: 1,
+      updatedAt: 1
+    });
+    writeFileSync(filePath, JSON.stringify(existing, null, 2));
+
+    const warnStore = createAiProvidersStore(dir);
+    const firstList = warnStore.list();
+    const secondList = warnStore.list();
+    assert.equal(firstList.some(p => p.id === 'prov_oversized'), false);
+    assert.equal(secondList.some(p => p.id === 'prov_oversized'), false);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /prov_oversized/);
+    assert.match(warnings[0], /api-key-too-long/);
+    assert.equal(warnings[0].includes(secretMarker), false);
+    assert.equal(warnings[0].includes(oversizedKey.slice(0, 16)), false);
+  } finally {
+    console.warn = origWarn;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('provider model metadata survives reload and is scoped to model IDs and endpoint identity', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-provider-meta-'));
   try {

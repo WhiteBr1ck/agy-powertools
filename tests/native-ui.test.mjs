@@ -9062,6 +9062,7 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   assert.ok(findById(tree, 'agy-provider-proto-gemini'));
   assert.equal(findById(tree, 'agy-provider-proto-ollama'), null);
   assert.equal(findById(tree, 'agy-provider-api-key').props.type, 'password');
+  assert.equal(findById(tree, 'agy-provider-api-key').props.maxLength, 8192);
   findById(tree, 'agy-provider-key-toggle').props.onClick();
   tree = renderTree(React.createElement(panels.Settings));
   assert.equal(findById(tree, 'agy-provider-api-key').props.type, 'text');
