@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -318,6 +318,12 @@ sh ./install.sh
 
 ## 更新日志
 
+### v2.20.18
+
+**问题修复**
+- **compat** 适配 Antigravity 2.43.0 的设置项结构变更，修复升级后触发兼容保护导致插件无法加载的问题 (#817, #819, PR #812)
+- **i18n** 适配 Antigravity 2.42+ / 2.43.0 官方多语言界面下的侧栏分组样式同步、右键菜单、仅复制最终回答、会话状态读取及土耳其语耗时标签识别 (PR #821)
+
 ### v2.20.17
 
 **问题修复**
@@ -338,13 +344,13 @@ sh ./install.sh
 - **intent** 提高 Gemini 推理模型在输入框意图预测中的输出上限，修复思考消耗完额度导致返回空建议的问题 (#795, PR #796)
 - **macos** 通过应用标识符识别改名或重打包的 Antigravity.app，不再仅按文件名匹配 (PR #786)
 
+<details>
+<summary>v2.20.15 / v2.20.0</summary>
+
 ### v2.20.15
 
 **问题修复**
 - **codex** 修复 Codex 外部子智能体修改文件时面板显示 `(+0 -0)` 的问题，改为从本地会话记录还原真实增删行数与改动差异；无法获取行数时显示操作类型，不再误报 `(+0 -0)`
-
-<details>
-<summary>v2.20.14 / v2.20.0</summary>
 
 ### v2.20.14
 
