@@ -205,7 +205,7 @@ export const TOOLS = [
         images: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Optional local image file paths to attach via Codex --image (Native Codex targets only).'
+          description: 'Optional local image file paths (PNG, JPEG, WebP, GIF up to 5MB each) to attach. Supported for Native Codex, Claude Code, Direct-API vision models, and companion adapters that declare image capability.'
         },
         ephemeral: {
           type: 'boolean',
@@ -262,7 +262,7 @@ export const TOOLS = [
         images: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Optional local image file paths to attach via Codex --image (Native Codex targets only).'
+          description: 'Optional local image file paths (PNG, JPEG, WebP, GIF up to 5MB each) to attach. Supported for Native Codex, Claude Code, Direct-API vision models, and companion adapters that declare image capability.'
         },
         ephemeral: {
           type: 'boolean',

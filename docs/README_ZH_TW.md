@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -327,11 +327,27 @@ sh ./install.sh
 
 ## 更新日誌
 
+### v2.21.0-beta.23
+
+**問題修復**
+- **compat** 適配 Antigravity 2.43.0 的設定列結構變更，修復升級後觸發相容保護導致外掛無法載入的問題 (#817, #819, PR #812)
+- **i18n** 適配 Antigravity 2.42+ / 2.43.0 官方多語系介面下的側邊欄分組樣式同步、右鍵選單、僅複製最終回答、對話狀態讀取與土耳其語耗時標籤辨識 (PR #821)
+- **subagents** 修復 macOS 下工作區位於符號連結目錄時外部子代理相對路徑圖片驗證誤報的問題
+
+### v2.21.0-beta.22
+
+**新功能**
+- **subagents** 外部子代理支援跨後端附帶圖片（涵蓋 Native Codex、Claude Code、自訂供應商視覺模型與宣告支援圖片的伴生配接器），自動辨識模型視覺能力並在純文字模型或不支援的配接器上清楚提示
+- **subagents** 子代理側邊欄與全螢幕面板輸入框支援選圖、貼上截圖與拖曳圖片續問（單張不超過 5 MB，單次最多 4 張），歷史訊息回顯圖片縮圖並支援點擊檢視大圖
+
 ### v2.21.0-beta.21
 
 **問題修復**
 - **overview** 修復重新整理帳號額度時概覽頁「本輪每週額度內用量」短暫閃動、在當天統計與整週統計之間來回切換的問題
 - **quota** 自動修復先前受短暫 100% 異常波動影響而被誤鎖在週期中途的每週額度紀錄，無需手動清理即可恢復完整本輪每週統計並保留既有消耗曲線
+
+<details>
+<summary>v2.21.0-beta.20 / v2.20.0</summary>
 
 ### v2.21.0-beta.20
 
@@ -355,9 +371,6 @@ sh ./install.sh
 
 **問題修復**
 - **codex** 修復 Codex 外部子智慧體修改檔案時面板顯示 `(+0 -0)` 的問題，改為從本機對話紀錄還原真實增刪行數與變更差異；無法取得行數時顯示操作類型，不再誤報 `(+0 -0)`
-
-<details>
-<summary>v2.21.0-beta.18 / v2.20.0</summary>
 
 ### v2.21.0-beta.18
 

@@ -201,17 +201,28 @@ test('external_worker_run honors explicit Direct API step limits and renders unl
   }
 });
 
-test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block resuming ephemeral sessions, and reject images on Direct-API targets', async t => {
+test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block resuming ephemeral sessions, and enforce explicit model imageInput metadata', async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-307-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const imgPath = join(dataDir, 'ui.png');
   writeFileSync(imgPath, 'pngdata');
+  const validPngPath = join(dataDir, 'valid.png');
+  writeFileSync(validPngPath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
   writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
   writeFileSync(join(dataDir, 'ai-providers.json'), JSON.stringify({
-    providers: [{ id: 'p1', name: 'Direct', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', models: ['gpt-test'] }]
+    providers: [{
+      id: 'p1',
+      name: 'Direct',
+      protocol: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      models: ['gpt-test', 'text-only'],
+      modelMeta: { 'text-only': { imageInput: false } }
+    }]
   }));
 
   const calls = [];
+  const directCalls = [];
   const service = createExternalAgentService({
     dataDir,
     listCodexModelsFn: async () => ({ available: true, path: 'fake-codex', defaultModel: 'gpt-test', models: [] }),
@@ -225,6 +236,10 @@ test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block r
         ...(options.ephemeral ? { ephemeral: true, resumable: false } : {}),
         durationMs: 1
       };
+    },
+    completeAgentTurnFn: async opts => {
+      directCalls.push(opts);
+      return { ok: true, text: 'Direct saw image', thinking: '', toolCalls: [], usage: { inputTokens: 12, outputTokens: 6 } };
     }
   });
   const mcp = createExternalAgentMcpServer({ service, dataDir });
@@ -268,14 +283,32 @@ test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block r
   assert.equal(resumePayload.ok, false);
   assert.equal(resumePayload.code, 'ephemeral-session-not-resumable');
 
-  // 3. Direct-API target rejects images with a clear coded error
-  const apiImgRes = await mcp.handleToolCall({
+  // 3. Direct-API target forwards valid PNG when vision metadata is unknown, rejects corrupt PNG, and rejects models explicitly marked imageInput: false
+  const apiValidRes = await mcp.handleToolCall({
+    name: 'external_ask',
+    arguments: { target: 'p1::gpt-test', prompt: 'check', images: [validPngPath] }
+  });
+  const apiValidPayload = JSON.parse(apiValidRes.content[0].text);
+  assert.equal(apiValidPayload.ok, true);
+  assert.equal(directCalls.length, 1);
+  assert.equal(directCalls[0].messages[0].images.length, 1);
+  assert.equal(directCalls[0].messages[0].images[0].mimeType, 'image/png');
+
+  const apiCorruptRes = await mcp.handleToolCall({
     name: 'external_ask',
     arguments: { target: 'p1::gpt-test', prompt: 'check', images: [imgPath] }
   });
-  const apiImgPayload = JSON.parse(apiImgRes.content[0].text);
-  assert.equal(apiImgPayload.ok, false);
-  assert.equal(apiImgPayload.code, 'unsupported-images');
+  const apiCorruptPayload = JSON.parse(apiCorruptRes.content[0].text);
+  assert.equal(apiCorruptPayload.ok, false);
+  assert.equal(apiCorruptPayload.code, 'invalid-image');
+
+  const apiTextOnlyRes = await mcp.handleToolCall({
+    name: 'external_ask',
+    arguments: { target: 'p1::text-only', prompt: 'check', images: [validPngPath] }
+  });
+  const apiTextOnlyPayload = JSON.parse(apiTextOnlyRes.content[0].text);
+  assert.equal(apiTextOnlyPayload.ok, false);
+  assert.equal(apiTextOnlyPayload.code, 'unsupported-images');
 });
 
 test('Issue #422: MCP server exposes lock guidance and enforces configured target and effort unless override is enabled', async t => {

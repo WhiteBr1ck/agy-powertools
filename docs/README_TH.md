@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -327,11 +327,27 @@ sh ./install.sh
 
 ## บันทึกการเปลี่ยนแปลง
 
+### v2.21.0-beta.23
+
+**แก้ไขบั๊ก**
+- **compat** รองรับโครงสร้างแถวการตั้งค่าใหม่ใน Antigravity 2.43.0 แก้ปัญหาระบบป้องกันความเข้ากันได้บล็อกการโหลดปลั๊กอินหลังอัปเดต (#817, #819, PR #812)
+- **i18n** รองรับอินเทอร์เฟซหลายภาษาอย่างเป็นทางการของ Antigravity 2.42+ / 2.43.0 สำหรับการจัดรูปแบบกลุ่มแถบด้านข้าง เมนูคลิกขวา การคัดลอกเฉพาะคำตอบสุดท้าย การอ่านสถานะสด และการจับคู่ป้ายเวลาภาษาตุรกี (PR #821)
+- **subagents** แก้ไขการตรวจสอบพาธรูปภาพแบบสัมพัทธ์บน macOS เมื่อพื้นที่ทำงานอยู่ในโฟลเดอร์ลิงก์สัญลักษณ์
+
+### v2.21.0-beta.22
+
+**ฟีเจอร์ใหม่**
+- **subagents** รองรับการแนบรูปภาพข้ามแบ็กเอนด์ของซับเอเจนต์ภายนอก (Native Codex, Claude Code, ผู้ให้บริการ AI แบบกำหนดเองที่รองรับภาพ และอะแดปเตอร์ร่วมที่ประกาศรองรับภาพ) พร้อมตรวจจับความสามารถด้านภาพอัตโนมัติและแจ้งเตือนชัดเจนเมื่อโมเดลรองรับเฉพาะข้อความ
+- **subagents** เพิ่มการเลือกรูปภาพ การวางภาพหน้าจอ และการลากวางรูปภาพในช่องข้อความของแผงซับเอเจนต์ทั้งแบบแถบข้างและเต็มหน้าจอ (สูงสุด 4 รูป ไฟล์ละไม่เกิน 5 MB) พร้อมภาพขนาดย่อในประวัติและคลิกดูภาพขยายได้
+
 ### v2.21.0-beta.21
 
 **แก้ไขบั๊ก**
 - **overview** คงช่วงเวลารอบโควตารายสัปดาห์ไว้ระหว่างการรีเฟรช เพื่อไม่ให้หน้าภาพรวมกะพริบสลับไปมาระหว่างยอดใช้งานวันนี้กับยอดทั้งสัปดาห์
 - **quota** ซ่อมแซมบันทึกโควตารายสัปดาห์ที่เคยถูกตรึงกลางรอบจากค่ากระโดด 100% ชั่วคราวก่อนหน้านี้อัตโนมัติ เพื่อกู้คืนยอดรวมทั้งสัปดาห์โดยไม่สูญเสียกราฟการใช้งาน
+
+<details>
+<summary>v2.21.0-beta.20 / v2.20.0</summary>
 
 ### v2.21.0-beta.20
 
@@ -355,9 +371,6 @@ sh ./install.sh
 
 **แก้ไขบั๊ก**
 - **codex** แก้ไขการแสดง `(+0 -0)` เมื่อซับเอเจนต์ Codex แก้ไขไฟล์ โดยดึงจำนวนบรรทัดที่เพิ่ม/ลบและ diff จริงจากบันทึกเซสชันในเครื่อง และแสดงประเภทการแก้ไขแทนเมื่อไม่มีข้อมูลจำนวนบรรทัด
-
-<details>
-<summary>v2.21.0-beta.18 / v2.20.0</summary>
 
 ### v2.21.0-beta.18
 

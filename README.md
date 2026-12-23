@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -327,11 +327,27 @@ sh ./install.sh
 
 ## 更新日志
 
+### v2.21.0-beta.23
+
+**问题修复**
+- **compat** 适配 Antigravity 2.43.0 的设置项结构变更，修复升级后触发兼容保护导致插件无法加载的问题 (#817, #819, PR #812)
+- **i18n** 适配 Antigravity 2.42+ / 2.43.0 官方多语言界面下的侧栏分组样式同步、右键菜单、仅复制最终回答、会话状态读取及土耳其语耗时标签识别 (PR #821)
+- **subagents** 修复 macOS 下工作区位于软链接目录时外部子智能体相对路径图片校验误报的问题
+
+### v2.21.0-beta.22
+
+**新功能**
+- **subagents** 外部子智能体支持跨后端附带图片（覆盖 Native Codex、Claude Code、自定义供应商视觉模型及声明支持图片的伴生适配器），自动识别模型视觉能力并在纯文本模型或不支持的适配器上清晰提示
+- **subagents** 子智能体侧栏与全屏面板输入框支持选图、粘贴截图与拖拽图片续问（单张不超过 5 MB，单次最多 4 张），历史消息回显图片缩略图并支持点击查看大图
+
 ### v2.21.0-beta.21
 
 **问题修复**
 - **overview** 修复刷新账号额度时概览页「本轮周限额内用量」短暂闪动、在当天统计与整周统计之间来回切换的问题
 - **quota** 自动修复此前受短暂 100% 异常波动影响而被错锁在周期中途的周限额记录，无需手动清理即可恢复完整本轮周统计并保留已有消耗曲线
+
+<details>
+<summary>v2.21.0-beta.20 / v2.20.0</summary>
 
 ### v2.21.0-beta.20
 
@@ -355,9 +371,6 @@ sh ./install.sh
 
 **问题修复**
 - **codex** 修复 Codex 外部子智能体修改文件时面板显示 `(+0 -0)` 的问题，改为从本地会话记录还原真实增删行数与改动差异；无法获取行数时显示操作类型，不再误报 `(+0 -0)`
-
-<details>
-<summary>v2.21.0-beta.18 / v2.20.0</summary>
 
 ### v2.21.0-beta.18
 
