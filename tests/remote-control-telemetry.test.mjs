@@ -9,6 +9,7 @@ import { parseRemoteTrajectorySession, parseRemoteTurnToolDetails } from '../lib
 import { startNativeIntegration } from '../lib/native-host.mjs';
 
 const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+const uiSrc = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
 
 const RC_ID = 'rc~inst123~550e8400-e29b-41d4-a716-446655440000';
 const RC_SUB_ID = 'rc~inst123~660e8400-e29b-41d4-a716-446655440000';
@@ -619,4 +620,132 @@ test('native-client fits huge long Remote Control trajectories under the 512KB h
   assert.equal(parsed.progress.tasks[0].title, 'Keep long RC telemetry alive');
 
   adapter.dispose();
+});
+
+function longRemoteState(turns, replyText) {
+  const at = s => ({ seconds: 1797150000n + BigInt(s), nanos: 0 });
+  const stepsInSlice = [];
+  const generatorMetadatasInSlice = [];
+  for (let turn = 0; turn < turns; turn++) {
+    stepsInSlice.push(
+      { type: 14, status: 3, metadata: { createdAt: at(turn * 10), sourceTrajectoryStepInfo: { stepIndex: turn * 2 } }, step: { case: 'userInput', value: { userResponse: `Turn ${turn}: ${'q'.repeat(300)}` } } },
+      { type: 15, status: 3, metadata: { createdAt: at(turn * 10 + 1), completedAt: at(turn * 10 + 4), generatorModel: 1532, sourceTrajectoryStepInfo: { stepIndex: turn * 2 + 1 } }, step: { case: 'plannerResponse', value: { response: replyText } } }
+    );
+    generatorMetadatasInSlice.push({
+      executionId: `ex-${turn}`,
+      stepIndices: [turn * 2 + 1],
+      metadata: { case: 'chatModel', value: {
+        model: 1532, modelDisplayName: 'Gemini Neon (High)', responseModel: 'gemini-4-neon-high', customMetadata: { request_id: `req-${turn}` },
+        usage: { model: 1532, inputTokens: 1000n, cacheReadTokens: 9000n, outputTokens: 200n, apiProvider: 24 },
+        chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 10000n, maxContextTokens: 1000000n, tokenBreakdown: { groups: [{ name: 'Messages', estimatedTokens: 10000n, items: [] }] } } }
+      } }
+    });
+  }
+  return { status: 1, trajectorySlice: { stepsSlice: { startIndex: 0 }, stepsInSlice, generatorMetadatasInSlice } };
+}
+
+function serializeLongRemote(state) {
+  const provider = { getState: () => state, onDidChange: () => ({ dispose() {} }), dispose() {} };
+  const service = { forkConversation: async () => ({}), createAgentStateProviderForConvo: () => provider };
+  const store = { getState: () => ({ trajectorySummaries: { summaries: { [RC_ID]: { status: 1 } } }, projects: { projects: {} } }), dispatch() {} };
+  const rootEl = { '__reactFiber$rc': { tag: 10, type: {}, memoizedProps: { value: { store } }, return: { tag: 10, type: {}, memoizedProps: { value: service }, return: null } } };
+  const ctx = vm.createContext({ location: { pathname: `/c/${RC_ID}`, search: '' }, document: { querySelector: () => rootEl, querySelectorAll: () => [] }, setTimeout, clearTimeout });
+  vm.runInContext(clientSrc, ctx);
+  const { data } = ctx.__agyNativeAdapter.ensureRemoteTrajectory(RC_ID);
+  ctx.__agyNativeAdapter.dispose();
+  return JSON.parse(JSON.stringify(data));
+}
+
+test('trimming a long Remote Control trajectory keeps every turn complete and titled, and flags one that still cannot fit', () => {
+  const trimmed = serializeLongRemote(longRemoteState(400, 'x'.repeat(1500)));
+  assert.equal(trimmed.oversized, undefined);
+  assert.ok(JSON.stringify(trimmed).length <= 460000);
+  const parsed = parseRemoteTrajectorySession(RC_ID, trimmed);
+  assert.equal(parsed.turns.length, 400);
+  assert.ok(parsed.turns.every((turn, i) => turn.status === 'complete' && turn.prompt.startsWith(`Turn ${i}:`)));
+  assert.equal(parsed.telemetry.requestCount, 400);
+  assert.equal(parsed.telemetry.outputTokens, 400 * 200);
+
+  assert.equal(serializeLongRemote(longRemoteState(1500, 'x'.repeat(1500))).oversized, true);
+});
+
+function mountRemoteUi(t, { snapshots, subagents = [], onRequest = () => {} }) {
+  const makeEl = () => ({ dataset: {}, style: { setProperty() {}, removeProperty() {} }, className: '', isConnected: true, remove() {}, append() {}, insertBefore() {}, setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] });
+  const requests = [];
+  const intervals = [];
+  let clockOffset = 0;
+  const settings = { enabled: true, subagentTelemetry: true };
+  const ctx = vm.createContext({
+    console, AbortController,
+    Date: class extends Date { static now() { return Date.now() + clockOffset; } },
+    setTimeout: () => 1, clearTimeout() {}, setInterval: (fn, ms) => intervals.push({ fn, ms }), clearInterval() {},
+    location: { pathname: `/c/${RC_ID}` },
+    React: { createElement: () => null, Fragment: 'fragment', useSyncExternalStore: (_, get) => get(), Component: class {} },
+    ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+    HC: () => null, IC: () => null, JC: () => null, Uy: () => null,
+    MutationObserver: class { observe() {} disconnect() {} },
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: { head: makeEl(), body: makeEl(), documentElement: makeEl(), title: '', querySelector: () => null, querySelectorAll: () => [], createElement: makeEl, addEventListener() {} },
+    __agyInitialSettings: settings,
+    __agyNativeAdapter: {
+      isRemoteControlConversationId: id => String(id).startsWith('rc~'),
+      ensureRemoteTrajectory: id => snapshots[id] || null,
+      fetchRemoteTrajectory: async id => snapshots[id] || null,
+      stopRemoteTrajectory() {},
+      subagents: id => id === RC_ID ? subagents : [],
+      wrap: el => el, executionState: () => null, capabilities: () => ({}),
+      setEnabled() {}, setStageUpdates() {}, setEfficientIO() {}, setContextLimit() {}, setSidebarProjectLimit() {}, dispose() {}
+    },
+    __agyPowertoolsHost: raw => {
+      const msg = JSON.parse(raw);
+      requests.push({ ...msg, size: raw.length });
+      onRequest(msg);
+      const reply = msg.method === 'settings.get' ? settings
+        : msg.method === 'state' ? { conversationId: msg.conversationId, turns: [], requests: [], telemetry: { stepCount: 1 } }
+        : msg.method === 'subagents.stats' ? { items: {} } : {};
+      ctx.__agyPowertoolsReceive(msg.id, reply);
+    }
+  });
+  vm.runInContext(uiSrc, ctx);
+  t.after(() => ctx.__agyPowertools.dispose());
+  const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
+  return {
+    settle,
+    // Idle conversations are fetched at most every six seconds.
+    poll: async () => { clockOffset += 7000; for (const { fn, ms } of intervals) if (ms === 2000) fn(); await settle(); },
+    sent: method => requests.filter(msg => msg.method === method)
+  };
+}
+
+test('an oversized Remote Control snapshot is left out so state requests keep working', async t => {
+  const ui = mountRemoteUi(t, { snapshots: { [RC_ID]: { rev: 1, data: { steps: [{}], oversized: true } } } });
+  await ui.settle();
+  await ui.poll();
+  const states = ui.sent('state').filter(msg => msg.conversationId === RC_ID);
+  assert.ok(states.length > 0);
+  assert.ok(states.every(msg => !msg.remoteTrajectory));
+});
+
+test('a Remote Control snapshot is sent again after its state request fails', async t => {
+  let fail = true;
+  const ui = mountRemoteUi(t, {
+    snapshots: { [RC_ID]: { rev: 1, data: { steps: [{ stepIndex: 0 }] } } },
+    onRequest: msg => {
+      if (msg.method === 'state' && msg.remoteTrajectory && fail) { fail = false; throw new Error('host unavailable'); }
+    }
+  });
+  await ui.settle();
+  for (let i = 0; i < 3; i++) await ui.poll();
+  assert.equal(ui.sent('state').filter(msg => msg.remoteTrajectory?.rev === 1).length, 2);
+});
+
+test('Remote Control subagent snapshots share one request without exceeding the host payload limit', async t => {
+  const ids = ['a', 'b', 'c'].map(name => `${RC_SUB_ID}${name}`);
+  const snapshots = Object.fromEntries(ids.map(id => [id, { rev: 1, data: { steps: [{ content: 'x'.repeat(300000) }] } }]));
+  const ui = mountRemoteUi(t, { snapshots, subagents: ids.map((id, i) => ({ id, title: id, status: 'completed', stepCount: 1, createdAtMs: i + 1 })) });
+  await ui.settle();
+  for (let i = 0; i < 4; i++) await ui.poll();
+  const batches = ui.sent('subagents.stats');
+  assert.ok(batches.every(msg => msg.size <= 524288));
+  assert.deepEqual([...new Set(batches.flatMap(msg => Object.keys(msg.remoteTrajectories || {})))].sort(), ids);
 });
