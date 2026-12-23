@@ -3329,11 +3329,15 @@ test('resolveLaunchProxy preserves password-only proxy auth and >480-char bypass
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(savedSettings), 'utf8');
 
     let linuxSpawnEnv = null;
+    // The variable names the bundled server, and the app is found from there. CI has no installed app to fall back on.
+    const linuxEnv = { ANTIGRAVITY_AGENTAPI_EXE: join(root, 'resources', 'bin', 'language_server') };
+    assert.equal(resolveAntigravityExecutable({ platform: 'linux', env: linuxEnv, home: root, execPath: '', wsl: false }), linuxExe);
     scheduleRelaunchWithDebugPort({
       home: root,
       dataDir,
       platform: 'linux',
-      env: { ANTIGRAVITY_AGENTAPI_EXE: linuxExe },
+      wsl: false,
+      env: linuxEnv,
       spawnProcess(_cmd, _args, opts) { linuxSpawnEnv = opts.env; return { unref() {} }; }
     });
     assert.equal(linuxSpawnEnv.AGY_PROXY_URL, 'http://:secret-token@127.0.0.1:7890');
