@@ -8,12 +8,12 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <strong>日本語</strong> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a></p>
+  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <strong>日本語</strong> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a> | <a href="README_AR.md">العربية</a></p>
   <p>
     <a href="#スクリーンショット">スクリーンショット</a> |
     <a href="#主な機能">主な機能</a> |
@@ -327,11 +327,27 @@ sh ./install.sh
 
 ## 変更履歴
 
+### v2.21.0-beta.23
+
+**不具合修正**
+- **compat** Antigravity 2.43.0 の設定行コンポーネント変更に対応し、アップデート後に互換性保護が作動してプラグインを読み込めなくなる問題を修正 (#817, #819, PR #812)
+- **i18n** Antigravity 2.42+ / 2.43.0 の公式多言語 UI におけるサイドバーグループ表示の同期、右クリックメニュー、最終回答のみコピー、ライブ状態取得、およびトルコ語の所要時間ラベル認識を修正 (PR #821)
+- **subagents** macOS でシンボリックリンク配下のワークスペースを使用している場合に、外部サブエージェントの相対パス画像チェックが誤検出される問題を修正
+
+### v2.21.0-beta.22
+
+**新機能**
+- **subagents** 外部サブエージェントで全バックエンド横断の画像添付（Native Codex、Claude Code、画像対応カスタムプロバイダー、画像対応連携アダプター）に対応し、モデルの画像対応可否を自動判定して非対応時は分かりやすく案内
+- **subagents** サブエージェントのサイドパネルおよび全画面入力欄で画像選択、スクリーンショット貼り付け、ドラッグ＆ドロップ添付（1 枚 5 MB 以下、最大 4 枚）に対応し、送信済みメッセージのサムネイル表示とクリック拡大プレビューを追加
+
 ### v2.21.0-beta.21
 
 **不具合修正**
 - **overview** クォータ更新中も現在の週間集計期間を保持し、概要ページの週間使用量が当日集計と週間集計の間でちらつく不具合を修正
 - **quota** 以前の一時的な 100% 跳ね上がりによりサイクル途中で固定されていた週間クォータ記録を自動修復し、消費履歴を保ったまま 1 週間分の集計を復元
+
+<details>
+<summary>v2.21.0-beta.20 / v2.20.0</summary>
 
 ### v2.21.0-beta.20
 
@@ -355,9 +371,6 @@ sh ./install.sh
 
 **不具合修正**
 - **codex** Codex 外部サブエージェントのファイル編集が `(+0 -0)` と表示される不具合を修正し、ローカルセッション記録から実際の増減行数と差分を復元（取得不可時は操作種別を表示）
-
-<details>
-<summary>v2.21.0-beta.18 / v2.20.0</summary>
 
 ### v2.21.0-beta.18
 

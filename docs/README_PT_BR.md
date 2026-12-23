@@ -8,12 +8,12 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <strong>Português (BR)</strong> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a></p>
+  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <strong>Português (BR)</strong> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a> | <a href="README_AR.md">العربية</a></p>
   <p>
     <a href="#capturas-de-tela">Capturas de tela</a> |
     <a href="#recursos">Recursos</a> |
@@ -327,11 +327,27 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.23
+
+**Correções**
+- **compat** Adaptação à nova estrutura de linhas de configuração do Antigravity 2.43.0, corrigindo o bloqueio de compatibilidade que impedia o carregamento do plugin após a atualização (#817, #819, PR #812)
+- **i18n** Suporte à interface multilíngue oficial do Antigravity 2.42+ / 2.43.0 para estilos de grupos na barra lateral, menu de contexto, cópia apenas da resposta final, detecção de estado em tempo real e rótulos de duração em turco (PR #821)
+- **subagents** Correção da validação de caminhos relativos de imagens no macOS quando o workspace está dentro de um diretório com link simbólico
+
+### v2.21.0-beta.22
+
+**Novidades**
+- **subagents** Suporte a anexos de imagem nos motores de subagentes externos (Native Codex, Claude Code, provedores de IA personalizados com visão e adaptadores complementares compatíveis), com detecção automática de suporte visual e mensagens claras para modelos apenas texto
+- **subagents** Adicionados seleção de imagens, colagem de capturas de tela e envio por arrastar e soltar no painel lateral e em tela cheia dos subagentes (até 4 imagens de 5 MB cada), com miniaturas nas mensagens enviadas e visualização ampliada ao clicar
+
 ### v2.21.0-beta.21
 
 **Correções**
 - **overview** Mantém estável a janela semanal ativa durante a atualização de cota para evitar que a página Visão geral pisque entre o uso de hoje e o da semana inteira
 - **quota** Repara automaticamente registros de cota semanal fixados no meio do ciclo por saltos breves anteriores a 100%, restaurando os totais da semana inteira sem perder o histórico de consumo
+
+<details>
+<summary>v2.21.0-beta.20 / v2.20.0</summary>
 
 ### v2.21.0-beta.20
 
@@ -355,9 +371,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 **Correções**
 - **codex** Corrigida a exibição de `(+0 -0)` nas edições de arquivos do subagente Codex recuperando a contagem real de linhas e o diff dos registros locais da sessão, exibindo o tipo de operação quando a contagem não estiver disponível
-
-<details>
-<summary>v2.21.0-beta.18 / v2.20.0</summary>
 
 ### v2.21.0-beta.18
 

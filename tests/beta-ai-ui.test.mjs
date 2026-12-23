@@ -1021,6 +1021,53 @@ test('Streaming thinking block translates ready paragraphs immediately and flush
 });
 
 // ---------------------------------------------------------------------------
+test('Issue #822: a thinking block remounted after streaming requests only its missing paragraph', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: true,
+    betaThinkingDisplay: 'replace',
+    betaThinkingTrigger: 'auto'
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const markdown = () => h('div', { 'data-markdown-root': 'true' },
+    h('p', {}, 'First finished thought.'),
+    h('p', {}, 'Second finished thought.'),
+    h('p', {}, 'Tail still arriving.'));
+  const trigger = h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' },
+    h('span', { className: 'animate-spin' }), 'Thinking...');
+  const wrap = h('div', {}, markdown());
+  const view = h('div', { 'data-testid': 'conversation-view' }, h('div', {}, trigger, wrap));
+  document.body.appendChild(view);
+  let releaseTail;
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.translateThinking') return { ok: true };
+    const reply = { ok: true, text: `[ZH] ${params.text}` };
+    return params.text.startsWith('Tail') ? new Promise(resolve => { releaseTail = () => resolve(reply); }) : reply;
+  });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+  const texts = () => requests.filter(r => r.method === 'beta.translateThinking').map(r => r.params.text);
+  assert.deepEqual(texts(), ['First finished thought.', 'Second finished thought.']);
+
+  // The app rebuilds the block when thinking ends, before the tail was translated.
+  trigger.textContent = 'Thought for 4s';
+  wrap.firstChild.remove();
+  wrap.appendChild(markdown());
+  controller.sync();
+  await flushMicrotasks();
+  const shown = () => view.querySelector('.agy-beta-translate-body').textContent;
+  assert.deepEqual(texts().slice(2), ['Tail still arriving.']);
+  assert.ok(shown().includes('[ZH] First finished thought.') && shown().includes('[ZH] Second finished thought.'));
+  releaseTail();
+  await flushMicrotasks();
+  assert.ok(shown().includes('[ZH] Tail still arriving.'));
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(texts().length, 3);
+});
+
 test('a completed turn checks the host even when virtualization leaves old or no visible turns', async () => {
   const harness = createHarness({ enabled: true, betaComposerPredict: true });
   const { h, document, api, env, requests, flushMicrotasks } = harness;
@@ -5808,5 +5855,38 @@ test('Issue #793 regression: clicking side Send button routes onUserSend to side
   assert.equal(sideWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Side idea #2', 'Reopened side drawer must predict normally after unmount during IME composition');
 });
 
+test('Side Question prediction redacts credentials before truncating its context', async t => {
+  const harness = createHarness({ enabled: true, betaComposerPredict: true, betaAiPredictModel: 'provider::predict-model' });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const password = 'password=' + 'p'.repeat(70);
+  const apiKey = 'sk-' + 'k'.repeat(70);
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  document.body.appendChild(h('div', { 'data-testid': 'side-question-tab-conversation', 'data-cascade-id': 'sq-redact' },
+    h('div', { 'data-testid': 'agent-input-box' }, h('div', {}, editor))));
+  env.adapter.sideQuestionSurface = el => el === editor
+    ? { isSideQuestion: true, conversationId: 'sq-redact', parentId: 'conv-1', running: false }
+    : null;
+  // Each credential straddles a truncation boundary.
+  env.adapter.sideQuestionTurns = () => ({
+    stepCount: 2,
+    turns: [{
+      user: 'u'.repeat(1159) + ' ' + apiKey + ' user detail'.repeat(10),
+      assistant: 'h'.repeat(559) + ' ' + password + ' ' + 'm'.repeat(100) + ' ' + apiKey + ' ' + 't'.repeat(1759) + ' tail detail'
+    }]
+  });
+  harness.setRequestHandler(() => ({ ok: true, suggestion: 'Side follow-up' }));
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
 
-
+  const sent = requests.filter(r => r.method === 'beta.predictIntent' && r.params.mode === 'side');
+  assert.equal(sent.length, 1);
+  const [{ user, assistant }] = sent[0].params.turns;
+  for (const text of [user, assistant]) {
+    assert.doesNotMatch(text, /p{8}|k{8}/);
+    assert.match(text, /\[REDACTED/);
+  }
+  assert.ok(user.length <= 1200 && assistant.length <= 2408);
+  assert.match(assistant, /tail detail$/);
+});

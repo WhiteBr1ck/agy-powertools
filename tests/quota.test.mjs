@@ -951,3 +951,48 @@ test('weekly quota cycleStartMs resists same-cycle resetTimeMs drift, transient 
     assert.equal(samples.some(s => s.fullMarker), false);
   }
 });
+
+test('Issue #814: readings without an email never pin or join another account\'s weekly record', t => {
+  const HOUR = 3_600_000;
+  const WEEK = 7 * 86_400_000;
+  const groups = (remainingFraction, resetTimeMs) => [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction, resetTimeMs }] }];
+  const newDir = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-quota-814-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  };
+  const read = dir => JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+
+  // One account is full, then another account that is mid-cycle is read. Neither reading has an email.
+  const dir = newDir();
+  const tracker = createQuotaTracker(dir);
+  const reset = BASE + 3 * 86_400_000;
+  const requests = Array.from({ length: 10 }, (_, i) => ({ ...request(BASE - 30 * HOUR + i * MINUTE), accountEmail: '' }));
+  tracker.observe(groups(1, BASE + WEEK), requests, RATES, BASE - HOUR, '', { knownAccountCount: 2 });
+  const estimate = tracker.observe(groups(0.5, reset), requests, RATES, BASE, '', { knownAccountCount: 2 }).estimates[0];
+  assert.equal(estimate.cycleStartMs, reset - WEEK);
+  assert.equal(estimate.observedRequests, 10);
+  assert.ok(estimate.estimateUsd > 0);
+  tracker.observe(groups(0.5, reset), requests, RATES, BASE + MINUTE, EMAIL, { knownAccountCount: 2 });
+  assert.deepEqual(read(dir).map(row => row.id), [`${EMAIL}::gemini-weekly`]);
+
+  // With a single account, readings without an email are still saved.
+  const soloDir = newDir();
+  createQuotaTracker(soloDir).observe(groups(0.5, reset), requests, RATES, BASE, '', { knownAccountCount: 1 });
+  assert.deepEqual(read(soloDir).map(row => row.id), ['gemini-weekly']);
+
+  // Existing markers and pinned records are removed once several accounts are known, and nothing else is.
+  const rows = [
+    { id: 'gemini-weekly', fullMarker: true, active: false, lastFullAt: BASE - HOUR, resetTimeMs: BASE + WEEK },
+    { id: 'gemini-weekly', active: true, lastAt: BASE, resetTimeMs: reset, clampedLastFullAt: BASE - HOUR, checkpoints: [], curve: [] },
+    { id: '3p-weekly', active: true, lastAt: BASE, resetTimeMs: reset, checkpoints: [], curve: [] },
+    { id: `${EMAIL}::3p-weekly`, fullMarker: true, active: false, lastFullAt: BASE - HOUR, resetTimeMs: BASE + WEEK }
+  ];
+  for (const [emails, expected] of [[[EMAIL, 'other@example.com'], ['3p-weekly', `${EMAIL}::3p-weekly`]], [[EMAIL], rows.map(row => row.id)]]) {
+    const legacyDir = newDir();
+    writeFileSync(join(legacyDir, 'quota-samples.json'), JSON.stringify(rows));
+    writeFileSync(join(legacyDir, 'account-timeline.json'), JSON.stringify(emails.map((email, i) => ({ email, sinceMs: BASE - WEEK + i }))));
+    createQuotaTracker(legacyDir).flush(BASE);
+    assert.deepEqual(read(legacyDir).map(row => row.id), expected);
+  }
+});
