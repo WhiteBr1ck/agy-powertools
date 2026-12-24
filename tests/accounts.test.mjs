@@ -11147,6 +11147,37 @@ test('PR #433 audit edge cases: partial syncActive preserves enrichment, 5x->20x
   }
 });
 
+test('Issue #836: Settings renders the forced permission switch, saves it, resets it, and warns with full access', () => {
+  const defaults = { enabled: true, language: 'zh-CN', externalSubagents: false, externalWorkerTarget: '', externalPermission: 'read-only', externalForcePermission: false, externalAllowModelOverride: false };
+  const changes = [];
+  const ui = createPanelHarness(null, { ...defaults, externalSubagents: true, externalPermission: 'full-access' }, { defaults, onChange: patch => changes.push(patch) });
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  const sw = ui.find(ui.renderSettings(), 'agy-setting-externalForcePermission');
+  assert.equal(sw.props.checked, false);
+  assert.ok(ui.find(ui.renderSettings(), 'agy-setting-externalPermission-warning'));
+  sw.props.onCheckedChange(true);
+  assert.deepEqual({ ...changes.at(-1) }, { externalForcePermission: true });
+  const tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-setting-externalForcePermission').props.checked, true);
+  assert.equal(ui.find(tree, 'agy-setting-externalPermission-warning'), null, 'the old note about explicit requests no longer applies');
+  const row = ui.find(tree, 'agy-setting-row-externalForcePermission');
+  assert.ok(ui.collectText(row).includes('始终使用上方权限'));
+  assert.ok(ui.collectText(row).includes('访问本机文件和网络并运行命令'));
+
+  ui.setOptions({ externalSubagents: false, externalPermission: 'read-only' });
+  changes.length = 0;
+  ui.find(ui.renderSettings(), 'agy-section-reset-beta-assist').props.onClick();
+  assert.deepEqual(changes.map(c => ({ ...c })), [{ externalForcePermission: false }]);
+
+  const panels = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const keys = [/forceLabel=text\('[^']+','([^']+)'\)/, /forceDesc=text\('[^']+','([^']+)'\)/].map(re => re.exec(panels)[1]).concat('Remove this local record');
+  for (const lang of SUPPORTED_LANGUAGES.filter(item => !['en', 'zh-CN', 'zh-TW'].includes(item))) for (const key of keys) {
+    const value = getLocalePack(lang).uiEntries[key];
+    assert.ok(value && value !== key, `${lang}: ${key}`);
+    assert.doesNotMatch(value, /[\u00b7\u2022\u2027\u30fb]/);
+  }
+});
+
 test('Issue #422: Settings renders externalAllowModelOverride toggle under ExternalSubagentsSection, updates option, resets via beta-assist, and localizes across all 13 languages', () => {
   const changes = [];
   const defaults = {

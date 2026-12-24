@@ -47,7 +47,8 @@ function createQuotaPanelHarness({
   quotaHistory = {},
   estimates = [],
   opts = {},
-  onSetAccountNote
+  onSetAccountNote,
+  onRemoveSnapshot
 } = {}) {
   const states = new Map();
   let activeKey = 'root';
@@ -121,6 +122,7 @@ function createQuotaPanelHarness({
     quotaHistory: () => quotaHistory,
     loadQuotaHistory: async () => ({ snapshots: quotaSnapshots, history: quotaHistory }),
     setAccountNote: (id, note) => (onSetAccountNote ? onSetAccountNote(id, note) : Promise.resolve({ ok: true })),
+    removeQuotaSnapshot: email => onRemoveSnapshot(email),
     dashboard: () => null,
     capabilities: () => ({ plan: 'Google AI Pro', email: 'alice@example.com', name: 'Alice' }),
     estimates: () => estimates,
@@ -551,6 +553,7 @@ test('Issue #375 UI: card view shows offline likely-reset badge, inline note edi
   assert.ok(freshResetUi.find(freshPop, 'agy-quota-burn-empty'));
 
   // Standalone offline snapshots render when multiAccount is false.
+  const removedSnapshots = [];
   const singleUi = createQuotaPanelHarness({
     accountsData: null,
     account: { groups: accountsData.accounts[0].groups },
@@ -562,7 +565,8 @@ test('Issue #375 UI: card view shows offline likely-reset badge, inline note edi
         groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.4, resetTimeMs: now - 10_000, likelyReset: true }] }]
       }
     },
-    opts: { multiAccount: false }
+    opts: { multiAccount: false },
+    onRemoveSnapshot: async email => { removedSnapshots.push(email); throw new Error('disk full'); }
   });
   const singleTree = singleUi.renderQuotas();
   const offlineSection = singleUi.find(singleTree, 'agy-offline-quota-snapshots');
@@ -570,6 +574,14 @@ test('Issue #375 UI: card view shows offline likely-reset badge, inline note edi
   assert.ok(singleUi.find(offlineSection, 'agy-offline-snapshot-offline@example.com'));
   assert.equal(singleUi.find(offlineSection, 'agy-offline-snapshot-alice@example.com'), null, 'Active account should not be duplicated in offline list');
   assert.equal(FORBIDDEN_DOTS.test(singleUi.textOf(offlineSection)), false);
+
+  // #842: each offline record can be removed, and a failure is shown.
+  const removeBtn = singleUi.find(offlineSection, 'agy-remove-offline-snapshot-offline@example.com');
+  assert.equal(removeBtn.props['aria-label'], '移除这条本机记录');
+  removeBtn.props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(removedSnapshots, ['offline@example.com']);
+  assert.ok(singleUi.textOf(singleUi.find(singleUi.renderQuotas(), 'agy-offline-quota-snapshots')).includes('disk full'));
 });
 
 test('the quota amount tooltip explains partial pricing in all 13 languages', () => {
