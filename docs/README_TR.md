@@ -327,6 +327,13 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.27
+
+**Yeni Özellikler**
+- **sidebar** Kenar çubuğuna projeleri, sohbetleri, sabitlenmiş ve devam eden sohbetleri cihaza göre filtreleyen bir cihaz seçici eklendi; varsayılan olarak kapalı (#805, PR #846)
+- **quota** Yerel çevrimdışı kota kayıtları tek tek kaldırılabilir. Yalnızca bu cihazdaki kayıt silinir ve o hesapla yeniden oturum açıldığında tekrar görünür (#842)
+- **subagents** “Her zaman yukarıdaki izni kullan” anahtarı eklendi. Alt ajanlar Ayarlar’da seçilen izinde kalır ve ana sohbet bunu düşüremez; varsayılan olarak kapalı (#836)
+
 ### v2.21.0-beta.26
 
 **Hata Düzeltmeleri**
@@ -346,6 +353,9 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **subagents** Harici alt ajanı beklemeyi başka bir konuşma devraldığında yine de ilk konuşmanın uyandırılması düzeltildi (#828)
 - **drafts** Liste, başlık veya alıntı içeren mesajlardan sonra çıkan yanlış gönderim doğrulanamadı uyarısı düzeltildi (PR #831)
 
+<details>
+<summary>v2.21.0-beta.24 / v2.20.0</summary>
+
 ### v2.21.0-beta.24
 
 **Yeni Özellikler**
@@ -356,9 +366,6 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **translate** Düşünme bittikten sonra tüm bloğun yeniden çevrilmesi düzeltildi. Çevrilmiş paragraflar korunur, yalnızca eksik olanlar çevrilir (#822)
 - **remote-control** Uzun Remote Control konuşmalarında bağlam, hız ve kullanımın görünmemesi düzeltildi. Aşırı uzun konuşmalarda yine de görünmeyebilir (PR #810)
 - **quota** Çoklu hesap kapalıyken ve hesap e-postası okunamadığında farklı hesapların haftalık kota kayıtlarının birbirini etkilemesi düzeltildi (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 

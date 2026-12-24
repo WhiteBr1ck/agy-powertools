@@ -327,6 +327,13 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.27
+
+**Tính năng mới**
+- **sidebar** Thêm bộ chuyển thiết bị ở thanh bên để lọc dự án, cuộc trò chuyện, mục đã ghim và đang chạy theo thiết bị; mặc định tắt (#805, PR #846)
+- **quota** Có thể xóa từng bản ghi hạn mức ngoại tuyến cục bộ. Chỉ bản ghi trên máy này bị xóa và sẽ xuất hiện lại khi đăng nhập lại tài khoản đó (#842)
+- **subagents** Thêm công tắc “Luôn dùng quyền ở trên”, giữ tác nhân phụ ở quyền đã chọn trong Cài đặt và cuộc trò chuyện chính không thể hạ quyền; mặc định tắt (#836)
+
 ### v2.21.0-beta.26
 
 **Sửa lỗi**
@@ -346,6 +353,9 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **subagents** Sửa lỗi cuộc trò chuyện ban đầu bị đánh thức khi cuộc trò chuyện khác đã tiếp quản việc chờ tác nhân phụ bên ngoài (#828)
 - **drafts** Sửa cảnh báo sai về việc không xác nhận được đã gửi sau khi gửi tin nhắn có danh sách, tiêu đề hoặc trích dẫn (PR #831)
 
+<details>
+<summary>v2.21.0-beta.24 / v2.20.0</summary>
+
 ### v2.21.0-beta.24
 
 **Tính năng mới**
@@ -356,9 +366,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **translate** Sửa lỗi toàn bộ khối suy nghĩ bị dịch lại sau khi suy nghĩ kết thúc. Các đoạn đã dịch được giữ lại và chỉ dịch phần còn thiếu (#822)
 - **remote-control** Sửa lỗi cuộc trò chuyện Remote Control dài không hiển thị ngữ cảnh, tốc độ và mức sử dụng. Cuộc trò chuyện cực dài vẫn có thể không hiển thị (PR #810)
 - **quota** Sửa lỗi bản ghi hạn mức tuần của các tài khoản khác nhau ảnh hưởng lẫn nhau khi tắt chế độ nhiều tài khoản và không đọc được email tài khoản (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 

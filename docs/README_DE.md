@@ -327,6 +327,13 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.27
+
+**Neue Funktionen**
+- **sidebar** Neue Geräteauswahl in der Seitenleiste, die Projekte, Unterhaltungen sowie angeheftete und laufende Chats nach Gerät filtert; standardmäßig aus (#805, PR #846)
+- **quota** Lokale Offline-Kontingenteinträge lassen sich einzeln entfernen. Gelöscht wird nur der lokale Eintrag, nach erneuter Anmeldung mit dem Konto erscheint er wieder (#842)
+- **subagents** Neuer Schalter „Immer die obige Berechtigung verwenden“: Subagenten behalten die in den Einstellungen gewählte Berechtigung, der Hauptchat kann sie nicht herabsetzen; standardmäßig aus (#836)
+
 ### v2.21.0-beta.26
 
 **Fehlerbehebungen**
@@ -346,6 +353,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **subagents** Es wird nicht mehr die ursprüngliche Unterhaltung geweckt, wenn eine andere das Warten auf einen externen Subagenten übernommen hat (#828)
 - **drafts** Falsche Warnung über einen unbestätigten Versand nach Nachrichten mit Listen, Überschriften oder Zitaten behoben (PR #831)
 
+<details>
+<summary>v2.21.0-beta.24 / v2.20.0</summary>
+
 ### v2.21.0-beta.24
 
 **Neue Funktionen**
@@ -356,9 +366,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **translate** Denkblöcke werden nach dem Ende des Denkvorgangs nicht mehr vollständig neu übersetzt. Fertige Absätze bleiben erhalten, nur fehlende werden übersetzt (#822)
 - **remote-control** Fehlende Anzeige von Kontext, Geschwindigkeit und Nutzung in langen Remote-Control-Unterhaltungen behoben. Bei extrem langen Unterhaltungen kann sie weiterhin fehlen (PR #810)
 - **quota** Wochenkontingent-Einträge verschiedener Konten beeinflussen sich nicht mehr gegenseitig, wenn die Mehrkontenfunktion aus und die Konto-E-Mail nicht verfügbar ist (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 
