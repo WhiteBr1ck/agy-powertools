@@ -473,7 +473,7 @@ test('switcher mounts once above settings, coexists with account, closes and det
     assert.equal(panel().props.open, false);
   }
   panel().props.onOpenChange(true);
-  panel().children[1].children[0].children[1].props.onClick();
+  panel().children[1].children[1].children[1].props.onClick();
   assert.equal(machines.selected, 'local');
   assert.equal(panel().props.open, false);
   options.sidebarMachineSwitcher = false;
@@ -560,22 +560,23 @@ test('duplicate names get distinct short IDs in the menu, trigger and accessible
     { machineId: 'rc~second1234', machineLabel: 'desktop' },
     { machineId: 'rc~third5678', machineLabel: 'Notebook' }
   ] });
-  const menu = panel().children[1].children[0].children;
+  const menu = panel().children[1].children[1].children.filter(node => node?.props?.role === 'option');
   assert.deepEqual(menu.map(button => button.children[1].children[0]),
     ['All devices', 'This device', 'Desktop (abcd)', 'desktop (1234)', 'Notebook']);
   menu[2].props.onClick();
   const trigger = () => panel().children[0].children[0];
   assert.equal(trigger().children[1].children[0], 'Desktop (abcd)');
   assert.equal(trigger().props['aria-label'], 'Sidebar device switcher — Desktop (abcd)');
+  assert.equal(trigger().props['data-filtered'], 'true');
   machines.select('rc~third5678');
   assert.equal(trigger().props['aria-label'], 'Sidebar device switcher — Notebook');
   host.options.sidebarMachineSwitcher = false;
   host.context.redraw();
 });
 
-test('all four panel strings resolve across 13 languages', () => {
+test('all five panel strings resolve across 13 languages', () => {
   const pairs = [
-    ['全部设备', 'All devices'], ['本机', 'This device'], ['侧栏设备切换器', 'Sidebar device switcher'],
+    ['全部设备', 'All devices'], ['本机', 'This device'], ['侧栏设备切换器', 'Sidebar device switcher'], ['按设备筛选', 'Filter by device'],
     ['按设备筛选侧栏项目、会话、置顶和进行中分组。选择仅保存在本机。', 'Filter sidebar projects, conversations, pinned and running chats by device. The selection is saved only on this device.']
   ];
   for (const [zh, en] of pairs) {
