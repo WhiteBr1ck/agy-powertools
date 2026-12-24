@@ -327,6 +327,15 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.28
+
+**Neue Funktionen**
+- **quota** Die wöchentliche Verbrauchskurve behält jetzt die ganze Woche, zeigt Skala und Datumsangaben und beim Darüberfahren das verbleibende Kontingent zu jedem Zeitpunkt (#854, PR #855)
+
+**Fehlerbehebungen**
+- **fonts** Die App friert beim Öffnen der Schriftliste nicht mehr ein, wenn viele Schriften installiert sind (#838, PR #848)
+- **remote-control** Unterhaltungen auf anderen Geräten bleiben nicht mehr im Ladezustand hängen, und ältere Nachrichten werden wieder geladen (#845, PR #849)
+
 ### v2.21.0-beta.27
 
 **Neue Funktionen**
@@ -344,6 +353,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **install** Behoben: Installation und Updates schlugen fehl, wenn `.gemini` auf einem exFAT-Laufwerk liegt (#843)
 - **git** Behoben: Branches mit demselben Namen wie ein Tag wurden im Eingabefeld falsch aufgelistet und ließen sich nicht wechseln (PR #834)
 
+<details>
+<summary>v2.21.0-beta.25 / v2.20.0</summary>
+
 ### v2.21.0-beta.25
 
 **Fehlerbehebungen**
@@ -352,9 +364,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **proxy** Proxys nur mit Passwort verlieren ihr Passwort nach einem Neustart aus der App nicht mehr und verbinden sich wieder (PR #827)
 - **subagents** Es wird nicht mehr die ursprüngliche Unterhaltung geweckt, wenn eine andere das Warten auf einen externen Subagenten übernommen hat (#828)
 - **drafts** Falsche Warnung über einen unbestätigten Versand nach Nachrichten mit Listen, Überschriften oder Zitaten behoben (PR #831)
-
-<details>
-<summary>v2.21.0-beta.24 / v2.20.0</summary>
 
 ### v2.21.0-beta.24
 

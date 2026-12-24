@@ -327,6 +327,15 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.28
+
+**Nouveautés**
+- **quota** La courbe de consommation hebdomadaire conserve désormais toute la semaine, affiche une échelle et des dates, et indique le quota restant à chaque point au survol (#854, PR #855)
+
+**Corrections**
+- **fonts** Correction du blocage de l'application à l'ouverture de la liste des polices lorsque de nombreuses polices sont installées (#838, PR #848)
+- **remote-control** Correction des conversations d'autres appareils qui restaient en chargement et des anciens messages qui échouaient souvent à se charger (#845, PR #849)
+
 ### v2.21.0-beta.27
 
 **Nouveautés**
@@ -344,6 +353,9 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **install** Correction de l'échec des installations et mises à jour lorsque `.gemini` se trouve sur un disque exFAT (#843)
 - **git** Correction de l'affichage et du changement de branche dans la zone de saisie lorsqu'une branche porte le même nom qu'une étiquette (PR #834)
 
+<details>
+<summary>v2.21.0-beta.25 / v2.20.0</summary>
+
 ### v2.21.0-beta.25
 
 **Corrections**
@@ -352,9 +364,6 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **proxy** Correction des proxys avec mot de passe seul, qui perdaient leur mot de passe et ne se connectaient plus après un redémarrage depuis l'application (PR #827)
 - **subagents** Correction du réveil de la conversation d'origine alors qu'une autre conversation avait pris le relais de l'attente d'un sous-agent externe (#828)
 - **drafts** Correction d'un faux avertissement d'envoi non confirmé après l'envoi de messages contenant des listes, des titres ou des citations (PR #831)
-
-<details>
-<summary>v2.21.0-beta.24 / v2.20.0</summary>
 
 ### v2.21.0-beta.24
 

@@ -327,6 +327,15 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.28
+
+**Novidades**
+- **quota** A curva de consumo semanal agora mantém a semana inteira, mostra escala e datas e exibe a cota restante de cada ponto ao passar o cursor (#854, PR #855)
+
+**Correções**
+- **fonts** Correção do travamento do aplicativo ao abrir a lista de fontes quando há muitas fontes instaladas (#838, PR #848)
+- **remote-control** Correção das conversas de outros dispositivos que ficavam carregando e das mensagens antigas que muitas vezes não carregavam (#845, PR #849)
+
 ### v2.21.0-beta.27
 
 **Novidades**
@@ -344,6 +353,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **install** Corrige falhas de instalação e atualização quando `.gemini` está em uma unidade exFAT (#843)
 - **git** Corrige branches com o mesmo nome de uma tag, que apareciam de forma errada na lista da caixa de entrada e não podiam ser selecionados (PR #834)
 
+<details>
+<summary>v2.21.0-beta.25 / v2.20.0</summary>
+
 ### v2.21.0-beta.25
 
 **Correções**
@@ -352,9 +364,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **proxy** Correção de proxies somente com senha, que perdiam a senha e não conectavam após reiniciar pelo aplicativo (PR #827)
 - **subagents** Correção da reativação da conversa original quando outra conversa já havia assumido a espera por um subagente externo (#828)
 - **drafts** Correção de um aviso falso de envio não confirmado após enviar mensagens com listas, títulos ou citações (PR #831)
-
-<details>
-<summary>v2.21.0-beta.24 / v2.20.0</summary>
 
 ### v2.21.0-beta.24
 

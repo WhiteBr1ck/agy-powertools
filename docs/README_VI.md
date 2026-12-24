@@ -327,6 +327,15 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.28
+
+**Tính năng mới**
+- **quota** Đường tiêu hao hạn mức tuần nay lưu trọn cả tuần, có thang đo và ngày, di chuột để xem hạn mức còn lại tại từng thời điểm (#854, PR #855)
+
+**Sửa lỗi**
+- **fonts** Sửa lỗi ứng dụng bị treo khi mở danh sách phông chữ trên máy cài nhiều phông chữ (#838, PR #848)
+- **remote-control** Sửa lỗi cuộc trò chuyện trên thiết bị khác cứ hiển thị đang tải và tin nhắn cũ thường không tải được (#845, PR #849)
+
 ### v2.21.0-beta.27
 
 **Tính năng mới**
@@ -344,6 +353,9 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **install** Sửa lỗi cài đặt và cập nhật thất bại khi `.gemini` nằm trên ổ đĩa exFAT (#843)
 - **git** Sửa lỗi nhánh trùng tên với thẻ hiển thị sai trong danh sách ở khung nhập và không chuyển được (PR #834)
 
+<details>
+<summary>v2.21.0-beta.25 / v2.20.0</summary>
+
 ### v2.21.0-beta.25
 
 **Sửa lỗi**
@@ -352,9 +364,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **proxy** Sửa lỗi proxy chỉ có mật khẩu bị mất mật khẩu và không kết nối được sau khi khởi động lại trong ứng dụng (PR #827)
 - **subagents** Sửa lỗi cuộc trò chuyện ban đầu bị đánh thức khi cuộc trò chuyện khác đã tiếp quản việc chờ tác nhân phụ bên ngoài (#828)
 - **drafts** Sửa cảnh báo sai về việc không xác nhận được đã gửi sau khi gửi tin nhắn có danh sách, tiêu đề hoặc trích dẫn (PR #831)
-
-<details>
-<summary>v2.21.0-beta.24 / v2.20.0</summary>
 
 ### v2.21.0-beta.24
 

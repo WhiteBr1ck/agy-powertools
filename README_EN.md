@@ -327,6 +327,15 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.28
+
+**Features**
+- **quota** The weekly quota burn curve now keeps the whole week, shows scale and date labels, and displays the remaining quota at each point on hover (#854, PR #855)
+
+**Bug Fixes**
+- **fonts** Fix the app freezing when the font list opens on computers with many installed fonts (#838, PR #848)
+- **remote-control** Fix conversations on other devices staying on the loading screen and older messages often failing to load (#845, PR #849)
+
 ### v2.21.0-beta.27
 
 **Features**
@@ -344,6 +353,9 @@ The extensions below are maintained and published independently by community aut
 - **install** Fix installs and updates failing when `.gemini` is on an exFAT drive (#843)
 - **git** Fix branches that share a name with a tag being listed incorrectly in the composer and failing to switch (PR #834)
 
+<details>
+<summary>v2.21.0-beta.25 / v2.20.0</summary>
+
 ### v2.21.0-beta.25
 
 **Bug Fixes**
@@ -352,9 +364,6 @@ The extensions below are maintained and published independently by community aut
 - **proxy** Fix password-only proxies losing their password and failing to connect after an in-app restart (PR #827)
 - **subagents** Fix the original conversation being woken when another conversation had taken over waiting on an external subagent (#828)
 - **drafts** Fix a false "could not confirm it was sent" warning after sending messages with lists, headings, or quotes (PR #831)
-
-<details>
-<summary>v2.21.0-beta.24 / v2.20.0</summary>
 
 ### v2.21.0-beta.24
 
