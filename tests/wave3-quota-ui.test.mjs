@@ -400,6 +400,30 @@ test('Issue #375 Part C: buildBurnCurveSparkline handles 0, 1, 2, many, same-tim
   const hist = tracker.burnHistory('alice@example.com', base + 90 * 60_000);
   assert.ok(Array.isArray(hist['gemini-5h']?.points));
   assert.ok(hist['gemini-5h'].points.length >= 2 && hist['gemini-5h'].points.length <= 32);
+
+  // Weekly burnHistory compacts into 2-hour buckets and retains up to 84 points across 7 days (preserving baseline)
+  const weeklyDir = mkdtempSync(join(tmpdir(), 'agy-w3-weekly-curve-'));
+  t.after(() => rmSync(weeklyDir, { recursive: true, force: true }));
+  const weeklyTracker = createQuotaTracker(weeklyDir);
+  const weekReset = base + 7 * 86400_000;
+  for (let i = 0; i < 7 * 48; i++) {
+    weeklyTracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: Math.max(0.2, 0.99 - i * 0.002), resetTimeMs: weekReset }] }],
+      [], [], base + i * 30 * 60_000, 'alice@example.com'
+    );
+  }
+  const weeklyHist = weeklyTracker.burnHistory('alice@example.com', base + 7 * 86400_000);
+  const weeklyPts = weeklyHist['gemini-weekly']?.points || [];
+  assert.equal(weeklyPts[0].atMs, base, 'weekly baseline point must remain pinned');
+  assert.ok(weeklyPts.length >= 80 && weeklyPts.length <= 84, `expected ~84 2h-bucketed points, got ${weeklyPts.length}`);
+  assert.ok(weeklyPts.at(-1).atMs - weeklyPts[0].atMs >= 6 * 86400_000, 'weekly curve must cover full multi-day span');
+
+  // buildBurnCurveSparkline uses straight line segments for dense (>36) curves and supports padLeft/padRight
+  const dense = buildBurnCurveSparkline(weeklyPts, { width: 256, height: 76, padLeft: 30, padRight: 6, padY: 6, smooth: 'auto' });
+  assert.equal(dense.hasCurve, true);
+  assert.ok(dense.linePath.includes(' L ') && !dense.linePath.includes(' C '), 'dense curve should use polyline segments');
+  assert.ok(Math.abs(dense.points[0].x - 30) < 0.01);
+  assert.ok(Math.abs(dense.latestPoint.x - 250) < 0.01);
 });
 
 test('Issue #375 UI: card view shows offline likely-reset badge, inline note edit (Enter/Escape/blur), burn sparkline popover, and standalone offline section', async () => {
@@ -507,6 +531,24 @@ test('Issue #375 UI: card view shows offline likely-reset badge, inline note edi
   assert.ok(ui.find(burnPop, 'agy-quota-burn-dot'));
   assert.match(ui.textOf(ui.find(burnPop, 'agy-quota-burn-footer')), /净消耗 24\.0%/);
   assert.equal(FORBIDDEN_DOTS.test(ui.textOf(burnPop)), false);
+
+  // Hovering SVG snaps to the nearest real sample point and updates top summary (Plan A)
+  const svgNode = ui.find(burnPop, 'agy-quota-burn-svg');
+  assert.equal(typeof svgNode.props.onPointerMove, 'function');
+  svgNode.props.onPointerMove({ clientX: 30, currentTarget: { getBoundingClientRect: () => ({ left: 0, width: 256 }) } });
+  tree = ui.renderQuotas();
+  const hoveredPop = ui.find(tree, 'agy-quota-burn-popover');
+  assert.ok(ui.find(hoveredPop, 'agy-quota-burn-crosshair'));
+  assert.equal(ui.textOf(ui.find(hoveredPop, 'agy-burn-head-pct')), '96.0%');
+  assert.equal(ui.textOf(ui.find(hoveredPop, 'agy-burn-reset-at')), '周期起点');
+  assert.equal(FORBIDDEN_DOTS.test(ui.textOf(hoveredPop)), false);
+
+  // Pointer leave restores default summary
+  ui.find(hoveredPop, 'agy-quota-burn-svg').props.onPointerLeave();
+  tree = ui.renderQuotas();
+  const restoredPop = ui.find(tree, 'agy-quota-burn-popover');
+  assert.equal(ui.find(restoredPop, 'agy-quota-burn-crosshair'), null);
+  assert.equal(ui.textOf(ui.find(restoredPop, 'agy-burn-head-pct')), '72.0%');
 
   // Clicking Bob's chart icon (< 2 samples) switches popover and shows clean empty state without broken SVG.
   const bobTrigger = ui.find(ui.find(tree, 'agy-account-card-a2'), 'agy-quota-burn-trigger-a2-gemini-5h');
