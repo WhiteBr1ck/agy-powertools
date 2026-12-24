@@ -3231,14 +3231,14 @@ test('Advanced tab, inline (Beta) tags, uniform Select dropdowns, Custom Provide
   assert.ok(thinkRow && predictRow);
   assert.equal(ui.collectText(ui.find(thinkRow, 'agy-inline-beta-tag')).trim(), '(Beta)');
   assert.equal(ui.collectText(ui.find(predictRow, 'agy-inline-beta-tag')).trim(), '(Beta)');
-  assert.equal(predictRow.props.description, '默认关闭。空闲且输入框为空时在行内显示续写建议，按 Tab 采纳；需在下方配置自定义 AI 模型。');
+  assert.equal(predictRow.props.description, '默认关闭。空闲且输入框为空时在行内显示续写建议，按 Tab 采纳；默认使用本机 Antigravity 内置模型，也可切换为自定义 AI 模型。');
 
   // Verify English copy for composer intent prediction too
   enAdvUi.find(enSettings0, 'agy-settings-cat-beta').props.onClick();
   const enBetaTree = enAdvUi.renderSettings();
   assert.equal(
     enAdvUi.find(enBetaTree, 'agy-setting-row-betaComposerPredict').props.description,
-    'Disabled by default. Shows an inline continuation suggestion when idle and the composer is empty, accepted via Tab; requires a custom AI model below.'
+    'Disabled by default. Shows an inline continuation suggestion when idle and the composer is empty, accepted via Tab; uses a local built-in Antigravity model by default or a custom AI model below.'
   );
 
   // Thinking translation options use Select dropdowns

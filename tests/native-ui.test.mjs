@@ -7927,7 +7927,7 @@ test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and dispos
   assert.ok(timeoutsRecorded.includes(20000));
   assert.ok(timeoutsRecorded.includes(25000));
   assert.ok(timeoutsRecorded.includes(30000));
-  assert.ok(timeoutsRecorded.includes(12000));
+  assert.ok(timeoutsRecorded.includes(33000));
 
   // Enabling betaThinkingTranslate lazily invokes beta.ensureLoaded and mounts with full contract
   await env.change({ betaThinkingTranslate: true });
@@ -8238,7 +8238,7 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   assert.match(collectText(findById(tree, 'agy-setting-row-betaSidebarTitleTranslate')), /新会话标题自动翻译.*\(Beta\)/);
   assert.match(collectText(findById(tree, 'agy-setting-row-betaComposerPredict')), /输入框意图预测.*\(Beta\)/);
   assert.match(collectText(findById(tree, 'agy-setting-row-externalSubagents')), /子智能体 \(Powertools\).*\(Beta\)/);
-  assert.match(collectText(findById(tree, 'agy-setting-row-betaComposerPredict')), /空闲且输入框为空时在行内显示续写建议，按 Tab 采纳；需在下方配置自定义 AI 模型。/);
+  assert.match(collectText(findById(tree, 'agy-setting-row-betaComposerPredict')), /空闲且输入框为空时在行内显示续写建议，按 Tab 采纳；默认使用本机 Antigravity 内置模型，也可切换为自定义 AI 模型。/);
   assert.ok(findById(tree, 'agy-ai-providers-section'));
   assert.ok(findById(tree, 'agy-ai-provider-add'));
 
@@ -13061,11 +13061,11 @@ test('PR #196 & Issue #208 native-ui wiring: zero-injection lazy-load when disab
   adapterRestoreResult = false;
   assert.equal(mountedArgs.restoreComposerSnapshot({}, {}), false);
 
-  // 48s UI timeout on enhancePrompt and 5s on abortEnhance
+  // 93s UI timeout on enhancePrompt and 5s on abortEnhance
   timeoutsRecorded.length = 0;
   const enhRes = await mountedArgs.enhancePrompt({ reqId: 'e1', prompt: 'hi' });
   assert.equal(enhRes.ok, true);
-  assert.ok(timeoutsRecorded.includes(48000));
+  assert.ok(timeoutsRecorded.includes(93000));
   const abtRes = await mountedArgs.abortEnhance('e1');
   assert.equal(abtRes.aborted, true);
 

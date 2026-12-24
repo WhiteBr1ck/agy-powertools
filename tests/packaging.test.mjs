@@ -364,6 +364,17 @@ test('PR #196 package manifest includes lib/prompt-enhancer.mjs and validatePack
   assert.throws(() => validatePackage(withoutEnhancer), /lib\/prompt-enhancer\.mjs/);
 });
 
+test('package manifest includes lib/antigravity-ls.mjs and validatePackage enforces it as required', () => {
+  const paths = new Set(bundle.files.map(f => f.path));
+  assert.equal(paths.has('lib/antigravity-ls.mjs'), true);
+
+  const withoutLs = {
+    ...bundle,
+    files: bundle.files.filter(f => f.path !== 'lib/antigravity-ls.mjs')
+  };
+  assert.throws(() => validatePackage(withoutLs), /lib\/antigravity-ls\.mjs/);
+});
+
 test('PR #164 package manifest includes all 4 Office Preview modules and validatePackage enforces each as required', () => {
   const paths = new Set(bundle.files.map(f => f.path));
   const officeRequired = [
