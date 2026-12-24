@@ -327,6 +327,13 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.27
+
+**Novidades**
+- **sidebar** Novo seletor de dispositivos na barra lateral para filtrar por dispositivo projetos, conversas e chats fixados e em andamento; desativado por padrão (#805, PR #846)
+- **quota** Os registros locais de cota offline podem ser removidos um a um. Apenas o registro local é excluído, e ele reaparece ao entrar novamente nessa conta (#842)
+- **subagents** Nova opção “Sempre usar a permissão acima”, que mantém os subagentes na permissão escolhida nas configurações sem que o chat principal possa reduzi-la; desativada por padrão (#836)
+
 ### v2.21.0-beta.26
 
 **Correções**
@@ -346,6 +353,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **subagents** Correção da reativação da conversa original quando outra conversa já havia assumido a espera por um subagente externo (#828)
 - **drafts** Correção de um aviso falso de envio não confirmado após enviar mensagens com listas, títulos ou citações (PR #831)
 
+<details>
+<summary>v2.21.0-beta.24 / v2.20.0</summary>
+
 ### v2.21.0-beta.24
 
 **Novidades**
@@ -356,9 +366,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **translate** Correção da retradução completa dos blocos de raciocínio após o término. Os parágrafos já traduzidos são mantidos e apenas os que faltam são traduzidos (#822)
 - **remote-control** Correção da ausência de contexto, velocidade e uso em conversas longas do Remote Control. Em conversas extremamente longas, eles ainda podem não aparecer (PR #810)
 - **quota** Correção da interferência entre registros de cota semanal de contas diferentes quando o modo de várias contas está desativado e o e-mail da conta não está disponível (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 

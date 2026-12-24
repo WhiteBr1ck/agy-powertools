@@ -10921,7 +10921,7 @@ test('v2.18.0 native-host RPCs wire 4-protocol providers and full External Subag
     const workerSendFast = await rpc('external.workers.send', { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write' });
     assert.equal(workerSendFast.ok, true);
     assert.equal(workerSendFast.started, true);
-    assert.deepEqual(extCalls.at(-1).opts, { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write' });
+    assert.deepEqual(extCalls.at(-1).opts, { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write', permissionFromUser: true });
     const workerSendLong = await rpc('external.workers.send', { sessionId: 'sub_1', prompt: 'long-turn' });
     assert.equal(workerSendLong.ok, true);
     assert.equal(workerSendLong.started, true);

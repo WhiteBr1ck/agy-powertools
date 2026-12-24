@@ -327,6 +327,13 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.27
+
+**Nouveautés**
+- **sidebar** Ajout d'un sélecteur d'appareil dans la barre latérale pour filtrer par appareil les projets, les conversations, les éléments épinglés et en cours ; désactivé par défaut (#805, PR #846)
+- **quota** Chaque instantané local hors ligne des quotas peut être supprimé séparément. Seul l'enregistrement local est effacé et il réapparaît après une nouvelle connexion à ce compte (#842)
+- **subagents** Ajout de l'option « Toujours utiliser l’autorisation ci-dessus », qui maintient les sous-agents sur l'autorisation choisie dans les paramètres sans que la conversation principale puisse la réduire ; désactivée par défaut (#836)
+
 ### v2.21.0-beta.26
 
 **Corrections**
@@ -346,6 +353,9 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **subagents** Correction du réveil de la conversation d'origine alors qu'une autre conversation avait pris le relais de l'attente d'un sous-agent externe (#828)
 - **drafts** Correction d'un faux avertissement d'envoi non confirmé après l'envoi de messages contenant des listes, des titres ou des citations (PR #831)
 
+<details>
+<summary>v2.21.0-beta.24 / v2.20.0</summary>
+
 ### v2.21.0-beta.24
 
 **Nouveautés**
@@ -356,9 +366,6 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **translate** Correction de la retraduction complète des blocs de réflexion une fois la réflexion terminée. Les paragraphes déjà traduits sont conservés et seuls les manquants sont traduits (#822)
 - **remote-control** Correction de l'absence du contexte, de la vitesse et de l'utilisation dans les longues conversations Remote Control. Ils peuvent encore manquer dans les conversations extrêmement longues (PR #810)
 - **quota** Correction des enregistrements de quota hebdomadaire de comptes différents qui s'influençaient lorsque le mode multicompte est désactivé et que l'e-mail du compte est indisponible (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 
