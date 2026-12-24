@@ -260,3 +260,46 @@ test('Issue #838: 大字体库按虚拟窗口渲染并仅按需本地化可见�
   assert.equal(ui.byId(tree, 'agy-font-picker-option').length, 0);
   assert.ok(pauses > pausesBeforeClose);
 });
+
+test('Issue #838: 大字体库中的方向键、Home 与 End 按完整列表移动焦点', async () => {
+  for (const [componentName, prefix] of [['CustomFontSetting', 'agy-font-picker'], ['CustomCodeFontSetting', 'agy-code-font-picker']]) {
+    const names = Array.from({ length: 200 }, (_, i) => `Font ${String(i).padStart(3, '0')}`);
+    const ui = picker(async () => names, '', 'en', {}, componentName, { runEffects: true });
+    ui.open(ui.render());
+    await tick();
+    let focused = '', handlers = new Map();
+    const listNode = { scrollTop: 0, querySelectorAll: () => [...handlers.values()].map(item => item.node) };
+    const paint = () => {
+      const tree = ui.render();
+      handlers = new Map(ui.byId(tree, `${prefix}-option`).map(option => {
+        const name = option.props['data-font-family'];
+        return [name, { option, node: { dataset: { fontFamily: name }, parentElement: listNode, focus: () => { focused = name; } } }];
+      }));
+      ui.all(tree, node => node.props?.role === 'listbox')[0].props.ref(listNode);
+    };
+    const press = (name, key) => {
+      const { option, node } = handlers.get(name);
+      focused = '';
+      option.props.onKeyDown({ key, preventDefault() {}, currentTarget: node });
+    };
+    paint();
+    const lastRendered = [...handlers.keys()].at(-1), below = names[names.indexOf(lastRendered) + 1];
+    for (const [from, key, expected] of [
+      ['Font 000', 'ArrowDown', 'Font 001'], [lastRendered, 'ArrowDown', below],
+      [below, 'Home', 'Font 000'], ['Font 000', 'End', 'Font 199'],
+      ['Font 199', 'ArrowDown', 'Font 000'], ['Font 000', 'ArrowUp', 'Font 199']
+    ]) {
+      press(from, key);
+      if (!focused) {
+        const listQuery = listNode.querySelectorAll;
+        // React focuses after commit: hand the effect the rows that this render produces.
+        listNode.querySelectorAll = () => names.map(name => ({ dataset: { fontFamily: name }, focus: () => { focused = name; } }));
+        paint();
+        listNode.querySelectorAll = listQuery;
+      }
+      assert.equal(focused, expected, `${componentName} ${from} ${key}`);
+      assert.ok(handlers.has(expected), `${expected} must be rendered after ${key}`);
+      paint();
+    }
+  }
+});
