@@ -142,12 +142,13 @@ test('only machine refresh nudges the closest sibling clock, never project limit
   fiber.memoizedState = clock(now, null);
   adapter.setSidebarMachineFilter(args => args);
   fiber.memoizedState = target;
-  target.next = clock(now - 600001, clock(now + 600001));
+  target.next = clock(1_577_836_799_999, clock(now + 600001));
   adapter.setSidebarMachineFilter(args => args);
   assert.equal(calls.length, 1);
-  target.next = clock(now - 600000);
+  // Real Antigravity 2.43.0 sidebar clocks can stay idle >10 min (e.g. >1 hour).
+  target.next = clock(now - 3820000, clock(now - 3845000));
   adapter.setSidebarMachineFilter(args => args);
-  assert.deepEqual(calls[1], [now - 600000, now]);
+  assert.deepEqual(calls[1], [now - 3820000, now]);
 });
 
 test('local mode discovers remote IDs from top-level and grouped inputs and upgrades labels by ID', t => {
