@@ -327,6 +327,13 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.27
+
+**Features**
+- **sidebar** Add a sidebar device switcher that filters projects, conversations, pinned and running chats by device; off by default (#805, PR #846)
+- **quota** Local offline quota snapshots can now be removed one by one. Only the local record is deleted, and it returns after you sign in to that account again (#842)
+- **subagents** Add an "Always use the permission above" switch that keeps subagents on the permission chosen in Settings, so the main chat cannot lower it; off by default (#836)
+
 ### v2.21.0-beta.26
 
 **Bug Fixes**
@@ -346,6 +353,9 @@ The extensions below are maintained and published independently by community aut
 - **subagents** Fix the original conversation being woken when another conversation had taken over waiting on an external subagent (#828)
 - **drafts** Fix a false "could not confirm it was sent" warning after sending messages with lists, headings, or quotes (PR #831)
 
+<details>
+<summary>v2.21.0-beta.24 / v2.20.0</summary>
+
 ### v2.21.0-beta.24
 
 **Features**
@@ -356,9 +366,6 @@ The extensions below are maintained and published independently by community aut
 - **translate** Fix whole thinking blocks being translated again after thinking ends. Finished paragraphs are kept and only missing ones are translated (#822)
 - **remote-control** Fix long Remote Control conversations not showing context, speed, and usage. Extremely long conversations may still not show them (PR #810)
 - **quota** Fix weekly quota records of different accounts affecting each other when multi-account is off and the account email is unavailable (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 
