@@ -554,7 +554,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     canRestartAntigravity: () => Boolean(hooks.canRestartAntigravity?.()),
     restartAntigravity: () => hooks.restartAntigravity?.(),
     betaProviders: () => (typeof hooks.betaProviders === 'function' ? hooks.betaProviders() : hooks.betaProviders),
-    betaProvidersList: () => (hooks.betaProvidersList ? hooks.betaProvidersList() : Promise.resolve({ ok: true, providers: [] })),
+    betaProvidersList: opts => (hooks.betaProvidersList ? hooks.betaProvidersList(opts) : Promise.resolve({ ok: true, providers: [] })),
     betaDetectLocalProviders: hooks.betaDetectLocalProviders,
     betaProviderSave: payload => (hooks.betaProviderSave ? hooks.betaProviderSave(payload) : Promise.resolve({ ok: true, provider: payload, providers: [payload] })),
     betaProviderDelete: id => (hooks.betaProviderDelete ? hooks.betaProviderDelete(id) : Promise.resolve({ ok: true, removed: true, providers: [] })),
@@ -12529,18 +12529,21 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
     }
   ];
 
+  let listCalls = 0;
+  let lastListOpts = null;
   const ui = createPanelHarness(
     null,
     { enabled: true, language: 'zh-CN', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
     {
       onChange: patch => changes.push(patch),
       betaProviders: () => providers,
-      betaProvidersList: async () => ({ ok: true, providers }),
+      betaProvidersList: async opts => { listCalls++; lastListOpts = opts || null; return { ok: true, providers }; },
       betaDetectLocalProviders: async () => { detectCalls++; return { ok: true, providers: detectedList }; },
       betaProviderSave: async payload => {
         savedPayloads.push(payload);
+        const existingId = typeof payload.id === 'string' && payload.id.trim() ? payload.id.trim() : '';
         const saved = {
-          id: `prov-local-${savedPayloads.length}`,
+          id: existingId || `prov-local-${savedPayloads.length}`,
           name: payload.name,
           protocol: payload.protocol,
           baseUrl: payload.baseUrl,
@@ -12549,7 +12552,9 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
           models: payload.models || [],
           ...(payload.modelMeta ? { modelMeta: payload.modelMeta } : {})
         };
-        providers = [...providers, saved];
+        providers = existingId && providers.some(p => p.id === existingId)
+          ? providers.map(p => (p.id === existingId ? saved : p))
+          : [...providers, saved];
         return { ok: true, provider: saved, providers };
       }
     }
@@ -12590,14 +12595,58 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
   tree = ui.renderSettings();
   assert.equal(ui.find(tree, 'agy-provider-name').props.value, 'LM Studio');
   assert.equal(ui.find(tree, 'agy-provider-base-url').props.value, 'http://127.0.0.1:1234/v1');
-  // Already-configured Magpie must NOT offer an active one-click import button that creates duplicates
+  // Already-configured Magpie with live models must offer one-click Update (never Import) to avoid duplicates
   assert.equal(ui.find(tree, 'agy-provider-detected-import-magpie'), null);
-  const configuredBtn = ui.find(tree, 'agy-provider-detected-configured-magpie');
-  assert.ok(configuredBtn);
-  assert.equal(configuredBtn.props.disabled, true);
-  assert.equal(ui.collectText(configuredBtn), '已配置');
+  assert.equal(ui.find(tree, 'agy-provider-detected-configured-magpie'), null);
+  const updateBtn = ui.find(tree, 'agy-provider-detected-update-magpie');
+  assert.ok(updateBtn);
+  assert.equal(updateBtn.props.disabled, false);
+  assert.equal(ui.collectText(updateBtn), '一键更新');
   // Unconfigured Ollama still offers one-click import
   assert.ok(ui.find(tree, 'agy-provider-detected-import-ollama'));
+
+  // Clicking one-click Update overwrites the existing provider in place instead of creating a duplicate
+  await updateBtn.props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 2);
+  assert.equal(savedPayloads[1].id, 'prov-local-1');
+  assert.equal(providers.length, 1);
+
+  // Fill + Save on an already-configured Magpie provider also updates in place (no duplicate created)
+  ui.find(tree, 'agy-ai-provider-detect').props.onClick();
+  tree = ui.renderSettings();
+  await ui.find(tree, 'agy-provider-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-provider-detected-fill-magpie').props.onClick();
+  tree = ui.renderSettings();
+  await ui.find(tree, 'agy-provider-save').props.onClick?.();
+  if (savedPayloads.length < 3) {
+    await ui.find(tree, 'agy-ai-provider-modal').children?.find?.(c => c?.type === 'form')?.props?.onSubmit?.({ preventDefault() {} });
+  }
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 3);
+  assert.equal(savedPayloads[2].id, 'prov-local-1');
+  assert.equal(providers.length, 1);
+
+  // Close the picker (kept open after importing into an effort-enabled slot), then re-open to verify live refresh
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  const prevListCalls = listCalls;
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.ok(listCalls > prevListCalls);
+  assert.deepEqual({ ...lastListOpts }, { force: true });
+  const refreshBtn = ui.find(tree, 'agy-model-picker-refresh-enhance');
+  assert.ok(refreshBtn);
+  const beforeManualRefresh = listCalls;
+  refreshBtn.props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.equal(listCalls, beforeManualRefresh + 1);
 });
 
 test('SSH remote windows hide local AI provider detection controls and handle SSH_UNSUPPORTED responses cleanly', async () => {
