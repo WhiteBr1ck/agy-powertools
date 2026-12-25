@@ -3277,7 +3277,19 @@ test('Custom Providers saves selected catalog metadata and keeps saved overrides
   change('agy-provider-base-url', 'https://relay.example/v1');
   await fetch();
   change('agy-provider-models', 'deepseek-relay, manual-only');
+  click('agy-provider-context-toggle');
+  const contextField = (id, model) => ui.findAll(ui.renderSettings(), node => node.props?.['data-testid'] === id)[model === 'manual-only' ? 1 : 0];
+  const typeContext = value => contextField('agy-provider-context-input', 'manual-only').props.onChange({ target: { value } });
+  // The hint explains what was typed, in the other notation.
+  for (const [typed, hint] of [['100000', '= 100K'], ['100,000', '= 100,000'], ['100K', '= 100,000'], ['0.5m', '= 500,000'], ['1048576', '= 1,048,576'], ['20万', '= 200,000'], ['500', 'error'], ['abc', 'error'], ['', '']]) {
+    typeContext(typed);
+    const node = contextField('agy-provider-context-hint', 'manual-only');
+    if (hint === 'error') assert.equal(node.props['data-tone'], 'error', typed);
+    else assert.equal(ui.collectText(node), hint, typed);
+  }
+  typeContext('100000');
   await save();
+  assert.deepEqual(payloads.at(-1).contextWindows, { 'manual-only': 100000 });
   assert.deepEqual(payloads.at(-1).modelMeta, { 'deepseek-relay': { contextWindow: 1_048_576 } });
   const [created] = store.list();
   assert.equal(created.modelMeta['deepseek-relay'].contextWindow, 1_048_576);
