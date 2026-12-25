@@ -201,7 +201,10 @@ function createPanelsHarness(initialOpts = {}, hooks = {}) {
     betaProviders: () => hooks.providers || [],
     betaProvidersList: () => Promise.resolve({ ok: true, providers: hooks.providers || [] }),
     externalWorkers: () => hooks.initialExternalWorkers || null,
+    externalWorkerDetail: id => (hooks.externalWorkerDetail ? hooks.externalWorkerDetail(id) : null),
     listExternalWorkers: opts => (hooks.listExternalWorkers ? hooks.listExternalWorkers(opts) : Promise.resolve({ ok: true })),
+    getExternalWorkerStatus: opts => (hooks.getExternalWorkerStatus ? hooks.getExternalWorkerStatus(opts) : Promise.resolve({ ok: true, active: [], recent: [] })),
+    getExternalWorkerDetail: (id, opts) => (hooks.getExternalWorkerDetail ? hooks.getExternalWorkerDetail(id, opts) : Promise.resolve({ ok: true, session: null })),
     listCompanionMods: () => Promise.resolve({ ok: true, mods: [] })
   });
 
@@ -280,6 +283,7 @@ function createPanelsHarness(initialOpts = {}, hooks = {}) {
       context.__agyLocalePack = getLocalePack(lang);
     },
     renderSettings: () => renderNode(React.createElement(panels.Settings), 'Settings'),
+    renderSubagentWorkspace: (props = {}) => renderNode(React.createElement(panels.SubagentWorkspaceView, props), 'SubagentWorkspace'),
     find,
     collectText,
     flushEffects,
@@ -1411,6 +1415,248 @@ test('UnifiedModelPicker integrates Claude Code ONLY for External Subagents, pro
       assert.ok(ui.find(langTree, 'agy-setting-externalPermission-claude-note'), `Claude MCP note missing for locale ${lang}`);
       assert.ok(ui.find(langTree, 'agy-setting-externalPermission-claude-version-warning'), `Claude version warning missing for locale ${lang}`);
     }
+  } finally {
+    ui.dispose();
+  }
+});
+
+test('PR 2: Claude live stream_event streams thinking/text/tool_use, reconciles in-place with zero duplicates, and captures rich tool previews & diffs', async () => {
+  const snapshots = [];
+  let clock = 1000;
+  const res = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'inspect and patch',
+    cwd: '/repo',
+    now: () => clock,
+    isRunnableFn: () => true,
+    onProgress: s => snapshots.push(s),
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        const send = obj => child.stdout.write(JSON.stringify(obj) + '\n');
+        send({ type: 'system', subtype: 'init', session_id: 's_stream_pr2', model: 'claude-sonnet-4-5' });
+        send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1', model: 'claude-sonnet-4-5' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } } });
+        clock = 1500;
+        send({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Checking ' } } });
+        clock = 2000;
+        send({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'files.' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+        clock = 2100;
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } });
+        clock = 2400;
+        send({ type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Let me check.' } } });
+        // tool_use content_block_start must emit immediately even within the 250ms throttle window!
+        clock = 2410;
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'tu_edit_1', name: 'Edit' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 3, content_block: { type: 'tool_use', id: 'tu_bash_1', name: 'Bash' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 4, content_block: { type: 'tool_use', id: 'tu_read_1', name: 'Read' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 5, content_block: { type: 'tool_use', id: 'tu_grep_1', name: 'Grep' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 6, content_block: { type: 'tool_use', id: 'tu_web_1', name: 'WebSearch' } } });
+        send({ type: 'stream_event', event: { type: 'message_stop' } });
+        clock = 2500;
+        send({
+          type: 'assistant',
+          session_id: 's_stream_pr2',
+          message: {
+            id: 'msg_1',
+            model: 'claude-sonnet-4-5',
+            content: [
+              { type: 'thinking', thinking: 'Checking files.' },
+              { type: 'text', text: 'Let me check.' },
+              { type: 'tool_use', id: 'tu_edit_1', name: 'Edit', input: { file_path: '/repo/src/a.js', old_string: 'const a = 1;\nconst b = 2;', new_string: 'const a = 1;\nconst b = 3;\nconst c = 4;' } },
+              { type: 'tool_use', id: 'tu_bash_1', name: 'Bash', input: { command: 'npm test', description: 'Run unit tests' } },
+              { type: 'tool_use', id: 'tu_read_1', name: 'Read', input: { file_path: '/repo/README.md', offset: 10, limit: 20 } },
+              { type: 'tool_use', id: 'tu_grep_1', name: 'Grep', input: { pattern: 'foo', path: '/repo/src', glob: '*.js' } },
+              { type: 'tool_use', id: 'tu_web_1', name: 'WebSearch', input: { query: 'node test runner' } }
+            ]
+          }
+        });
+        send({ type: 'tool_progress', tool_use_id: 'tu_bash_1', elapsed_time_seconds: 3.2 });
+        send({
+          type: 'user',
+          session_id: 's_stream_pr2',
+          message: {
+            content: [
+              { type: 'tool_result', tool_use_id: 'tu_edit_1', content: 'Updated src/a.js' },
+              { type: 'tool_result', tool_use_id: 'tu_bash_1', is_error: true, content: [{ type: 'text', text: 'Test failed' }, { type: 'text', text: 'exit 1' }] },
+              { type: 'tool_result', tool_use_id: 'tu_read_1', content: 'readme body' },
+              { type: 'tool_result', tool_use_id: 'tu_grep_1', content: 'src/a.js:1' },
+              { type: 'tool_result', tool_use_id: 'tu_web_1', content: 'results' }
+            ]
+          }
+        });
+        send({ type: 'result', subtype: 'success', session_id: 's_stream_pr2', result: 'Done!', duration_ms: 2000 });
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+
+  // Live streaming emitted thinking/text/running tool BEFORE assistant finalized
+  assert.equal(snapshots.some(s => s.steps.some(st => st.thinking === 'Checking files.')), true);
+  assert.equal(snapshots.some(s => s.steps.some(st => st.toolCalls?.some(tc => tc.id === 'tu_edit_1' && tc.status === 'running'))), true);
+
+  // Zero duplicate thinking/text/tool steps after assistant reconciliation
+  const thinkingSteps = res.steps.filter(s => typeof s.thinking === 'string');
+  const textSteps = res.steps.filter(s => typeof s.text === 'string');
+  const editCalls = res.steps.flatMap(s => s.toolCalls || []).filter(tc => tc.id === 'tu_edit_1');
+  assert.equal(thinkingSteps.length, 1);
+  assert.equal(thinkingSteps[0].thinking, 'Checking files.');
+  assert.ok(thinkingSteps[0].thinkingDurationMs >= 1000);
+  assert.equal(textSteps.length, 1);
+  assert.equal(textSteps[0].text, 'Let me check.');
+  assert.equal(editCalls.length, 1);
+  assert.equal(editCalls[0].added, 2);
+  assert.equal(editCalls[0].removed, 1);
+  assert.equal(editCalls[0].output, 'Updated src/a.js');
+  assert.deepEqual(res.touchedFiles, [{ path: editCalls[0].path, added: 2, removed: 1 }]);
+
+  const bashCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_bash_1');
+  assert.equal(bashCall.summary, 'Run unit tests');
+  assert.equal(bashCall.ok, false);
+  assert.equal(bashCall.output, 'Test failed\nexit 1');
+  const progressSnap = snapshots.find(s => s.eventType === 'tool_progress');
+  assert.equal(progressSnap.steps.flatMap(st => st.toolCalls || []).find(tc => tc.id === 'tu_bash_1').durationMs, 3200);
+
+  const readCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_read_1');
+  assert.equal(readCall.args.offset, 10);
+  assert.equal(readCall.args.limit, 20);
+  const grepCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_grep_1');
+  assert.equal(grepCall.args.pattern, 'foo');
+  assert.equal(grepCall.args.glob, '*.js');
+  const webCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_web_1');
+  assert.equal(webCall.summary, 'node test runner');
+});
+
+test('PR 2: SubagentWorkspaceView isolates per-session drafts, fixes multi-turn elapsed timer, classifies tools, localizes phases, and preserves knownRev cache', async () => {
+  const nowTs = Date.now();
+  const detailCalls = [];
+  let revResponse = {
+    ok: true,
+    rev: 'rev_a_1',
+    session: {
+      sessionId: 'sess_a',
+      parentConversationId: 'conv-1',
+      role: 'Worker A',
+      status: 'running',
+      phase: 'waiting_parent',
+      runStartedAt: nowTs - 4_000,
+      turns: [
+        { prompt: 'turn 1', status: 'completed', startedAt: nowTs - 600_000, finishedAt: nowTs - 590_000, steps: [] },
+        { prompt: 'turn 2', status: 'running', startedAt: nowTs - 4_000, steps: [] }
+      ]
+    }
+  };
+  const detailB = {
+    sessionId: 'sess_b',
+    parentConversationId: 'conv-1',
+    role: 'Worker B',
+    status: 'completed',
+    phase: 'completed',
+    turns: [{ prompt: 'done', status: 'completed', steps: [] }]
+  };
+
+  const liveStatusPayload = {
+    ok: true,
+    active: [{ sessionId: 'sess_a', role: 'Worker A', status: 'running', phase: 'waiting_parent', parentConversationId: 'conv-1', runStartedAt: nowTs - 4_000 }],
+    recent: [{ sessionId: 'sess_b', role: 'Worker B', status: 'completed', phase: 'completed', parentConversationId: 'conv-1' }],
+    totalActiveCount: 1,
+    totalRecentCount: 1
+  };
+  const ui = createPanelsHarness(
+    { language: 'zh-CN', externalSubagents: true },
+    {
+      initialExternalWorkers: liveStatusPayload,
+      externalWorkerDetail: id => (id === 'sess_a' ? revResponse.session : (id === 'sess_b' ? detailB : null)),
+      getExternalWorkerStatus: async () => liveStatusPayload,
+      getExternalWorkerDetail: async (id, opts) => {
+        detailCalls.push({ id, opts });
+        if (id === 'sess_a' && opts?.knownRev === 'rev_a_1') return { ok: true, unchanged: true, rev: 'rev_a_1' };
+        return id === 'sess_a' ? revResponse : { ok: true, session: detailB, rev: 'rev_b_1' };
+      }
+    }
+  );
+  try {
+    const childText = node => {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(childText).join('');
+      return childText(node.children);
+    };
+
+    // 1. waiting_parent phase is localized (never raw 'waiting_parent'), and live elapsed uses Turn 2 (~4s, NOT Turn 1's 10m!)
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    await ui.flushEffects();
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(childText(ui.find(tree, 'agy-subws-live-status')).includes('等待回复'), true);
+    const elapsedText = childText(ui.find(tree, 'agy-subws-live-elapsed')).trim();
+    assert.doesNotMatch(elapsedText, /m/);
+
+    // 2. answering phase localizes to 正在回复… / Responding…
+    liveStatusPayload.active[0].phase = 'answering';
+    revResponse = { ...revResponse, session: { ...revResponse.session, phase: 'answering' } };
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(childText(ui.find(tree, 'agy-subws-live-status')).includes('正在回复…'), true);
+    ui.setLanguage('en');
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(childText(ui.find(tree, 'agy-subws-live-status')).includes('Responding…'), true);
+
+    // 3. Tool classification & MCP display formatting (WebSearch, NotebookEdit, mcp__github__search -> github/search)
+    const toolDetail = {
+      ...revResponse.session,
+      turns: [
+        revResponse.session.turns[0],
+        {
+          prompt: 'turn 2',
+          status: 'running',
+          startedAt: nowTs - 4_000,
+          steps: [
+            {
+              toolCalls: [
+                { id: 't1', name: 'WebSearch', args: { query: 'test' }, ok: true },
+                { id: 't2', name: 'NotebookEdit', args: { notebook_path: 'nb/demo.ipynb' }, ok: true },
+                { id: 't3', name: 'mcp__github__search', summary: 'mcp__github__search', ok: true }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+    const toolUi = createPanelsHarness(
+      { language: 'zh-CN', externalSubagents: true },
+      {
+        initialExternalWorkers: liveStatusPayload,
+        externalWorkerDetail: id => (id === 'sess_a' ? toolDetail : null),
+        getExternalWorkerStatus: async () => liveStatusPayload,
+        getExternalWorkerDetail: async () => ({ ok: true, session: toolDetail, rev: 'rev_a_2' })
+      }
+    );
+    try {
+      const toolTree = toolUi.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+      const groupToggle = toolUi.find(toolTree, 'agy-subws-tool-group-toggle-1-tg-0');
+      assert.ok(groupToggle);
+      assert.match(childText(toolUi.find(toolTree, 'agy-subws-tool-1-0-2')), /github\/search/);
+      assert.equal(childText(toolUi.find(toolTree, 'agy-subws-tool-1-0-2')).includes('mcp__github__search mcp__github__search'), false);
+    } finally {
+      toolUi.dispose();
+    }
+
+    // 4. Draft isolation across session switches (initialIdChanged)
+    const textarea = ui.find(tree, 'agy-ext-subagent-input');
+    assert.ok(textarea);
+    textarea.props.onChange({ target: { value: 'Draft for A', style: {} } });
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.value, 'Draft for A');
+
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_b' });
+    assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.value, '');
+
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.value, 'Draft for A');
+
+    // 4. knownRev unchanged poll keeps cached detail intact
+    assert.ok(detailCalls.some(c => c.id === 'sess_a'));
   } finally {
     ui.dispose();
   }

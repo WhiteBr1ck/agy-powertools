@@ -5582,3 +5582,28 @@ test('Issue #859: official translations win and only missing text is filled in',
   assert.deepEqual(broken.texts(), ours);
   for (const item of [english, chinese, french, broken]) item.ctx.__agyLocalization.dispose();
 });
+
+test('Responding… and Waiting for reply localize cleanly across all 13 languages without middle dots', () => {
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  const pairs = [
+    ['正在回复…', '正在回覆…', 'Responding…'],
+    ['等待回复', '等待回覆', 'Waiting for reply']
+  ];
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of pairs) {
+      const rendered = context.__agyI18n.uiText(zh, en, language);
+      assert.ok(rendered?.trim(), `${language}: empty ${en}`);
+      if (pack) {
+        assert.equal(rendered, pack.uiEntries[en], `${language}: mismatch for ${en}`);
+        assert.notEqual(rendered, en, `${language}: untranslated ${en}`);
+      } else {
+        assert.equal(rendered, ({ 'zh-CN': zh, 'zh-TW': tw, en })[language]);
+      }
+      assert.doesNotMatch(rendered, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden middle dot in ${rendered}`);
+    }
+  }
+});
