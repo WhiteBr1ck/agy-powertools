@@ -12601,6 +12601,7 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
           apiKey: payload.apiKey || '',
           enableProviderWebSearch: payload.enableProviderWebSearch !== false,
           models: payload.models || [],
+          ...(payload.autoSyncModels === true ? { autoSyncModels: true } : {}),
           ...(payload.modelMeta ? { modelMeta: payload.modelMeta } : {})
         };
         providers = existingId && providers.some(p => p.id === existingId)
@@ -12631,6 +12632,7 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
   tree = ui.renderSettings();
   assert.equal(savedPayloads.length, 1);
   assert.equal(savedPayloads[0].baseUrl, 'http://127.0.0.1:3425/v1');
+  assert.equal(savedPayloads[0].autoSyncModels, true);
   assert.deepEqual({ ...changes.at(-1) }, { betaAiEnhanceModel: 'prov-local-1::workbuddy-ai/deepseek-v4.1-flash' });
 
   // 2. BetaCustomAiSection detect button -> opens modal and populates detected list on manual click
@@ -12662,6 +12664,7 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
   tree = ui.renderSettings();
   assert.equal(savedPayloads.length, 2);
   assert.equal(savedPayloads[1].id, 'prov-local-1');
+  assert.equal(savedPayloads[1].autoSyncModels, true);
   assert.equal(providers.length, 1);
 
   // Fill + Save on an already-configured Magpie provider also updates in place (no duplicate created)
@@ -12680,7 +12683,22 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
   tree = ui.renderSettings();
   assert.equal(savedPayloads.length, 3);
   assert.equal(savedPayloads[2].id, 'prov-local-1');
+  assert.equal(savedPayloads[2].autoSyncModels, true);
   assert.equal(providers.length, 1);
+
+  // Manually changing the model selection opts the provider out of automatic full-list sync
+  ui.find(tree, 'agy-ai-provider-edit-prov-local-1').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-provider-models').props.onChange({ target: { value: 'workbuddy-ai/deepseek-v4.1-flash, picked/only' } });
+  tree = ui.renderSettings();
+  await ui.find(tree, 'agy-provider-save').props.onClick?.();
+  if (savedPayloads.length < 4) {
+    await ui.find(tree, 'agy-ai-provider-modal').children?.find?.(c => c?.type === 'form')?.props?.onSubmit?.({ preventDefault() {} });
+  }
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 4);
+  assert.equal(savedPayloads[3].autoSyncModels, false);
 
   // Close the picker (kept open after importing into an effort-enabled slot), then re-open to verify live refresh
   ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();

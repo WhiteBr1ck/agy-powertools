@@ -271,6 +271,7 @@ test('syncMagpieProvidersLive updates stale models and changed loopback port whi
       enableProviderWebSearch: true,
       headers: {},
       models: ['old/model-a', 'old/model-b'],
+      autoSyncModels: true,
       modelMeta: { 'old/model-a': { contextWindow: 8192, fetchedAt: 100 } },
       createdAt: 1,
       updatedAt: 1
@@ -328,6 +329,7 @@ test('syncMagpieProvidersLive skips writes when only fetchedAt changes and prese
       enableProviderWebSearch: true,
       headers: {},
       models: ['live/model-1'],
+      autoSyncModels: true,
       modelMeta: { 'live/model-1': { contextWindow: 128000, fetchedAt: 100 } },
       createdAt: 1,
       updatedAt: 1
@@ -357,6 +359,68 @@ test('syncMagpieProvidersLive skips writes when only fetchedAt changes and prese
   assert.equal(errRes.updated, false);
   assert.equal(store.upsertCalls, 0);
   assert.deepEqual(errRes.providers[0].models, ['live/model-1']);
+});
+
+test('syncMagpieProvidersLive preserves manually curated models unless the provider opted into auto-sync', async () => {
+  const store = makeMemoryProvidersStore([
+    {
+      id: 'prov_manual',
+      name: 'Magpie',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiKey: '',
+      enableProviderWebSearch: true,
+      headers: {},
+      models: ['picked/model-a', 'picked/model-b'],
+      createdAt: 1,
+      updatedAt: 1
+    }
+  ]);
+  let listCalls = 0;
+
+  const res = await syncMagpieProvidersLive({
+    aiProviders: store,
+    readFileFn: async () => JSON.stringify({ addr: '127.0.0.1:3425' }),
+    listModelsFn: async () => {
+      listCalls += 1;
+      return { ok: true, models: ['full/model-a', 'full/model-b', 'full/model-c'] };
+    }
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.updated, false);
+  assert.equal(listCalls, 0);
+  assert.equal(store.upsertCalls, 0);
+  assert.deepEqual(res.providers[0].models, ['picked/model-a', 'picked/model-b']);
+});
+
+test('syncMagpieProvidersLive treats an empty live model list as a failed sync and preserves saved models', async () => {
+  const store = makeMemoryProvidersStore([
+    {
+      id: 'prov_magpie',
+      name: 'Magpie',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiKey: '',
+      enableProviderWebSearch: true,
+      headers: {},
+      models: ['saved/model'],
+      autoSyncModels: true,
+      createdAt: 1,
+      updatedAt: 1
+    }
+  ]);
+
+  const res = await syncMagpieProvidersLive({
+    aiProviders: store,
+    readFileFn: async () => JSON.stringify({ addr: '127.0.0.1:3425' }),
+    listModelsFn: async () => ({ ok: true, models: [], modelMeta: {} })
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.updated, false);
+  assert.equal(store.upsertCalls, 0);
+  assert.deepEqual(res.providers[0].models, ['saved/model']);
 });
 
 test('isMagpieStoredProvider excludes non-loopback and non-OpenAI providers', () => {
