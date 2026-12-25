@@ -3266,6 +3266,49 @@ test('Antigravity 2.42+/2.43.0 official i18n: readLiveAgentState and refreshSide
   adapter.dispose();
 });
 
+test('Issue #872: a companion mod wrapping sidebarItems between syncs does not make the two wrappers call each other forever', () => {
+  const nativeFlat = args => args.groups.flatMap(g => [
+    { type: 'header', id: `header-${g.id}`, groupId: g.id },
+    ...g.items.map(it => ({ type: 'row', id: it.cascadeId, isIndented: true, groupId: g.id }))
+  ]);
+  const args = { groupBy: 'project', onlyShowFirstFewConvos: {}, groups: [
+    { id: 'p1', items: [{ cascadeId: 'c1' }, { cascadeId: 'c2' }, { cascadeId: 'c3' }] },
+    { id: 'remote', items: [{ cascadeId: 'r1' }] }
+  ] };
+  for (const scoped of [true, false]) {
+    const hooks = { s0d: nativeFlat };
+    const context = vm.createContext({
+      document: { querySelector: () => null },
+      __agyNativeBindings: { names: { sidebarItems: 's0d' } },
+      ...(scoped ? { __agyScopeHooks: hooks, __agyScopeOriginals: { s0d: nativeFlat } } : { s0d: nativeFlat })
+    });
+    const host = scoped ? hooks : context;
+    vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+    const adapter = context.__agyNativeAdapter;
+    // Same shape as agy-powertools-mods-project-style: wrap whatever hook is current, sharing one "previous" slot.
+    let modPrev;
+    const syncMod = () => {
+      if (host.s0d.__modWrapper) return;
+      modPrev = host.s0d;
+      const wrapped = a => modPrev({ ...a, groups: a.groups.filter(g => g.id !== 'remote') });
+      wrapped.__modWrapper = true;
+      host.s0d = wrapped;
+    };
+
+    adapter.setEnabled(true);
+    adapter.setSidebarProjectLimit(2);
+    for (let i = 0; i < 3; i++) {
+      syncMod();
+      adapter.setSidebarProjectLimit(2);
+      const items = host.s0d(args);
+      assert.deepEqual(Array.from(items.filter(x => x.type === 'row'), x => x.id), ['c1', 'c2']);
+      assert.equal(items.at(-1).label, 'See all (3)');
+    }
+    adapter.dispose();
+    assert.ok(Array.isArray(host.s0d(args)));
+  }
+});
+
 test('Issue #793: sideQuestionSurface/sideQuestionTurns preserve global fiber(), isolate parent agentState, and return full turn text', () => {
   const longBody = `${'A'.repeat(900)}${'M'.repeat(1200)}${'Z'.repeat(2100)}`;
   const sideState = {
