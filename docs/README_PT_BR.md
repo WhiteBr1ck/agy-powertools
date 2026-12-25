@@ -327,6 +327,24 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.29
+
+**Novidades**
+- **language** Quando o Antigravity já usa o mesmo idioma, a tradução oficial é mantida e o plugin só completa o texto que falta (#859)
+- **subagents** É possível definir o tamanho do contexto de cada modelo de provedor personalizado usado pelos subagentes externos
+- **files** Segure Option / Alt e clique em um arquivo para abri-lo com o aplicativo padrão (PR #869)
+- **mods** A página de plugins complementares pode verificar atualizações dos plugins selecionados instalados. Novas versões são apenas avisadas, nunca instaladas automaticamente (#856, PR #866)
+- **remote-control** Novo botão para o uso de conversas em outros dispositivos, que pode ser desativado se elas carregarem devagar; ativado por padrão (#845)
+
+**Correções**
+- **quota** Correção das estimativas de cota muito altas ou exibidas como `-` depois que a cota é restaurada no meio do ciclo, como na redefinição de Natal (#862, #865)
+- **quota** Correção das estimativas altas demais quando a cota é descontada com alguns minutos de atraso e era confundida com uso em outro dispositivo (#857)
+- **compatibility** Correção do plugin que não aparecia e informava uma incompatibilidade falsa ao iniciar em computadores mais lentos (#858)
+- **fonts** Correção de um possível travamento ao arrastar a barra de rolagem da lista de fontes (#838)
+- **remote-control** Redução dos travamentos ao carregar mensagens antigas em conversas de outros dispositivos (#845)
+- **progress** Correção da lista de tarefas antiga e inacabada que continuava visível após o fim das respostas seguintes (#864)
+- **sync** Redução do tráfego da pasta de sincronização; históricos grandes são sincronizados com menos frequência (#850)
+
 ### v2.21.0-beta.28
 
 **Novidades**
@@ -343,6 +361,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **quota** Os registros locais de cota offline podem ser removidos um a um. Apenas o registro local é excluído, e ele reaparece ao entrar novamente nessa conta (#842)
 - **subagents** Nova opção “Sempre usar a permissão acima”, que mantém os subagentes na permissão escolhida nas configurações sem que o chat principal possa reduzi-la; desativada por padrão (#836)
 
+<details>
+<summary>v2.21.0-beta.26 / v2.20.0</summary>
+
 ### v2.21.0-beta.26
 
 **Correções**
@@ -352,9 +373,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **updates** Adia as atualizações automáticas enquanto houver subagentes externos em execução, para não interromper o trabalho deles (PR #844)
 - **install** Corrige falhas de instalação e atualização quando `.gemini` está em uma unidade exFAT (#843)
 - **git** Corrige branches com o mesmo nome de uma tag, que apareciam de forma errada na lista da caixa de entrada e não podiam ser selecionados (PR #834)
-
-<details>
-<summary>v2.21.0-beta.25 / v2.20.0</summary>
 
 ### v2.21.0-beta.25
 

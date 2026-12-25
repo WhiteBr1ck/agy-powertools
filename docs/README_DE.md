@@ -327,6 +327,24 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.29
+
+**Neue Funktionen**
+- **language** Wenn Antigravity bereits dieselbe Sprache verwendet, bleibt die offizielle Übersetzung erhalten und das Plugin ergänzt nur fehlende Texte (#859)
+- **subagents** Für jedes Modell eigener Anbieter lässt sich die Kontextlänge für externe Subagenten festlegen
+- **files** Option / Alt gedrückt halten und auf eine Datei klicken, um sie mit der Standard-App zu öffnen (PR #869)
+- **mods** Auf der Seite für Begleit-Plugins lassen sich installierte kuratierte Plugins auf Updates prüfen. Neue Versionen werden nur angezeigt, nie automatisch installiert (#856, PR #866)
+- **remote-control** Neuer Schalter für die Nutzung von Unterhaltungen auf anderen Geräten, abschaltbar bei langsamem Laden; standardmäßig aktiviert (#845)
+
+**Fehlerbehebungen**
+- **quota** Kontingentschätzungen sind nach einer Wiederherstellung mitten im Zyklus, etwa dem Weihnachts-Reset, nicht mehr viel zu hoch oder `-` (#862, #865)
+- **quota** Um einige Minuten verspätet abgezogenes Kontingent wird nicht mehr als Nutzung eines anderen Geräts gewertet und treibt die Schätzung nicht mehr hoch (#857)
+- **compatibility** Auf langsameren Computern erscheint das Plugin nach dem Start wieder und meldet keine falsche Inkompatibilität mehr (#858)
+- **fonts** Ein mögliches Einfrieren beim Ziehen der Bildlaufleiste in der Schriftliste wurde behoben (#838)
+- **remote-control** Ältere Nachrichten in Unterhaltungen auf anderen Geräten bleiben beim Laden seltener hängen (#845)
+- **progress** Eine alte unfertige Aufgabenliste bleibt nach späteren Antworten nicht mehr im Aufgabenfortschritt stehen (#864)
+- **sync** Weniger Datenverkehr im Synchronisationsordner; große Verläufe werden seltener synchronisiert (#850)
+
 ### v2.21.0-beta.28
 
 **Neue Funktionen**
@@ -343,6 +361,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **quota** Lokale Offline-Kontingenteinträge lassen sich einzeln entfernen. Gelöscht wird nur der lokale Eintrag, nach erneuter Anmeldung mit dem Konto erscheint er wieder (#842)
 - **subagents** Neuer Schalter „Immer die obige Berechtigung verwenden“: Subagenten behalten die in den Einstellungen gewählte Berechtigung, der Hauptchat kann sie nicht herabsetzen; standardmäßig aus (#836)
 
+<details>
+<summary>v2.21.0-beta.26 / v2.20.0</summary>
+
 ### v2.21.0-beta.26
 
 **Fehlerbehebungen**
@@ -352,9 +373,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **updates** Automatische Updates werden verschoben, solange externe Subagenten laufen, damit deren Arbeit nicht mehr unterbrochen wird (PR #844)
 - **install** Behoben: Installation und Updates schlugen fehl, wenn `.gemini` auf einem exFAT-Laufwerk liegt (#843)
 - **git** Behoben: Branches mit demselben Namen wie ein Tag wurden im Eingabefeld falsch aufgelistet und ließen sich nicht wechseln (PR #834)
-
-<details>
-<summary>v2.21.0-beta.25 / v2.20.0</summary>
 
 ### v2.21.0-beta.25
 
