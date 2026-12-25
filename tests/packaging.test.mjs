@@ -352,9 +352,10 @@ test('Issue #138: scripts/install.mjs end-to-end CLI installs cleanly into a san
   }
 });
 
-test('PR #196 package manifest includes lib/prompt-enhancer.mjs and validatePackage enforces it as required', () => {
+test('PR #196 package manifest includes lib/prompt-enhancer.mjs and lib/model-prompt-profiles.mjs and validatePackage enforces both as required', () => {
   const paths = new Set(bundle.files.map(f => f.path));
   assert.equal(paths.has('lib/prompt-enhancer.mjs'), true);
+  assert.equal(paths.has('lib/model-prompt-profiles.mjs'), true);
   assert.equal(paths.has('lib/native-beta-ai.js'), true);
 
   const withoutEnhancer = {
@@ -362,6 +363,12 @@ test('PR #196 package manifest includes lib/prompt-enhancer.mjs and validatePack
     files: bundle.files.filter(f => f.path !== 'lib/prompt-enhancer.mjs')
   };
   assert.throws(() => validatePackage(withoutEnhancer), /lib\/prompt-enhancer\.mjs/);
+
+  const withoutProfiles = {
+    ...bundle,
+    files: bundle.files.filter(f => f.path !== 'lib/model-prompt-profiles.mjs')
+  };
+  assert.throws(() => validatePackage(withoutProfiles), /lib\/model-prompt-profiles\.mjs/);
 });
 
 test('PR #164 package manifest includes all 4 Office Preview modules and validatePackage enforces each as required', () => {

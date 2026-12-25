@@ -7,6 +7,12 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
+  BUILTIN_MODEL_PROFILES,
+  defaultProfilesPath,
+  loadModelPromptProfiles,
+  SYNCED_PROFILES_UPDATED
+} from '../lib/model-prompt-profiles.mjs';
+import {
   buildEnhancementMessages,
   collectWorkspaceContext,
   createPromptEnhancer,
@@ -72,6 +78,47 @@ test('redactSensitiveText scrubs secret access keys and private_key values', () 
   assert.match(redacted, /^aws_secret_access_key = \[REDACTED\]$/m);
   assert.match(redacted, /^"private_key": \[REDACTED\]$/m);
   assert.match(redacted, /^AWS_ACCESS_KEY_ID is configured in src\/aws\.ts\.$/m);
+});
+
+test('redactSensitiveText scrubs provider tokens, extra credential keys, and CLI password flags', () => {
+  const sample = [
+    'stripe=sk_live_1234567890abcdef123456',
+    'restricted=rk_live_abcdef1234567890abcd',
+    'gitlab=glpat-1234567890abcdefghij',
+    'hf=hf_1234567890abcdefghij',
+    'npm=npm_1234567890abcdefghij',
+    'pypi=pypi-1234567890abcdefghij',
+    'sendgrid=SG.1234567890abcdef.1234567890abcdef',
+    'groq=gsk_1234567890abcdefghij',
+    'SharedAccessKey=azureSecretKeyValue123',
+    'AccountKey=storageAccountSecret456',
+    'pwd=my_db_pwd',
+    'pass=my_db_pass',
+    'signing_key=sign_secret_789',
+    'encryption_key=enc_secret_012',
+    'curl -u admin:superSecretCurl https://example.com',
+    'curl --user="ops:quoted secret" https://example.com',
+    'mysql -u root -pMysqlSecret123 appdb',
+    'mysql -u root -p appdb',
+    'mysql --password=MysqlLongSecret appdb',
+    "sshpass -p 'SshSecret!' ssh deploy@host"
+  ].join('\n');
+
+  const redacted = redactSensitiveText(sample);
+  for (const leaked of [
+    'sk_live_1234', 'rk_live_abcd', 'glpat-1234', 'hf_1234', 'npm_1234', 'pypi-1234',
+    'SG.1234', 'gsk_1234', 'azureSecretKeyValue123', 'storageAccountSecret456',
+    'my_db_pwd', 'my_db_pass', 'sign_secret_789', 'enc_secret_012',
+    'superSecretCurl', 'quoted secret', 'MysqlSecret123', 'MysqlLongSecret', 'SshSecret!'
+  ]) {
+    assert.equal(redacted.includes(leaked), false, `expected secret ${leaked} to be redacted`);
+  }
+  assert.match(redacted, /curl -u admin:\[REDACTED\] https:\/\/example\.com/);
+  assert.match(redacted, /curl --user="ops:\[REDACTED\]" https:\/\/example\.com/);
+  assert.match(redacted, /mysql -u root -p\[REDACTED\] appdb/);
+  assert.match(redacted, /mysql -u root -p appdb/);
+  assert.match(redacted, /mysql --password=\[REDACTED\] appdb/);
+  assert.match(redacted, /sshpass -p \[REDACTED\] ssh deploy@host/);
 });
 
 test('resolveWorkspacePath accepts file URIs and directories and rejects files or invalid paths', () => {
@@ -506,4 +553,321 @@ test('draft references are described to the model without accepting malformed to
   assert.doesNotMatch(plain.system, /draft_references/);
   assert.equal('draft_references' in JSON.parse(plain.prompt), false);
   assert.match(plain.system, /A question stays a question/);
+});
+
+test('model-aware prompt enhancement strictly matches concrete models, avoids GPT-5 misrouting, supports SSOT and tuning knobs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-enh-profiles-'));
+  try {
+    const emptyHome = join(dir, 'no-magpie-home');
+    mkdirSync(emptyHome, { recursive: true });
+
+    // Built-in fallback works cleanly when no external Magpie SSOT file exists (9 concrete model profiles).
+    const ds = buildEnhancementMessages({
+      draft: '修一下登录超时问题',
+      targetModel: 'DeepSeek V4.1 Flash 高, Codex',
+      home: emptyHome,
+      env: {}
+    });
+    assert.equal(ds.targetMatch.profileId, 'deepseek-v4.1-flash');
+    assert.equal(ds.targetMatch.reason, 'detected-model');
+    assert.equal(ds.targetMatch.source, 'builtin');
+    assert.match(ds.system, /Target-model adaptation \(DeepSeek-V4\.1-Flash \(1214\)\)/);
+    assert.match(ds.system, /不要过度思考/);
+
+    // Compact concrete model names map to their own distinct profiles.
+    for (const [label, expectedId] of [
+      ['deepseekv4.1flash1214', 'deepseek-v4.1-flash'],
+      ['6.3Astra', 'gpt-6.3-astra'],
+      ['6.2sol', 'gpt-6.2-sol'],
+      ['Kimi K3.2 Flash 低, Codex', 'kimi-k3.2-flash'],
+      ['Kimi K3.1 Pro 高, Codex', 'kimi-k3.1-pro'],
+      ['MiniMax M4 高, Codex', 'minimax-m4'],
+      ['Gemini Neon 高, Antigravity', 'gemini-4-neon'],
+      ['Gemini Helium 中, Antigravity', 'gemini-helium'],
+      ['Gemini Carbon 高, Antigravity', 'gemini-4-carbon']
+    ]) {
+      const m = buildEnhancementMessages({ draft: '修个问题', targetModel: label, home: emptyHome, env: {} });
+      assert.equal(m.targetMatch.profileId, expectedId, `expected ${label} -> ${expectedId}`);
+    }
+
+    // Explicit draft mention overrides detected composer model.
+    const explicit = buildEnhancementMessages({
+      draft: '帮我给 GPT-6.2 Sol 优化一段排障提示词',
+      targetModel: 'Gemini Neon 高, Antigravity',
+      home: emptyHome,
+      env: {}
+    });
+    assert.equal(explicit.targetMatch.profileId, 'gpt-6.2-sol');
+    assert.equal(explicit.targetMatch.reason, 'explicit-draft');
+    assert.match(explicit.system, /GPT-6\.2 Sol/);
+
+    // Strict matching: GPT-5, legacy Gemini Hydrogen, or unknown model must NOT misroute.
+    for (const unknownLabel of ['GPT-5 Turbo, Codex', 'Gemini Hydrogen, Antigravity', 'Unknown Model, Codex']) {
+      const unmatched = buildEnhancementMessages({
+        draft: '修一个接口',
+        targetModel: unknownLabel,
+        home: emptyHome,
+        env: {}
+      });
+      assert.equal(unmatched.targetMatch.profileId, null, `expected ${unknownLabel} to stay unmatched`);
+      assert.equal(unmatched.targetMatch.reason, 'unmatched');
+      assert.doesNotMatch(unmatched.system, /Target-model adaptation/);
+    }
+
+    // Unmatched fallback, forced profile, disabled mode, and tuning knobs all take effect.
+    const fb = buildEnhancementMessages({
+      draft: '修一个接口',
+      targetModel: 'Unknown Model',
+      unmatchedFallback: 'kimi-k3.2-flash',
+      home: emptyHome,
+      env: {}
+    });
+    assert.equal(fb.targetMatch.profileId, 'kimi-k3.2-flash');
+    assert.equal(fb.targetMatch.reason, 'fallback');
+    assert.match(fb.system, /严禁修改、跳过或删除已有测试/);
+
+    const tuned = buildEnhancementMessages({
+      draft: '重构认证逻辑',
+      targetModel: 'Gemini Neon 高, Antigravity',
+      targetAdaptation: 'gpt-6.3-astra',
+      rewriteIntensity: 'structured',
+      outputDetail: 'detailed',
+      preserveFormat: false,
+      appendModelConstraints: false,
+      home: emptyHome,
+      env: {}
+    });
+    assert.equal(tuned.targetMatch.profileId, 'gpt-6.3-astra');
+    assert.equal(tuned.targetMatch.reason, 'forced');
+    assert.match(tuned.system, /Rewrite intensity \(structured\)/);
+    assert.match(tuned.system, /Output detail \(detailed\)/);
+    assert.match(tuned.system, /Format adaptation:/);
+    assert.match(tuned.system, /Do NOT append extra model-specific behavioral guardrail sentences/);
+    assert.doesNotMatch(tuned.system, /反过度防御|speculative try\/catch/);
+
+    const off = buildEnhancementMessages({
+      draft: '修个 bug',
+      targetModel: 'DeepSeek V4.1 Flash',
+      targetAdaptation: 'off',
+      home: emptyHome,
+      env: {}
+    });
+    assert.equal(off.targetMatch.profileId, null);
+    assert.equal(off.targetMatch.reason, 'disabled');
+
+    // External profiles.json (legacy enhancer_rules format) overrides built-in rules cleanly.
+    const ssotFile = join(dir, 'profiles.json');
+    writeFileSync(ssotFile, JSON.stringify({
+      version: 1,
+      profiles: [{
+        id: 'custom-ds',
+        label: 'Custom DS',
+        match_patterns: ['deepseek'],
+        explicit_draft_patterns: [],
+        enhancer_rules: ['CUSTOM_EXTERNAL_MARKER_RULE']
+      }]
+    }), 'utf8');
+    const fromSsot = buildEnhancementMessages({
+      draft: '修一下接口',
+      targetModel: 'DeepSeek V4.1 Flash',
+      profilesPath: ssotFile,
+      home: emptyHome,
+      env: {}
+    });
+    assert.equal(fromSsot.targetMatch.source, 'ssot');
+    assert.equal(fromSsot.targetMatch.profileId, 'custom-ds');
+    assert.match(fromSsot.system, /CUSTOM_EXTERNAL_MARKER_RULE/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3 model profiles separate style vs guardrail rules, select EN vs ZH rules by draft language, resolve multi-mentions, and avoid homonym false positives', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-enh-v3-'));
+  try {
+    const emptyHome = join(dir, 'home');
+    mkdirSync(emptyHome, { recursive: true });
+
+    // Canonical sync metadata & upstream generalization
+    assert.equal(SYNCED_PROFILES_UPDATED, '2026-12-26');
+    assert.equal(BUILTIN_MODEL_PROFILES.length, 9);
+    assert.ok(defaultProfilesPath(emptyHome).endsWith(join('.config', 'model-prompt-profiles', 'profiles.json')));
+    const serializedBuiltin = JSON.stringify(BUILTIN_MODEL_PROFILES);
+    assert.doesNotMatch(serializedBuiltin, /cc-deepseek|flash-text|kmodel_latest|本机实证|5h 额度|L2 终审|MAGPIE_MODEL_PROFILES/);
+
+    // Every canonical pattern in BUILTIN_MODEL_PROFILES compiles cleanly (none dropped by ReDoS guard)
+    const loadedBuiltin = loadModelPromptProfiles({ home: emptyHome, env: {} });
+    assert.equal(loadedBuiltin.source, 'builtin');
+    for (let i = 0; i < BUILTIN_MODEL_PROFILES.length; i++) {
+      assert.equal(loadedBuiltin.profiles[i].matchers.length, BUILTIN_MODEL_PROFILES[i].match_patterns.length, BUILTIN_MODEL_PROFILES[i].id);
+      assert.equal(loadedBuiltin.profiles[i].explicitMatchers.length, BUILTIN_MODEL_PROFILES[i].explicit_draft_patterns.length, BUILTIN_MODEL_PROFILES[i].id);
+    }
+
+    // Physical separation of style_rules vs guardrail_rules
+    const dsWithGuardrail = buildEnhancementMessages({
+      draft: '修一下登录超时问题',
+      targetModel: 'DeepSeek V4.1 Flash',
+      appendModelConstraints: true,
+      home: emptyHome,
+      env: {}
+    });
+    assert.match(dsWithGuardrail.system, /不要过度思考/);
+
+    const dsWithoutGuardrail = buildEnhancementMessages({
+      draft: '修一下登录超时问题',
+      targetModel: 'DeepSeek V4.1 Flash',
+      appendModelConstraints: false,
+      home: emptyHome,
+      env: {}
+    });
+    assert.doesNotMatch(dsWithoutGuardrail.system, /不要过度思考|Do not overthink/);
+    assert.match(dsWithoutGuardrail.system, /零样本（Zero-Shot）/);
+
+    // English draft gets canonical English rules; Chinese draft gets Chinese rules
+    const enAstra = buildEnhancementMessages({
+      draft: 'Refactor the session cache to avoid stale reads.',
+      targetModel: 'GPT-6.3 Astra',
+      appendModelConstraints: true,
+      home: emptyHome,
+      env: {}
+    });
+    assert.match(enAstra.system, /Target model: GPT-6\.3 Astra/);
+    assert.match(enAstra.system, /anti-over-defensive guardrail/);
+    assert.doesNotMatch(enAstra.system, /目标模型是|遵循减负原则|反过度防御约束/);
+
+    const enSol = buildEnhancementMessages({
+      draft: 'Tighten error handling in src/cache.mjs.',
+      targetModel: 'GPT-6.2 Sol',
+      appendModelConstraints: true,
+      home: emptyHome,
+      env: {}
+    });
+    assert.match(enSol.system, /Target model: GPT-6\.2 Sol/);
+    assert.doesNotMatch(enSol.system, /[\u4e00-\u9fff]/, 'English draft on GPT-6.2 Sol must be pure English');
+
+    const zhAstra = buildEnhancementMessages({
+      draft: '重构会话缓存避免脏读',
+      targetModel: 'GPT-6.3 Astra',
+      appendModelConstraints: true,
+      home: emptyHome,
+      env: {}
+    });
+    assert.match(zhAstra.system, /目标模型是 GPT-6\.3 Astra/);
+    assert.match(zhAstra.system, /反过度防御约束/);
+
+    // Precedence note emitted for light intensity / preserveFormat
+    const lightMsg = buildEnhancementMessages({
+      draft: 'Fix login crash',
+      targetModel: 'GPT-6.3 Astra',
+      rewriteIntensity: 'light',
+      preserveFormat: true,
+      home: emptyHome,
+      env: {}
+    });
+    assert.match(lightMsg.system, /Precedence: rewrite intensity \(light\) and format preservation/);
+
+    // Explicit draft mention: single & multi-mention last-match wins
+    const singleDs = buildEnhancementMessages({
+      draft: '给 DeepSeek 写一段排障提示词',
+      targetModel: 'Gemini 4 Neon',
+      home: emptyHome,
+      env: {}
+    });
+    assert.equal(singleDs.targetMatch.profileId, 'deepseek-v4.1-flash');
+    assert.equal(singleDs.targetMatch.reason, 'explicit-draft');
+
+    const multiMention = buildEnhancementMessages({
+      draft: '把原来给 DeepSeek 写的改成给 Kimi-K3.1-Pro',
+      targetModel: 'Gemini 4 Neon',
+      home: emptyHome,
+      env: {}
+    });
+    assert.equal(multiMention.targetMatch.profileId, 'kimi-k3.1-pro');
+    assert.equal(multiMention.targetMatch.reason, 'explicit-draft');
+
+    // Homonym false-positive probes must stay unmatched
+    for (const draft of [
+      '用 M4 MacBook 编译这个项目',
+      '给 M4 MacBook 写一个编译脚本',
+      '给 Neon Postgres 写数据库迁移脚本',
+      'Write a prompt for Neon Postgres indexing',
+      '给 Sol wallet 写签名校验逻辑',
+      'Write a tool for Sol wallet key derivation',
+      '给 DeepSeek R1 优化一段数学推理提示词',
+      'Rewrite this prompt for deepseek-v3 API usage'
+    ]) {
+      const probe = buildEnhancementMessages({
+        draft,
+        targetModel: '',
+        home: emptyHome,
+        env: {}
+      });
+      assert.equal(probe.targetMatch.profileId, null, `homonym draft must not match a model profile: ${draft}`);
+      assert.equal(probe.targetMatch.reason, 'unmatched');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('UTF-8 3,500-char Chinese draft is preserved without byte-length truncation', () => {
+  const zhDraft = '这是一段中文需求描述用于验证长草稿不会被截断。'.repeat(160); // 3,520 Chinese chars (~10,560 UTF-8 bytes)
+  assert.ok(zhDraft.length >= 3500);
+  const { system, prompt } = buildEnhancementMessages({
+    draft: zhDraft,
+    targetModel: 'DeepSeek V4.1 Flash'
+  });
+  const fields = JSON.parse(prompt);
+  assert.equal(fields.user_draft, zhDraft);
+  assert.ok(Buffer.byteLength(system) + Buffer.byteLength(prompt) <= MAX_ENHANCE_INPUT_BYTES);
+});
+
+test('external profiles.json loader handles UTF-8 BOM, env MODEL_PROMPT_PROFILES, UNC rejection, ReDoS guard, and cache invalidation on corrupt/delete', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-enh-loader-'));
+  try {
+    const emptyHome = join(dir, 'home');
+    mkdirSync(emptyHome, { recursive: true });
+
+    // UNC paths are rejected without touching network shares
+    for (const unc of ['\\\\fileserver\\share\\profiles.json', '//fileserver/share/profiles.json']) {
+      const res = loadModelPromptProfiles({ profilesPath: unc, home: emptyHome, env: {} });
+      assert.equal(res.source, 'builtin');
+    }
+
+    // BOM-prefixed external v3 profiles.json via env MODEL_PROMPT_PROFILES + ReDoS pattern rejection
+    const extPath = join(dir, 'profiles.json');
+    const bomJson = '\uFEFF' + JSON.stringify({
+      version: 3,
+      profiles: [{
+        id: 'custom-v3',
+        label: 'Custom V3',
+        match_patterns: ['custom-v3', '(a+)+'],
+        explicit_draft_patterns: ['for\\s+custom-v3', '(b*)*'],
+        style_rules: ['CUSTOM_V3_STYLE'],
+        guardrail_rules: ['CUSTOM_V3_GUARDRAIL']
+      }]
+    });
+    writeFileSync(extPath, bomJson, 'utf8');
+
+    const loaded = loadModelPromptProfiles({ home: emptyHome, env: { MODEL_PROMPT_PROFILES: extPath } });
+    assert.equal(loaded.source, 'ssot');
+    assert.equal(loaded.profiles.length, 1);
+    assert.equal(loaded.profiles[0].id, 'custom-v3');
+    assert.equal(loaded.profiles[0].matchers.length, 1, 'ReDoS nested quantifier pattern must be rejected');
+    assert.equal(loaded.profiles[0].explicitMatchers.length, 1, 'ReDoS nested quantifier explicit pattern must be rejected');
+
+    // Corrupting the file invalidates the cache immediately
+    writeFileSync(extPath, '{not-valid-json', 'utf8');
+    const afterCorrupt = loadModelPromptProfiles({ profilesPath: extPath, home: emptyHome, env: {} });
+    assert.equal(afterCorrupt.source, 'builtin');
+
+    // Reload valid file, then delete it -> cache clears and falls back to builtin
+    writeFileSync(extPath, bomJson, 'utf8');
+    assert.equal(loadModelPromptProfiles({ profilesPath: extPath, home: emptyHome, env: {} }).source, 'ssot');
+    rmSync(extPath);
+    const afterDelete = loadModelPromptProfiles({ profilesPath: extPath, home: emptyHome, env: {} });
+    assert.equal(afterDelete.source, 'builtin');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

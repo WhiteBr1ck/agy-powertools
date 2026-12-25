@@ -4078,3 +4078,65 @@ test('prompt enhancement sends reference tokens, applies them, and keeps the dra
   assert.equal(error().style.display, 'none');
   assert.equal(document.querySelector('[data-testid="agy-composer-enhance-undo"]').style.display, '');
 });
+
+test('detectComposerTargetModel reads model-selector-trigger inside surface-composer-card and ignores conversation-view history buttons', async t => {
+  const harness = createHarness({ betaPromptEnhance: true, betaComposerPredict: false, betaThinkingTranslate: false });
+  const { h, document, requests, flushMicrotasks } = harness;
+
+  // Misleading model button inside chat history in [data-testid="conversation-view"]
+  const historyBtn = h('button', { type: 'button', 'aria-label': 'DeepSeek V4.1 Flash' }, 'DeepSeek V4.1 Flash');
+  const historyTurn = h('div', { className: 'chat-history-turn' }, historyBtn);
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' }, 'Fix auth timeout');
+  const inputBox = h('div', { 'data-testid': 'agent-input-box' }, editor);
+  const modelTrigger = h('button', { type: 'button', 'data-testid': 'model-selector-trigger' }, 'Gemini 4 Neon');
+  const addContextBtn = h('button', { type: 'button', 'aria-label': 'Add context' }, 'Add context');
+  const sendBtn = h('button', { type: 'button', 'data-testid': 'send-button' }, 'Send');
+  const card = h('div', { className: 'surface-composer-card' }, inputBox, h('div', {}, addContextBtn, modelTrigger, sendBtn));
+  const convView = h('div', { 'data-testid': 'conversation-view' }, historyTurn, card);
+  document.body.appendChild(convView);
+
+  harness.setRequestHandler(method => {
+    if (method === 'beta.enhancePrompt') return { ok: true, enhanced: 'Investigate and fix the auth timeout root cause.' };
+    return { ok: true };
+  });
+
+  const controller = harness.api.mountBetaAi(harness.env);
+  t.after(() => controller.dispose());
+
+  // 1. Trigger inside composer card wins over misleading history button
+  document.querySelector('[data-testid="agy-composer-enhance-btn"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  const enhReq = requests.find(r => r.method === 'beta.enhancePrompt');
+  assert.ok(enhReq);
+  assert.equal(enhReq.params.targetModel, 'Gemini 4 Neon');
+
+  // 2. Transient null composer does NOT wipe undo stack
+  convView.removeChild(card);
+  controller.sync();
+  convView.appendChild(card);
+  controller.sync();
+  assert.equal(document.querySelector('[data-testid="agy-composer-enhance-undo"]').style.display, '');
+
+  // 3. Fallback scan inside card recognizes "1M context" model button while skipping "Add context"
+  modelTrigger.removeAttribute('data-testid');
+  modelTrigger.textContent = 'Gemini 4 Neon 1M context';
+  editor.textContent = 'Refactor parser';
+  controller.sync();
+  document.querySelector('[data-testid="agy-composer-enhance-btn"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  const secondReq = requests.filter(r => r.method === 'beta.enhancePrompt')[1];
+  assert.equal(secondReq.params.targetModel, 'Gemini 4 Neon 1M context');
+
+  // 4. RPC rejection/timeout while active sends beta.abortEnhance
+  harness.setRequestHandler(method => {
+    if (method === 'beta.enhancePrompt') return Promise.reject(new Error('Request timed out'));
+    return { ok: true };
+  });
+  editor.textContent = 'Trigger timeout';
+  controller.sync();
+  document.querySelector('[data-testid="agy-composer-enhance-btn"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  const thirdReq = requests.filter(r => r.method === 'beta.enhancePrompt')[2];
+  assert.ok(requests.some(r => r.method === 'beta.abortEnhance' && r.params.reqId === thirdReq.params.reqId));
+});
