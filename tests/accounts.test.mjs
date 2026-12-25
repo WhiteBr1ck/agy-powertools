@@ -566,8 +566,8 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     listExternalWorkers: opts => (hooks.listExternalWorkers ? hooks.listExternalWorkers(opts) : Promise.resolve({ ok: true, enabled: false, codex: { available: false, version: '', source: '', path: '', defaultModel: '', defaultEffort: '', models: [] }, providers: [], activeWorkers: [], recentWorkers: [] })),
     getExternalWorkerStatus: opts => (hooks.getExternalWorkerStatus ? hooks.getExternalWorkerStatus(opts) : Promise.resolve({ ok: true, active: [], recent: [] })),
     getExternalWorkerDetail: id => (hooks.getExternalWorkerDetail ? hooks.getExternalWorkerDetail(id) : Promise.resolve({ ok: true, session: null })),
-    sendExternalWorkerMessage: (id, prompt, permission) => (hooks.sendExternalWorkerMessage ? hooks.sendExternalWorkerMessage(id, prompt, permission) : Promise.resolve({ ok: true, started: true, sessionId: id })),
-    steerExternalWorker: (sessionId, message, replyTo = '') => (hooks.steerExternalWorker ? hooks.steerExternalWorker(sessionId, message, replyTo) : Promise.resolve({ ok: true, sessionId, queued: true, messageId: 'msg_stub', resolvedQuestionId: replyTo || '', pendingSteeringCount: 1, message })),
+    sendExternalWorkerMessage: (id, prompt, permission, images) => (hooks.sendExternalWorkerMessage ? hooks.sendExternalWorkerMessage(id, prompt, permission, images) : Promise.resolve({ ok: true, started: true, sessionId: id })),
+    steerExternalWorker: (sessionId, message, replyTo = '', runId) => (hooks.steerExternalWorker ? hooks.steerExternalWorker(sessionId, message, replyTo, runId) : Promise.resolve({ ok: true, sessionId, queued: true, messageId: 'msg_stub', resolvedQuestionId: replyTo || '', pendingSteeringCount: 1, message })),
     abortExternalWorker: id => (hooks.abortExternalWorker ? hooks.abortExternalWorker(id) : Promise.resolve({ ok: true, sessionId: id, signaled: true })),
     clearExternalWorkers: opts => (hooks.clearExternalWorkers ? hooks.clearExternalWorkers(opts) : Promise.resolve({ ok: true, cleared: 0 })),
     deleteExternalWorker: id => (hooks.deleteExternalWorker ? hooks.deleteExternalWorker(id) : Promise.resolve({ ok: true, deleted: true })),
@@ -11595,7 +11595,7 @@ test('Live mid-flight steering: running direct-API workers accept composer input
   assert.equal(ui.collectText(ui.find(tree, 'agy-ext-subagent-error')).trim(), 'Failed to send message');
 });
 
-test('Live steering stays disabled for running non-API workers (codex/claude/companion)', () => {
+test('Live steering stays disabled for running non-steering workers while composer unlocks for queuing', () => {
   const codexWorker = {
     sessionId: 'sub_steer_codex',
     parentConversationId: 'conv-codex',
@@ -11619,11 +11619,242 @@ test('Live steering stays disabled for running non-API workers (codex/claude/com
 
   const input = ui.find(tree, 'agy-ext-subagent-input');
   assert.ok(input);
-  assert.equal(input.props.disabled, true, 'running Codex worker keeps the composer disabled');
-  assert.equal(input.props.placeholder, '向子智能体发消息…');
-  assert.equal(ui.find(tree, 'agy-ext-subagent-steer'), null, 'no Steer button for native CLI backends');
+  assert.equal(input.props.disabled, false, 'running resumable Codex worker unlocks composer for queued follow-up');
+  assert.equal(input.props.placeholder, '完成后自动发送下一条…');
+  assert.equal(ui.find(tree, 'agy-ext-subagent-steer'), null, 'no Steer button for native CLI backends without supportsSteering');
+  assert.ok(ui.find(tree, 'agy-ext-subagent-queue'), 'Queue button renders for running resumable non-steering workers');
   assert.ok(ui.find(tree, 'agy-ext-subagent-stop'), 'Stop remains available for native CLI backends');
   assert.equal(ui.find(tree, 'agy-ext-subagent-send'), null);
+
+  // Ephemeral / non-resumable non-steering workers keep the composer disabled.
+  const ephWorker = { ...codexWorker, sessionId: 'sub_steer_codex_eph', ephemeral: true, resumable: false };
+  const ephUi = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: () => {},
+    externalWorkers: () => ({ ok: true, active: [ephWorker], recent: [], conversationId: 'conv-codex' }),
+    externalWorkerDetail: () => ephWorker,
+    getExternalWorkerStatus: async () => ({ ok: true, active: [ephWorker], recent: [], conversationId: 'conv-codex' }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: ephWorker }),
+    steerExternalWorker: async () => { throw new Error('ephemeral workers must never be steered'); }
+  });
+  const ephTree = ephUi.renderSubagentWorkspace({ initialSessionId: ephWorker.sessionId, conversationId: 'conv-codex', mode: 'docked' });
+  const ephInput = ephUi.find(ephTree, 'agy-ext-subagent-input');
+  assert.equal(ephInput.props.disabled, true, 'ephemeral non-steering worker keeps composer disabled');
+  assert.equal(ephInput.props.placeholder, '向子智能体发消息…');
+  assert.equal(ephUi.find(ephTree, 'agy-ext-subagent-steer'), null);
+  assert.equal(ephUi.find(ephTree, 'agy-ext-subagent-queue'), null);
+});
+
+test('Claude workers with supportsSteering enable Steer while older remotes without it fall back to Queue', async () => {
+  const steerCalls = [];
+  const claudeLive = {
+    sessionId: 'sub_claude_steer',
+    runId: 'run_cl_1',
+    parentConversationId: 'conv-cl',
+    role: 'Claude Live Worker',
+    backend: 'claude',
+    supportsSteering: true,
+    model: 'claude-sonnet-4-6',
+    status: 'running',
+    phase: 'thinking',
+    permission: 'workspace-write',
+    turns: [{ id: 't1', prompt: 'Inspect repo', status: 'running', steps: [{ text: 'Reading' }] }]
+  };
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: () => {},
+    externalWorkers: () => ({ ok: true, active: [claudeLive], recent: [], conversationId: 'conv-cl' }),
+    externalWorkerDetail: () => claudeLive,
+    getExternalWorkerStatus: async () => ({ ok: true, active: [claudeLive], recent: [], conversationId: 'conv-cl' }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: claudeLive }),
+    steerExternalWorker: async (sessionId, message, replyTo, runId) => {
+      steerCalls.push({ sessionId, message, replyTo, runId });
+      return { ok: true, sessionId, queued: true, messageId: 'm1', resolvedQuestionId: '', pendingSteeringCount: 1, message };
+    }
+  });
+  const render = () => ui.renderSubagentWorkspace({ initialSessionId: claudeLive.sessionId, conversationId: 'conv-cl', mode: 'docked' });
+  let tree = render();
+  assert.ok(ui.find(tree, 'agy-ext-subagent-steer'));
+  assert.equal(ui.find(tree, 'agy-ext-subagent-queue'), null);
+  assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.placeholder, '运行中插话纠偏或回复子智能体…');
+  ui.find(tree, 'agy-ext-subagent-input').props.onChange({ target: { value: 'Skip generated files' } });
+  tree = render();
+  await ui.find(tree, 'agy-ext-subagent-steer').props.onClick();
+  assert.deepEqual(steerCalls, [{ sessionId: 'sub_claude_steer', message: 'Skip generated files', replyTo: '', runId: 'run_cl_1' }]);
+
+  // Older SSH remote Claude worker without supportsSteering falls back cleanly to Queue.
+  const oldRemoteClaude = { ...claudeLive, sessionId: 'sub_claude_old_ssh', supportsSteering: undefined };
+  const oldUi = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: () => {},
+    externalWorkers: () => ({ ok: true, active: [oldRemoteClaude], recent: [], conversationId: 'conv-cl' }),
+    externalWorkerDetail: () => oldRemoteClaude,
+    getExternalWorkerStatus: async () => ({ ok: true, active: [oldRemoteClaude], recent: [], conversationId: 'conv-cl' }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: oldRemoteClaude }),
+    steerExternalWorker: async () => { throw new Error('legacy remote Claude must not be steered'); }
+  });
+  const oldTree = oldUi.renderSubagentWorkspace({ initialSessionId: oldRemoteClaude.sessionId, conversationId: 'conv-cl', mode: 'docked' });
+  assert.equal(oldUi.find(oldTree, 'agy-ext-subagent-steer'), null);
+  assert.ok(oldUi.find(oldTree, 'agy-ext-subagent-queue'));
+  assert.equal(oldUi.find(oldTree, 'agy-ext-subagent-input').props.disabled, false);
+});
+
+test('Queued follow-ups support add/remove, auto-dispatch on completed, and skip aborted/failed', async () => {
+  const sendCalls = [];
+  const pendingEffects = [];
+  const intervals = [];
+  let workerState = {
+    sessionId: 'sub_queue_codex',
+    parentConversationId: 'conv-q-follow',
+    role: 'Codex Queue Worker',
+    backend: 'codex',
+    model: 'gpt-6.2-sol',
+    status: 'running',
+    phase: 'tool',
+    permission: 'workspace-exec',
+    turns: [{ id: 't1', prompt: 'Initial run', status: 'running', steps: [{ text: 'Working' }] }]
+  };
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: fn => pendingEffects.push(fn),
+    setInterval: fn => { intervals.push(fn); return intervals.length; },
+    externalWorkers: () => ({
+      ok: true,
+      active: workerState.status === 'running' ? [workerState] : [],
+      recent: workerState.status === 'running' ? [] : [workerState],
+      conversationId: 'conv-q-follow'
+    }),
+    externalWorkerDetail: () => workerState,
+    getExternalWorkerStatus: async () => ({
+      ok: true,
+      active: workerState.status === 'running' ? [workerState] : [],
+      recent: workerState.status === 'running' ? [] : [workerState],
+      conversationId: 'conv-q-follow'
+    }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: workerState }),
+    sendExternalWorkerMessage: async (id, prompt, permission, images) => {
+      sendCalls.push({ id, prompt, permission, images });
+      return { ok: true, started: true, sessionId: id };
+    }
+  });
+  const render = () => ui.renderSubagentWorkspace({ initialSessionId: workerState.sessionId, conversationId: 'conv-q-follow', mode: 'docked' });
+  const flushEffects = () => { for (const fn of pendingEffects.splice(0)) fn(); };
+
+  let tree = render();
+  flushEffects();
+
+  // Enqueue 3 messages and remove the middle one.
+  for (const msg of ['First follow-up', 'Drop this', 'Second follow-up']) {
+    ui.find(tree, 'agy-ext-subagent-input').props.onChange({ target: { value: msg } });
+    tree = render();
+    await ui.find(tree, 'agy-ext-subagent-queue').props.onClick();
+    tree = render();
+  }
+  assert.ok(ui.find(tree, 'agy-ext-subagent-queued-item-0'));
+  assert.ok(ui.find(tree, 'agy-ext-subagent-queued-item-1'));
+  assert.ok(ui.find(tree, 'agy-ext-subagent-queued-item-2'));
+  ui.find(tree, 'agy-ext-subagent-queued-rm-1').props.onClick();
+  tree = render();
+  assert.equal(ui.find(tree, 'agy-ext-subagent-queued-item-2'), null);
+  assert.equal(ui.collectText(ui.find(tree, 'agy-ext-subagent-queued-text-1')), 'Second follow-up');
+
+  // Flush effects registered while running so prevRunningBySessionRef records running=true.
+  flushEffects();
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Transition running -> completed (via poll refresh updating externalStatusByScope) auto-dispatches combined queued prompts.
+  workerState = { ...workerState, status: 'completed', phase: 'completed' };
+  for (const tick of intervals) tick();
+  await new Promise(resolve => setImmediate(resolve));
+  tree = render();
+  flushEffects();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sendCalls.length, 1);
+  assert.equal(sendCalls[0].id, 'sub_queue_codex');
+  assert.equal(sendCalls[0].prompt, 'First follow-up\n\nSecond follow-up');
+
+  // Aborted and failed transitions must NEVER auto-dispatch queued follow-ups.
+  for (const badStatus of ['aborted', 'failed']) {
+    const beforeCount = sendCalls.length;
+    workerState = { ...workerState, sessionId: `sub_queue_${badStatus}`, status: 'running', phase: 'tool' };
+    const badEffects = [];
+    const badIntervals = [];
+    const badUi = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      useEffect: fn => badEffects.push(fn),
+      setInterval: fn => { badIntervals.push(fn); return badIntervals.length; },
+      externalWorkers: () => ({
+        ok: true,
+        active: workerState.status === 'running' ? [workerState] : [],
+        recent: workerState.status === 'running' ? [] : [workerState],
+        conversationId: 'conv-q-follow'
+      }),
+      externalWorkerDetail: () => workerState,
+      getExternalWorkerStatus: async () => ({
+        ok: true,
+        active: workerState.status === 'running' ? [workerState] : [],
+        recent: workerState.status === 'running' ? [] : [workerState],
+        conversationId: 'conv-q-follow'
+      }),
+      getExternalWorkerDetail: async () => ({ ok: true, session: workerState }),
+      sendExternalWorkerMessage: async (id, prompt) => {
+        sendCalls.push({ id, prompt });
+        return { ok: true, started: true, sessionId: id };
+      }
+    });
+    const badRender = () => badUi.renderSubagentWorkspace({ initialSessionId: workerState.sessionId, conversationId: 'conv-q-follow', mode: 'docked' });
+    let badTree = badRender();
+    for (const fn of badEffects.splice(0)) fn();
+    badUi.find(badTree, 'agy-ext-subagent-input').props.onChange({ target: { value: 'Do not send' } });
+    badTree = badRender();
+    await badUi.find(badTree, 'agy-ext-subagent-queue').props.onClick();
+    badTree = badRender();
+    for (const fn of badEffects.splice(0)) fn();
+    await new Promise(resolve => setImmediate(resolve));
+    workerState = { ...workerState, status: badStatus, phase: badStatus };
+    for (const tick of badIntervals) tick();
+    await new Promise(resolve => setImmediate(resolve));
+    badTree = badRender();
+    for (const fn of badEffects.splice(0)) fn();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(badUi.find(badTree, 'agy-ext-subagent-stop'), null, `UI must have exited running state for ${badStatus}`);
+    assert.ok(badUi.find(badTree, 'agy-ext-subagent-queued-item-0'), `queued follow-up stays visible for ${badStatus}`);
+    assert.equal(sendCalls.length, beforeCount, `queued follow-up must not dispatch on ${badStatus}`);
+  }
+});
+
+test('Timeline renders inline steering bubbles with subtle attribution only for parent sender', () => {
+  const worker = {
+    sessionId: 'sub_steer_timeline',
+    parentConversationId: 'conv-tl',
+    role: 'API Worker',
+    backend: 'api',
+    model: 'gpt-6.2-astra',
+    status: 'completed',
+    phase: 'completed',
+    turns: [{
+      id: 't1',
+      prompt: 'Audit auth',
+      status: 'completed',
+      steps: [
+        { index: 1, startedAt: 1000, text: 'Initial check' },
+        { index: 2, startedAt: 1500, steering: { id: 'm1', sender: 'user', body: 'Check CSRF too', createdAt: 1500 } },
+        { index: 3, startedAt: 2000, steering: { id: 'm2', sender: 'parent', body: 'Keep report brief', createdAt: 2000 } }
+      ],
+      finalText: 'Done'
+    }]
+  };
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: () => {},
+    externalWorkers: () => ({ ok: true, active: [], recent: [worker], conversationId: 'conv-tl' }),
+    externalWorkerDetail: () => worker
+  });
+  const tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId, conversationId: 'conv-tl', mode: 'docked' });
+  const userSteer = ui.find(tree, 'agy-subws-steer-0-steer-1');
+  const parentSteer = ui.find(tree, 'agy-subws-steer-0-steer-2');
+  assert.ok(userSteer);
+  assert.ok(parentSteer);
+  assert.equal(userSteer.props['data-steer-sender'], 'user');
+  assert.equal(ui.find(userSteer, 'agy-subws-steer-sender-0-steer-1'), null, 'user steering bubble has no noisy sender label');
+  assert.equal(ui.collectText(userSteer).trim(), 'Check CSRF too');
+  assert.equal(parentSteer.props['data-steer-sender'], 'parent');
+  assert.equal(ui.collectText(ui.find(parentSteer, 'agy-subws-steer-sender-0-steer-2')), '来自父智能体');
+  assert.match(ui.collectText(parentSteer), /Keep report brief/);
 });
 
 test('Pending question banner renders in SubagentWorkspaceView and option buttons steer immediately', async () => {
