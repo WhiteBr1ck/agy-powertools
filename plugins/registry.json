@@ -167,6 +167,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-mobile-web",
+      "name": "agy-powertools-mods-mobile-web",
+      "author": "cullensu555",
+      "repoUrl": "https://github.com/cullensu555/agy-powertools-mods-mobile-web",
+      "releasesUrl": "https://github.com/cullensu555/agy-powertools-mods-mobile-web/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "局域网手机与网页访问插件（支持 Google Enterprise，本机 + SSH）：纯 Node.js HTTPS/HTTP2 网关、扫码直连与全屏 PWA，可独立运行并在安装 Powertools 时只读同步增强 UI。",
+        "en": "LAN mobile & browser web access (Google Enterprise supported, local & SSH): pure Node.js HTTPS/HTTP2 gateway with QR onboarding and PWA support; works standalone and read-only bridges Powertools web UI when installed."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册 127.0.0.1 令牌鉴权 Sidecar 与可选本地 CDP 纯 DOM 快捷按钮（零 innerHTML/eval）；仅在用户手动开启后监听局域网 HTTPS/HTTP2 端口（强制口令/Cookie 鉴权）；配置与本地 CA 存于自身 plugin_data 与 ~/.agyhub；只读读取 Powertools 文件与本地会话日志用于可选桥接；零遥测，不修改 app.asar、Powertools 本体或读取系统钥匙串/OAuth 凭据。",
+        "en": "Community-maintained companion mod. Registers a 127.0.0.1 token-authenticated Sidecar and optional pure-DOM left-sidebar button via local CDP (zero innerHTML/eval). Listens on LAN HTTPS/HTTP2 ports only when enabled by the user with token/cookie auth. Stores own state in plugin_data and ~/.agyhub, reads Powertools files and local transcripts read-only for the optional bridge; zero telemetry, never modifies app.asar/Powertools or accesses OS keyrings/OAuth tokens."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
