@@ -327,6 +327,18 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.31
+
+**Features**
+- **subagents** The subagent panel shows the thinking, replies and running actions of Claude Code and Codex as they happen (PR #875)
+- **subagents** Send guidance to a Claude Code subagent while it runs. For subagents that cannot take guidance, such as Codex, use "Queue" to send the message when the current task completes (PR #877)
+- **providers** Magpie providers added with one-click import keep their model list in sync, and configured local providers can be updated in one click. Providers with hand-picked models are not changed automatically (#867, PR #868)
+
+**Bug Fixes**
+- **subagents** Fix finished subagents still waiting, or timing out and losing the result, because a program they started was still running
+- **sidebar** Fix changes to the number of conversations shown per project in the sidebar having no effect on Antigravity 2.43 and later (PR #880)
+- **subagents** Fix unsent text appearing in another session after switching between subagent sessions (PR #875)
+
 ### v2.21.0-beta.30
 
 **Features**
@@ -362,6 +374,9 @@ The extensions below are maintained and published independently by community aut
 - **progress** Fix an old unfinished task list staying in Task Progress after later turns have ended (#864)
 - **sync** Reduce traffic to the sync folder; large histories now sync less often (#850)
 
+<details>
+<summary>v2.21.0-beta.28 / v2.20.0</summary>
+
 ### v2.21.0-beta.28
 
 **Features**
@@ -370,9 +385,6 @@ The extensions below are maintained and published independently by community aut
 **Bug Fixes**
 - **fonts** Fix the app freezing when the font list opens on computers with many installed fonts (#838, PR #848)
 - **remote-control** Fix conversations on other devices staying on the loading screen and older messages often failing to load (#845, PR #849)
-
-<details>
-<summary>v2.21.0-beta.27 / v2.20.0</summary>
 
 ### v2.21.0-beta.27
 

@@ -327,6 +327,18 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.31
+
+**Yeni Özellikler**
+- **subagents** Alt ajan paneli Claude Code ve Codex’in düşünmesini, yanıtlarını ve süren işlemlerini anlık olarak gösterir (PR #875)
+- **subagents** Çalışan bir Claude Code alt ajanına yönlendirme gönderilebilir. Codex gibi bunu desteklemeyenlerde "Sıraya al", mesajı geçerli görev tamamlanınca gönderir (PR #877)
+- **providers** Tek tıkla içe aktarılan Magpie sağlayıcıları model listesini otomatik eşitler, yapılandırılmış yerel sağlayıcılar da tek tıkla güncellenebilir. Modelleri elle seçilen sağlayıcılar otomatik değiştirilmez (#867, PR #868)
+
+**Hata Düzeltmeleri**
+- **subagents** Tamamlanan alt ajanların, başlattıkları bir program hâlâ çalıştığı için beklemeye devam etmesi veya zaman aşımına uğrayıp sonucu kaybetmesi düzeltildi
+- **sidebar** Antigravity 2.43 ve sonrasında kenar çubuğunda proje başına gösterilen sohbet sayısını değiştirmenin etkisiz kalması düzeltildi (PR #880)
+- **subagents** Alt ajan oturumları arasında geçiş yapınca gönderilmemiş metnin başka bir oturumda görünmesi düzeltildi (PR #875)
+
 ### v2.21.0-beta.30
 
 **Yeni Özellikler**
@@ -362,6 +374,9 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **progress** Sonraki yanıtlar bittikten sonra eski ve tamamlanmamış görev listesinin görünmeye devam etmesi düzeltildi (#864)
 - **sync** Eşitleme klasörünün trafiği azaltıldı; büyük geçmişler daha seyrek eşitlenir (#850)
 
+<details>
+<summary>v2.21.0-beta.28 / v2.20.0</summary>
+
 ### v2.21.0-beta.28
 
 **Yeni Özellikler**
@@ -370,9 +385,6 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 **Hata Düzeltmeleri**
 - **fonts** Çok sayıda yazı tipi yüklüyken yazı tipi listesi açıldığında uygulamanın donması düzeltildi (#838, PR #848)
 - **remote-control** Diğer cihazlardaki sohbetlerin yükleniyor ekranında kalması ve eski mesajların sık sık yüklenememesi düzeltildi (#845, PR #849)
-
-<details>
-<summary>v2.21.0-beta.27 / v2.20.0</summary>
 
 ### v2.21.0-beta.27
 

@@ -327,6 +327,18 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.31
+
+**Novidades**
+- **subagents** O painel de subagentes mostra ao vivo o raciocínio, as respostas e as ações em andamento do Claude Code e do Codex (PR #875)
+- **subagents** É possível enviar orientações a um subagente do Claude Code durante a execução. Para os que não aceitam, como o Codex, "Na fila" envia a mensagem quando a tarefa atual terminar (PR #877)
+- **providers** Provedores Magpie importados com um clique mantêm a lista de modelos sincronizada, e provedores locais já configurados podem ser atualizados com um clique. Os que têm modelos escolhidos manualmente não são alterados automaticamente (#867, PR #868)
+
+**Correções**
+- **subagents** Correção dos subagentes concluídos que continuavam esperando, ou esgotavam o tempo e perdiam o resultado, porque um programa iniciado por eles ainda estava em execução
+- **sidebar** Correção da alteração do número de conversas por projeto na barra lateral, que não tinha efeito no Antigravity 2.43 e posteriores (PR #880)
+- **subagents** Correção do texto não enviado que aparecia em outra sessão ao alternar entre sessões de subagentes (PR #875)
+
 ### v2.21.0-beta.30
 
 **Novidades**
@@ -362,6 +374,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **progress** Correção da lista de tarefas antiga e inacabada que continuava visível após o fim das respostas seguintes (#864)
 - **sync** Redução do tráfego da pasta de sincronização; históricos grandes são sincronizados com menos frequência (#850)
 
+<details>
+<summary>v2.21.0-beta.28 / v2.20.0</summary>
+
 ### v2.21.0-beta.28
 
 **Novidades**
@@ -370,9 +385,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 **Correções**
 - **fonts** Correção do travamento do aplicativo ao abrir a lista de fontes quando há muitas fontes instaladas (#838, PR #848)
 - **remote-control** Correção das conversas de outros dispositivos que ficavam carregando e das mensagens antigas que muitas vezes não carregavam (#845, PR #849)
-
-<details>
-<summary>v2.21.0-beta.27 / v2.20.0</summary>
 
 ### v2.21.0-beta.27
 
