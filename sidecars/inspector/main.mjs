@@ -242,6 +242,48 @@ if (isDirectRun) {
       }
     }
   });
+  let shuttingDown = false;
+  let reconcilingBatches = false;
+  let deadWorkerReconcileTimer = null;
+  const stopWatchdog = () => {
+    if (deadWorkerReconcileTimer) clearInterval(deadWorkerReconcileTimer);
+    deadWorkerReconcileTimer = null;
+  };
+  const syncDeadWorkerWatchdog = () => {
+    if (remoteSsh || shuttingDown) {
+      stopWatchdog();
+      return;
+    }
+    const current = settings.get();
+    const want = current.enabled !== false && current.externalSubagents === true;
+    if (!want) {
+      stopWatchdog();
+      return;
+    }
+    if (deadWorkerReconcileTimer) return;
+    // Crash recovery: a worker host that died without reporting a result would leave an
+    // armed completion batch pending forever, so the parent conversation would never be
+    // woken again. This lightweight sweep reconciles dead hosts and fires the wake.
+    deadWorkerReconcileTimer = remoteSsh ? null : setInterval(() => {
+      if (shuttingDown || reconcilingBatches) return;
+      const current = settings.get();
+      if (current.enabled === false || current.externalSubagents !== true) {
+        stopWatchdog();
+        return;
+      }
+      reconcilingBatches = true;
+      Promise.resolve()
+        .then(() => reconcileDeadWorkerBatches({
+          dataDir: paths.data,
+          env: process.env,
+          canContinue: () => !shuttingDown
+        }))
+        .catch(() => {})
+        .finally(() => { reconcilingBatches = false; });
+    }, 15_000);
+    // Never keep the process alive just for the watchdog.
+    deadWorkerReconcileTimer?.unref?.();
+  };
   const closeWebUi = await startSidecarWebUi({
     version,
     getStatus: async () => {
@@ -290,6 +332,7 @@ if (isDirectRun) {
         void stop.syncCompatNotice?.().catch(() => {});
       }
       if (next.currency && next.currency !== 'USD') void fxStore.refresh({ currency: next.currency }).catch(() => {});
+      syncDeadWorkerWatchdog();
       return next;
     },
     onCheckUpdate: () => {
@@ -303,30 +346,7 @@ if (isDirectRun) {
     isOfficePreviewEnabled: () => !remoteSsh && Boolean(settings.get().enabled && settings.get().officePreview)
   }).catch(() => async () => {});
   sidecarOrigin = closeWebUi.origin || '';
-  let shuttingDown = false;
-  // Crash recovery: a worker host that died without reporting a result would leave an
-  // armed completion batch pending forever, so the parent conversation would never be
-  // woken again. This lightweight sweep reconciles dead hosts and fires the wake.
-  let reconcilingBatches = false;
-  const deadWorkerReconcileTimer = remoteSsh ? null : setInterval(() => {
-    if (shuttingDown || reconcilingBatches) return;
-    const current = settings.get();
-    if (current.enabled === false || current.externalSubagents !== true) return;
-    reconcilingBatches = true;
-    Promise.resolve()
-      .then(() => reconcileDeadWorkerBatches({
-        dataDir: paths.data,
-        env: process.env,
-        canContinue: () => !shuttingDown
-      }))
-      .catch(() => {})
-      .finally(() => { reconcilingBatches = false; });
-  }, 15_000);
-  // Never keep the process alive just for the watchdog.
-  deadWorkerReconcileTimer?.unref?.();
-  const stopWatchdog = () => {
-    if (deadWorkerReconcileTimer) clearInterval(deadWorkerReconcileTimer);
-  };
+  syncDeadWorkerWatchdog();
   const stopWithFlush = async opts => {
     // Stop new watchdog work while the Sidecar drains.
     shuttingDown = true;

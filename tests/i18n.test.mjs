@@ -4,6 +4,20 @@ import{renderAuxPaneHtml}from'../lib/sidecar-ui.mjs';
 import{formatRelativeTime,formatResetCountdown}from'../lib/account-helpers.mjs';
 import{createSettingsStore}from'../lib/settings.mjs';
 import{loadCustomI18n}from'../lib/native-host.mjs';
+test('getLocalePack lazy-loads foreign locale packs on demand and returns null for built-in languages without loading foreign packs', () => {
+  assert.equal(getLocalePack('zh-CN'), null);
+  assert.equal(getLocalePack('zh-TW'), null);
+  assert.equal(getLocalePack('en'), null);
+  for (const language of SUPPORTED_LANGUAGES) {
+    if (language === 'zh-CN' || language === 'zh-TW' || language === 'en') continue;
+    const pack = getLocalePack(language);
+    assert.ok(pack && typeof pack === 'object', `expected pack object for ${language}`);
+    assert.ok(pack.entries && Object.keys(pack.entries).length > 50, `expected entries for ${language}`);
+    assert.ok(pack.uiEntries && Object.keys(pack.uiEntries).length > 50, `expected uiEntries for ${language}`);
+    assert.ok(Array.isArray(pack.patterns), `expected patterns array for ${language}`);
+  }
+});
+
 test('Issue #784: Message from parent agent and From parent agent have accurate static translations across all 13 languages', () => {
   const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
   const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });

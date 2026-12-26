@@ -3291,3 +3291,44 @@ test('composer drafts keep list items on separate lines with their markers', () 
   assert.equal(context.__agyNativeAdapter.readComposerDraft(editor).text, 'Fix:\n- login\n- logout\n1. build\n2. test');
   context.__agyNativeAdapter.dispose();
 });
+
+test('summaries index and memoized predicates stay consistent across immutable updates and large conversation lists', () => {
+  const summaries = {};
+  for (let i = 0; i < 400; i++) {
+    summaries[`conv-${i}`] = {
+      status: 1,
+      lastModifiedTime: { seconds: 2000 + i },
+      annotations: { lastUserViewTime: { seconds: i % 10 === 0 ? 1000 : 3000 } }
+    };
+  }
+  const state = { trajectorySummaries: { summaries }, conversation: { localLastViewedTimes: {} } };
+  const store = { getState: () => state, dispatch: () => {}, subscribe: () => () => {} };
+  const el = { __reactFiber$fixture: { tag: 10, type: {}, return: null, memoizedProps: { value: { store } } } };
+  const context = vm.createContext({
+    location: { pathname: '/' },
+    document: { querySelector: () => el, querySelectorAll: () => [] },
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  assert.equal(adapter.unreadCount('', true), 40);
+  // Cached repeat call matches identically
+  assert.equal(adapter.unreadCount('', true), 40);
+  // Immutable reference replacement immediately invalidates cache
+  state.trajectorySummaries = {
+    summaries: {
+      ...summaries,
+      'conv-0': { ...summaries['conv-0'], annotations: { lastUserViewTime: { seconds: 3000 } } }
+    }
+  };
+  assert.equal(adapter.unreadCount('', true), 39);
+  // In-place key insertion also invalidates index cleanly
+  state.trajectorySummaries.summaries['conv-extra'] = {
+    status: 1,
+    lastModifiedTime: { seconds: 5000 },
+    annotations: { lastUserViewTime: { seconds: 1000 } }
+  };
+  assert.equal(adapter.unreadCount('', true), 40);
+  adapter.dispose();
+});

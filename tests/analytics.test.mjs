@@ -10,11 +10,30 @@ import vm from 'node:vm';
 import { parseChecklist } from '../lib/progress.mjs';
 import { createPricingStore, estimateCost, parseOfficialPricing, parsePartnerPricing, resolveRate } from '../lib/pricing.mjs';
 import { createQuotaTracker } from '../lib/quota.mjs';
-import { flushPendingAnalyticsWrites, requestEvents, resolveUsageDataDirs, usageDashboard } from '../lib/analytics.mjs';
+import { evictAnalyticsCachesIfIdle, flushPendingAnalyticsWrites, requestEvents, resolveUsageDataDirs, usageDashboard } from '../lib/analytics.mjs';
 import { classifyCheckpoint, readDatabase } from '../lib/database.mjs';
 import { annotateCacheAnomalies, robustPeakTps, summarizeRequests } from '../lib/dashboard.mjs';
 import { conversationStateFilesStamp, startNativeIntegration } from '../lib/native-host.mjs';
 import { buildPeerSnapshot, writePeerSnapshot } from '../lib/usage-sync.mjs';
+test('evictAnalyticsCachesIfIdle clears idle in-memory caches cleanly and preserves consistent query results', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-analytics-evict-'));
+  try {
+    mkdirSync(join(dir, 'conversations'), { recursive: true });
+    const dbPath = join(dir, 'conversations', 'conv1.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step BLOB);');
+    db.close();
+    const first = usageDashboard(dir, { force: true });
+    assert.equal(Array.isArray(first.requests), true);
+    const evicted = evictAnalyticsCachesIfIdle({ force: true });
+    assert.equal(evicted, true);
+    const second = usageDashboard(dir);
+    assert.deepEqual(second.totalRequests, first.totalRequests);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('buffered provider responses use whole-request timing while genuine streamed responses exclude TTFT',()=>{
  const events=requestEvents({generations:[
   {requestId:'same-id',stepIndices:[8],modelName:'model',inputTokens:100,cacheReadTokens:0,outputTokens:1000,thinkingTokens:800,responseTokens:200,ttftMs:9990,streamingMs:10},
