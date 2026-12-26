@@ -318,6 +318,14 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.20.24
+
+**Correções**
+- **quota** Correção das estimativas de cota que ainda podiam ficar muito altas após o início de um novo ciclo ou a restauração da cota no meio do ciclo (#885)
+- **updates** Correção do download de atualizações por proxy em algumas versões do Node.js. Se a atualização para esta versão ainda falhar, desative o proxy e tente novamente, ou instale manualmente (#886)
+- **proxy** Correção da conexão por proxy com endereços HTTPS informados como endereço IP (#874, PR #876)
+- **subagents** Correção dos subagentes do Codex que exibiam o uso total de uma execução como uso do contexto, podendo mostrar 100% por engano (#871)
+
 ### v2.20.23
 
 **Correções**
@@ -335,6 +343,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **fonts** Correção do travamento do aplicativo ao abrir a lista de fontes quando há muitas fontes instaladas (#838, PR #848)
 - **remote-control** Correção das conversas de outros dispositivos que ficavam carregando e das mensagens antigas que muitas vezes não carregavam (#845, PR #849)
 
+<details>
+<summary>v2.20.21 / v2.20.0</summary>
+
 ### v2.20.21
 
 **Correções**
@@ -344,9 +355,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **updates** Adia as atualizações automáticas enquanto houver subagentes externos em execução, para não interromper o trabalho deles (PR #844)
 - **install** Corrige falhas de instalação e atualização quando `.gemini` está em uma unidade exFAT (#843)
 - **git** Corrige branches com o mesmo nome de uma tag, que apareciam de forma errada na lista da caixa de entrada e não podiam ser selecionados (PR #834)
-
-<details>
-<summary>v2.20.20 / v2.20.0</summary>
 
 ### v2.20.20
 

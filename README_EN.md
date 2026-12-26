@@ -318,6 +318,14 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.20.24
+
+**Bug Fixes**
+- **quota** Fix quota estimates that could still be far too high after a new cycle starts or quota is restored mid-cycle (#885)
+- **updates** Fix updates failing to download through a proxy on some Node.js versions. If updating to this version still fails, turn the proxy off and try again, or install manually (#886)
+- **proxy** Fix HTTPS endpoints entered as an IP address failing to connect through a proxy (#874, PR #876)
+- **subagents** Fix Codex subagents showing the total usage of a run as context usage, which could read 100% (#871)
+
 ### v2.20.23
 
 **Bug Fixes**
@@ -335,6 +343,9 @@ The extensions below are maintained and published independently by community aut
 - **fonts** Fix the app freezing when the font list opens on computers with many installed fonts (#838, PR #848)
 - **remote-control** Fix conversations on other devices staying on the loading screen and older messages often failing to load (#845, PR #849)
 
+<details>
+<summary>v2.20.21 / v2.20.0</summary>
+
 ### v2.20.21
 
 **Bug Fixes**
@@ -344,9 +355,6 @@ The extensions below are maintained and published independently by community aut
 - **updates** Postpone automatic updates while external subagents are running, so their work is no longer interrupted (PR #844)
 - **install** Fix installs and updates failing when `.gemini` is on an exFAT drive (#843)
 - **git** Fix branches that share a name with a tag being listed incorrectly in the composer and failing to switch (PR #834)
-
-<details>
-<summary>v2.20.20 / v2.20.0</summary>
 
 ### v2.20.20
 
