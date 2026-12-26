@@ -21983,3 +21983,106 @@ test('syncOverviewVisibility handles large-mode parent freeze with pinOverview=f
     p.context.__agyPowertools?.dispose?.();
   }
 });
+
+test('nested tool scrollbars inside tool-group-collapsible are flattened when Powertools is enabled and restored on disable/dispose', async t => {
+  const p = page(true);
+  p.context.__agyInitialSettings = { enabled: true };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  p.context.__agyPowertoolsHost = raw => {
+    const { id } = JSON.parse(raw);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { enabled: true }));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+  try {
+    const htmlEl = p.document.documentElement;
+    const styleNode = p.nodes.find(n => 'agyDensityStyle' in (n.dataset || {}));
+    assert.ok(styleNode, 'densityStyle must be mounted');
+    const css = styleNode.textContent || '';
+    const match = css.match(/(html\[data-agy-enabled\][^{]+)\{max-height:none!important;overflow:visible!important;mask-image:none!important;-webkit-mask-image:none!important\}/);
+    assert.ok(match, 'nested tool scrollbar flattening rule must be present');
+
+    // Enabled sets data-agy-enabled on <html>
+    assert.equal(htmlEl.hasAttribute('data-agy-enabled'), true);
+
+    // Master switch off clears data-agy-enabled
+    await p.context.__agyPowertools.syncSettings({ enabled: false });
+    assert.equal(htmlEl.hasAttribute('data-agy-enabled'), false);
+
+    // Re-enable sets data-agy-enabled again, and dispose cleans it up
+    await p.context.__agyPowertools.syncSettings({ enabled: true });
+    assert.equal(htmlEl.hasAttribute('data-agy-enabled'), true);
+    p.context.__agyPowertools.dispose();
+    assert.equal(htmlEl.hasAttribute('data-agy-enabled'), false);
+
+    // Verify exact selector scoping in a real DOM tree (Antigravity 2.43.1 worked-for -> tool-group -> L0 / SQd terminal pre / lists)
+    const { JSDOM } = await import('jsdom');
+    const { window } = new JSDOM(`<!doctype html><html data-agy-enabled><body>
+      <div data-testid="agent-response">
+        <div class="relative">
+          <button data-testid="worked-for-collapsible"></button>
+          <div id="worked-for-body" class="overflow-y-auto" style="opacity:1">
+            <div class="relative">
+              <button data-testid="tool-group-collapsible"></button>
+              <div id="tool-group-body" class="overflow-y-auto bleed-contain" style="max-height:500px;opacity:1">
+                <div class="flex flex-col">
+                  <div role="button" aria-expanded="true">evaluate_script</div>
+                  <div class="relative">
+                    <div id="inner-mcp-scroll" class="overflow-y-auto pl-3" style="max-height:300px;mask-image:linear-gradient(to bottom, black 90%, transparent)"></div>
+                  </div>
+                </div>
+                <div class="group/terminal-card overflow-hidden rounded-lg border bg-background">
+                  <pre id="inner-terminal-pre" class="max-h-[300px] overflow-auto whitespace-pre-wrap break-words"></pre>
+                </div>
+                <pre id="inner-legacy-pre" class="relative max-h-[200px] overflow-y-auto whitespace-pre-wrap"></pre>
+                <pre id="inner-wrap-x-pre" class="overflow-x-auto whitespace-pre-wrap max-h-[200px]"></pre>
+                <pre id="inner-horiz-code" class="overflow-x-auto"></pre>
+                <ul id="inner-list-scroll" class="max-h-44 overflow-x-hidden overflow-y-auto"></ul>
+                <pre id="inner-inline-pre" style="max-height:40vh;overflow-y:auto"></pre>
+                <div id="inner-table-scroll" class="md-table-scroll overflow-auto"></div>
+                <div class="monaco-editor"><div id="monaco-inner" class="overflow-y-auto"></div></div>
+                <div id="inner-menu" role="menu" class="overflow-y-auto" style="max-height:200px"></div>
+                <div data-agy-powertools-root="completion"><div id="pt-inner-scroll" class="overflow-y-auto" style="max-height:200px"></div></div>
+              </div>
+            </div>
+            <div id="standalone-step-scroll" class="overflow-y-auto" style="max-height:300px">
+              <div id="nested-step-scroll" class="overflow-y-auto" style="max-height:300px"></div>
+              <pre id="nested-standalone-terminal-pre" class="max-h-[300px] overflow-auto"></pre>
+            </div>
+            <div id="bounded-class-outer" class="p-2 max-h-[20vh] overflow-y-auto">
+              <div id="bounded-class-inner" class="overflow-y-auto" style="max-height:300px"></div>
+            </div>
+            <div class="group/terminal-card">
+              <pre id="standalone-terminal-pre" class="max-h-[300px] overflow-auto"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="relative">
+        <button data-testid="tool-group-collapsible"></button>
+        <div id="subagent-tool-group-body" class="overflow-y-auto" style="max-height:500px">
+          <div id="subagent-inner-scroll" class="overflow-y-auto" style="max-height:300px"></div>
+          <pre id="subagent-terminal-pre" class="max-h-[300px] overflow-auto"></pre>
+        </div>
+      </div>
+    </body></html>`);
+    t.after(() => window.close());
+    const matched = [...window.document.querySelectorAll(match[1])].map(el => el.id);
+    assert.deepEqual(matched, [
+      'inner-mcp-scroll',
+      'inner-terminal-pre',
+      'inner-legacy-pre',
+      'inner-wrap-x-pre',
+      'inner-list-scroll',
+      'inner-inline-pre',
+      'nested-step-scroll',
+      'nested-standalone-terminal-pre',
+      'bounded-class-inner',
+      'subagent-inner-scroll',
+      'subagent-terminal-pre'
+    ]);
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
+});
