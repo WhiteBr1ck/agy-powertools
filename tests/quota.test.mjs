@@ -303,12 +303,12 @@ test('an evicted gap stays locked until requests billed inside it arrive', t => 
   observe(0.9375, local);
   local.push(request(BASE + 10_000));
   observe(0.90625, local, BASE + MINUTE);
-  observe(0.875, local, BASE + 2 * MINUTE);
+  observe(0.8125, local, BASE + 2 * MINUTE);
 
   for (let i = 1; i <= 14; i++) {
     const now = BASE + (2 + i) * MINUTE;
     local.push(request(now - 10_000));
-    observe(0.875 - i / 32, local, now);
+    observe(0.8125 - i / 32, local, now);
   }
   assert.equal(sample().checkpoints.length, 16);
   assert.equal(sample().checkpoints[0].atMs, BASE + MINUTE);
@@ -316,24 +316,24 @@ test('an evicted gap stays locked until requests billed inside it arrive', t => 
   assert.equal(sample().remoteGapLocked, undefined);
 
   local.push(request(BASE + 17 * MINUTE - 10_000));
-  observe(0.875 - 15 / 32, local, BASE + 17 * MINUTE);
+  observe(0.8125 - 15 / 32, local, BASE + 17 * MINUTE);
   assert.equal(sample().checkpoints[0].atMs, BASE + 2 * MINUTE);
   assert.equal(sample().remoteGapLocked, true);
 
-  observe(0.875 - 15 / 32, local, BASE + 18 * MINUTE);
+  observe(0.8125 - 15 / 32, local, BASE + 18 * MINUTE);
   assert.equal(sample().hasRemoteGap, true);
   assert.equal(sample().remoteGapLocked, true);
 
   const outsideGap = request(BASE + MINUTE - 10_000, true);
-  observe(0.875 - 15 / 32, [...local, outsideGap], BASE + 19 * MINUTE);
+  observe(0.8125 - 15 / 32, [...local, outsideGap], BASE + 19 * MINUTE);
   assert.equal(sample().remoteGapLocked, true);
 
   const delayedPeer = request(BASE + MINUTE + 10_000, true);
-  const estimate = observe(0.875 - 15 / 32, [...local, outsideGap, delayedPeer], BASE + 20 * MINUTE);
+  const estimate = observe(0.8125 - 15 / 32, [...local, outsideGap, delayedPeer], BASE + 20 * MINUTE);
   assert.equal(sample().hasRemoteGap, undefined);
   assert.equal(sample().remoteGapLocked, undefined);
   assert.equal(estimate.observedRequests, 21);
-  assert.ok(Math.abs(estimate.estimateUsd - 21 * 2.6 / (1 - (0.875 - 15 / 32))) < 1e-9);
+  assert.ok(Math.abs(estimate.estimateUsd - 21 * 2.6 / (1 - (0.8125 - 15 / 32))) < 1e-9);
 });
 
 test('backfill after checkpoint eviction restores the full cycle estimate when recent burn is below one percent', t => {
@@ -1123,4 +1123,62 @@ test('quota charged a few minutes late on one device is not treated as another d
   q.set(level - 0.03);
   q.read();
   assert.equal(JSON.parse(readFileSync(join(q.dir, 'quota-samples.json'), 'utf8')).some(row => row.hasRemoteGap), true);
+});
+
+// Readings every minute while requests run back to back and each one is charged a few minutes later.
+function chargedLate(t, { delay, minutes = 200, remote = {}, usedPerRequest = 0.004 }) {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-late-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tracker = createQuotaTracker(dir), reset = BASE + 5 * 3_600_000, requests = [];
+  let estimate, extra = 0;
+  for (let minute = 1; minute <= minutes; minute++) {
+    const now = BASE + minute * MINUTE;
+    // Work comes in bursts with pauses, so many readings see a charge without a new request.
+    if (minute % 5 < 3) requests.push(request(now - 5_000));
+    extra += remote[minute] || 0;
+    const charged = requests.filter((entry, index) => entry.timestampMs + delay(index) * MINUTE <= now).length;
+    const fraction = 1 - charged * usedPerRequest - extra;
+    if (fraction >= 1) continue;
+    estimate = tracker.observe([{ buckets: [{ bucketId: 'gemini-5h', remainingFraction: Number(fraction.toFixed(6)), resetTimeMs: reset }] }], requests, RATES, now, EMAIL).estimates[0];
+  }
+  tracker.flush?.(BASE + minutes * MINUTE);
+  return { estimate, rows: JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8')), full: 2.6 / usedPerRequest };
+}
+
+test('late charges during steady use are not counted as another device (#885)', t => {
+  // Charges arrive in groups, at most six minutes after the request.
+  const { estimate, rows, full } = chargedLate(t, { delay: index => 6 - (index % 7), usedPerRequest: 0.007, minutes: 150 });
+  assert.equal(rows.some(row => row.hasRemoteGap || row.remoteGapLocked), false);
+  closeTo(estimate.estimateUsd, full, 0.06, 'steady use');
+});
+
+test('usage from another device is still detected during steady local use (#885)', t => {
+  const { rows } = chargedLate(t, { delay: () => 2, remote: { 104: 0.15 } });
+  assert.equal(rows.some(row => row.hasRemoteGap), true);
+});
+
+test('a restore that left the curve is found through the older checkpoints (#885)', t => {
+  const q = restoreTracker(t);
+  q.use(30);
+  q.reload();
+  // An older version missed the restore and kept only recent curve points, all of them after it.
+  const file = join(q.dir, 'quota-samples.json');
+  const rows = JSON.parse(readFileSync(file, 'utf8'));
+  q.wait(20 * 3_600_000);
+  const curve = [];
+  for (let i = 1; i <= 10; i++) {
+    q.requests.push(request(q.now));
+    q.wait(10 * MINUTE);
+    curve.push({ atMs: q.now, fraction: Number((1 - i * 0.01).toFixed(6)) });
+  }
+  writeFileSync(file, JSON.stringify(rows.map(row => ({ ...row, curve, lastAt: q.now }))));
+  const reopened = createQuotaTracker(q.dir);
+  let estimate;
+  for (let i = 11; i <= 40; i++) {
+    q.requests.push(request(q.now));
+    q.wait(10 * MINUTE);
+    estimate = reopened.observe([{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: Number((1 - i * 0.01).toFixed(6)), resetTimeMs: BASE + 7 * 86_400_000 }] }],
+      q.requests, RATES, q.now, EMAIL).estimates[0];
+  }
+  closeTo(estimate.estimateUsd, FULL_USD, 0.03, 'after passing the old level');
 });

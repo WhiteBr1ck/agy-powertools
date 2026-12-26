@@ -551,9 +551,10 @@ test('readCodexConfigDefaults reads only top-level model, model_reasoning_effort
     model: 'cpa/GPT-6.2-Astra',
     reasoningEffort: 'xhigh',
     serviceTier: 'priority',
-    contextWindow: 500000
+    contextWindow: 500000,
+    autoCompactTokenLimit: null
   });
-  assert.equal(Object.keys(parsed).length, 4);
+  assert.equal(Object.keys(parsed).length, 5);
   assert.equal(JSON.stringify(parsed).includes('sk-top-secret'), false);
   assert.equal(JSON.stringify(parsed).includes('secret.example.com'), false);
 });
@@ -2905,4 +2906,135 @@ test('codex-bridge recovers real file_change line counts and diffs from rollout 
   } finally {
     tmp.clean();
   }
+});
+
+test('Codex config, catalog, and exec surface auto-compact thresholds and compactionCount while preserving #871', async () => {
+  const sampleToml = [
+    'model = "gpt-5.4"',
+    'model_context_window = 1_000_000',
+    'model_auto_compact_token_limit = 820_000',
+    '[profiles.alt]',
+    'model_auto_compact_token_limit = 123_000'
+  ].join('\n');
+  const cfg = readCodexConfigDefaults({
+    home: '/fake/home',
+    env: {},
+    existsFn: p => p.endsWith('config.toml'),
+    readFileFn: () => sampleToml
+  });
+  assert.equal(cfg.contextWindow, 1_000_000);
+  assert.equal(cfg.autoCompactTokenLimit, 820_000);
+
+  const normalized = normalizeCodexModelEntry({
+    id: 'gpt-5.4',
+    context_window: 1_000_000,
+    effective_context_window_percent: 95,
+    auto_compact_token_limit: 850_000
+  });
+  assert.equal(normalized.effectiveContextWindowPercent, 95);
+  assert.equal(normalized.autoCompactTokenLimit, 850_000);
+
+  const plain = normalizeCodexModelEntry({ id: 'gpt-5', context_window: 400_000 });
+  assert.equal(Object.hasOwn(plain, 'effectiveContextWindowPercent'), false);
+  assert.equal(Object.hasOwn(plain, 'autoCompactTokenLimit'), false);
+
+  const updates = [];
+  const res = await runCodexExec({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'compact test',
+    ephemeral: true,
+    platform: 'darwin',
+    onStepUpdate: u => updates.push(u),
+    spawnFn: () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.kill = () => {};
+      child.stdin.end = (_d, _e, cb) => {
+        if (typeof cb === 'function') cb(null);
+        setImmediate(() => {
+          child.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'ls', exit_code: 0 } }) + '\n');
+          child.stdout.write(JSON.stringify({ type: 'context_compacted' }) + '\n');
+          child.stdout.write(JSON.stringify({ type: 'thread/compacted' }) + '\n');
+          child.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'done' } }) + '\n');
+          child.stdout.end(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 900_000, output_tokens: 20 } }) + '\n');
+          child.exitCode = 0;
+          child.emit('close', 0, null);
+        });
+      };
+      return child;
+    }
+  });
+  assert.equal(res.compactionCount, 2);
+  assert.equal(res.lastInputTokens, 0);
+  assert.equal(updates.some(u => u.phase === 'compacting' && u.compactionCount === 1), true);
+  assert.equal(updates.some(u => u.phase === 'compacting' && u.compactionCount === 2), true);
+});
+
+test('PR 2: runCodexExec streams running tools on item.started, updates in-place on item.updated, and avoids duplicates on item.completed', async () => {
+  const updates = [];
+  let clock = 1000;
+  const res = await runCodexExec({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'stream codex',
+    cwd: '/repo',
+    ephemeral: true,
+    platform: 'darwin',
+    now: () => clock,
+    onStepUpdate: u => updates.push(u),
+    spawnFn: () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.kill = () => {};
+      child.stdin.end = (_d, _e, cb) => {
+        if (typeof cb === 'function') cb(null);
+        setImmediate(() => {
+          const send = obj => child.stdout.write(JSON.stringify(obj) + '\n');
+          send({ type: 'item.started', item: { id: 'r1', type: 'reasoning', text: 'Plan' } });
+          clock = 1400;
+          send({ type: 'item.updated', item: { id: 'r1', type: 'reasoning', text: 'Plan carefully' } });
+          clock = 1800;
+          send({ type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: 'Plan carefully!' } });
+          send({ type: 'item.started', item: { id: 'c1', type: 'command_execution', command: 'ls -la' } });
+          clock = 2200;
+          send({ type: 'item.updated', item: { id: 'c1', type: 'command_execution', aggregated_output: 'file1\n' } });
+          clock = 2600;
+          send({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'ls -la', exit_code: 0, aggregated_output: 'file1\nfile2\n', duration_ms: 800 } });
+          send({ type: 'item.started', item: { id: 'm1', type: 'mcp_tool_call', server: 'docs', tool: 'search', arguments: { q: 'api' } } });
+          send({ type: 'item.completed', item: { id: 'm1', type: 'mcp_tool_call', server: 'docs', tool: 'search', arguments: { q: 'api' }, result: 'hit' } });
+          send({ type: 'item.started', item: { id: 'f1', type: 'file_change', changes: [{ path: '/repo/a.txt', kind: 'update' }] } });
+          send({ type: 'item.completed', item: { id: 'f1', type: 'file_change', status: 'completed', changes: [{ path: '/repo/a.txt', kind: 'update', added: 2, removed: 1 }] } });
+          send({ type: 'item.started', item: { id: 'a1', type: 'agent_message', text: 'Hel' } });
+          send({ type: 'item.completed', item: { id: 'a1', type: 'agent_message', text: 'Hello done' } });
+          child.stdout.end(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 5000, output_tokens: 50 } }) + '\n');
+          child.exitCode = 0;
+          child.emit('close', 0, null);
+        });
+      };
+      return child;
+    }
+  });
+
+  assert.equal(res.ok, true);
+  // Running placeholder appeared immediately on item.started
+  assert.equal(updates.some(u => u.steps.some(st => st.toolCalls.some(tc => tc.id === 'c1' && tc.status === 'running'))), true);
+  assert.equal(updates.some(u => u.steps.some(st => st.toolCalls.some(tc => tc.id === 'c1' && tc.output === 'file1\n'))), true);
+  // Final steps contain zero duplicate entries and preserve startedAt & thinkingDurationMs
+  const allCalls = res.steps.flatMap(s => s.toolCalls);
+  assert.equal(allCalls.filter(tc => tc.id === 'c1').length, 1);
+  assert.equal(allCalls.filter(tc => tc.id === 'm1').length, 1);
+  assert.equal(allCalls.filter(tc => tc.path === 'a.txt').length, 1);
+  assert.equal(allCalls.find(tc => tc.id === 'c1').output, 'file1\nfile2\n');
+  assert.equal(allCalls.find(tc => tc.path === 'a.txt').added, 2);
+  assert.equal(res.steps[0].startedAt, 1000);
+  assert.equal(res.steps[0].thinking, 'Plan carefully!');
+  assert.equal(res.steps[0].thinkingDurationMs, 800);
+  assert.equal(res.text, 'Hello done');
+  // #871 preserved: sawToolItem is true -> lastInputTokens must stay 0
+  assert.equal(res.lastInputTokens, 0);
 });

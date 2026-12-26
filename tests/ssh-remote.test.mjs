@@ -3035,6 +3035,119 @@ test('plugin install inspection recognizes the existing inspector Sidecar as wak
   assert.equal(result.wakeupSidecarMissing, false);
 });
 
+test('PR 1: SSH runtime env allowlist sanitizes Claude compact vars and remote worker bundle keeps them without extra WORKER_FILES', async () => {
+  const { sanitizeWorkerRuntimeEnv, RUNTIME_ENV_ALLOWLIST } = await import('../lib/external-worker-store.mjs');
+  for (const key of ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT']) {
+    assert.equal(RUNTIME_ENV_ALLOWLIST.includes(key), true, `missing ${key} in RUNTIME_ENV_ALLOWLIST`);
+  }
+  const good = sanitizeWorkerRuntimeEnv({
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80',
+    DISABLE_AUTO_COMPACT: '1'
+  });
+  assert.deepEqual(good, {
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80',
+    DISABLE_AUTO_COMPACT: '1'
+  });
+  assert.deepEqual(sanitizeWorkerRuntimeEnv({
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700000',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '95.5',
+    DISABLE_AUTO_COMPACT: 'true'
+  }), {
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700000',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '95.5',
+    DISABLE_AUTO_COMPACT: 'true'
+  });
+  const bad = sanitizeWorkerRuntimeEnv({
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k\nrm -rf /',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '150',
+    DISABLE_AUTO_COMPACT: 'maybe'
+  });
+  assert.deepEqual(bad, {});
+
+  const code = buildRemoteWorkerCode();
+  for (const key of ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT']) {
+    assert.equal(code.includes(`'${key}'`), true, `missing ${key} in REMOTE_EXTRA_ENV_KEYS`);
+  }
+  assert.equal(code.includes('external-worker-store.mjs'), true);
+});
+
+test('remote external settings keep a valid step time limit and reject others', async () => {
+  const { readRemoteExternalSettings, updateRemoteExternalSettings } = await import('../lib/ssh-external-setup.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'agy-ssh-step-'));
+  try {
+    assert.equal(updateRemoteExternalSettings({ home, patch: { externalStepTimeoutMinutes: 15 } }).settings.externalStepTimeoutMinutes, 15);
+    for (const bad of [-1, 121, 1.5, '15']) {
+      assert.equal(updateRemoteExternalSettings({ home, patch: { externalStepTimeoutMinutes: bad } }).code, 'invalid-step-timeout');
+    }
+    assert.equal(readRemoteExternalSettings({ home }).externalStepTimeoutMinutes, 15);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('PR 2: external.workers status and detail support knownRev dedup and invalidate on permission or session changes', async t => {
+  const { createExternalWorkerStore, writeLiveStatusRecord, writeSessionRecord } = await import('../lib/external-worker-store.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-knownrev-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sid = 'codex_rev0001';
+  writeSessionRecord(dir, sid, {
+    sessionId: sid,
+    backend: 'codex',
+    status: 'completed',
+    phase: 'completed',
+    updatedAt: 1000,
+    turns: [{ prompt: 'p1', status: 'completed', steps: [] }]
+  });
+  writeLiveStatusRecord(dir, sid, {
+    sessionId: sid,
+    backend: 'codex',
+    status: 'completed',
+    phase: 'completed',
+    updatedAt: 1000
+  });
+  const store = createExternalWorkerStore({ dataDir: dir });
+
+  const s1 = store.getWorkerStatus({});
+  assert.equal(s1.ok, true);
+  assert.equal(typeof s1.rev, 'string');
+  assert.ok(s1.rev.length >= 8);
+  const s2 = store.getWorkerStatus({ knownRev: s1.rev });
+  assert.deepEqual(s2, { ok: true, unchanged: true, rev: s1.rev });
+
+  const d1 = store.getSessionDetail({ sessionId: sid });
+  assert.equal(d1.ok, true);
+  assert.equal(typeof d1.rev, 'string');
+  const d2 = store.getSessionDetail({ sessionId: sid, knownRev: d1.rev });
+  assert.deepEqual(d2, { ok: true, unchanged: true, rev: d1.rev });
+
+  // Updating session invalidates detail rev immediately
+  writeSessionRecord(dir, sid, {
+    sessionId: sid,
+    backend: 'codex',
+    status: 'completed',
+    phase: 'completed',
+    updatedAt: 2000,
+    turns: [{ prompt: 'p1', status: 'completed', steps: [{ text: 'updated' }] }]
+  });
+  const d3 = store.getSessionDetail({ sessionId: sid, knownRev: d1.rev });
+  assert.equal(d3.unchanged, undefined);
+  assert.notEqual(d3.rev, d1.rev);
+
+  // Remote SSH wrapper invalidates status rev when configuredPermission changes
+  const { withWorkerStatusRevision } = await import('../lib/external-worker-store.mjs');
+  const r1 = withWorkerStatusRevision({ ...s1, configuredPermission: 'read-only' });
+  const r2 = withWorkerStatusRevision({ ...s1, configuredPermission: 'read-only' }, r1.rev);
+  assert.equal(r2.unchanged, true);
+  const r3 = withWorkerStatusRevision({ ...s1, configuredPermission: 'workspace-write' }, r1.rev);
+  assert.equal(r3.unchanged, undefined);
+  assert.notEqual(r3.rev, r1.rev);
+
+  const code = buildRemoteWorkerCode();
+  assert.equal(code.includes('withWorkerStatusRevision'), true);
+});
+
 test('SSH remote worker store accepts steering for supportsSteering Claude workers and rejects Codex without extra imports', async t => {
   const { createExternalWorkerStore } = await import('../lib/external-worker-store.mjs');
   const { buildRemoteWorkerCode } = await import('../lib/ssh-remote.mjs');

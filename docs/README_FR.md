@@ -327,6 +327,23 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.30
+
+**Nouveautés**
+- **subagents** Les détails du contexte indiquent le seuil de compactage automatique et le nombre de compactages effectués (PR #873)
+- **subagents** Un sous-agent de fournisseur personnalisé qui répète la même action sans nouveau résultat reçoit d'abord un rappel, puis s'arrête si rien ne change
+- **subagents** Ajout du réglage « Limite de temps par étape », qui arrête un sous-agent de fournisseur personnalisé lorsqu'une étape dure trop longtemps ; sans limite par défaut
+
+**Corrections**
+- **startup** Démarrage du plugin plus court et moins de fonctions non chargées sur les ordinateurs moins puissants (#858, PR #883)
+- **sidebar** Correction de l'interface entière en erreur avec un plugin compagnon qui modifie aussi la barre latérale (#872, PR #878)
+- **subagents** Correction des modèles Claude Code à contexte 1M affichés comme 200k (PR #873)
+- **subagents** Correction des sous-agents de plugins compagnons qui n'affichaient pas une question en attente de réponse et utilisaient un délai d'attente incorrect (PR #873)
+- **quota** Correction des estimations de quota qui pouvaient rester très surévaluées après le début d'un nouveau cycle ou une restauration en cours de cycle (#885)
+- **updates** Correction du téléchargement des mises à jour via un proxy avec certaines versions de Node.js. Si la mise à jour vers cette version échoue encore, désactivez le proxy et réessayez, ou installez-la manuellement (#886)
+- **proxy** Correction de la connexion via un proxy aux adresses HTTPS saisies sous forme d'adresse IP (#874, PR #876)
+- **subagents** Correction des sous-agents Codex qui affichaient l'utilisation totale d'une exécution comme occupation du contexte, parfois à 100 % (#871)
+
 ### v2.21.0-beta.29
 
 **Nouveautés**
@@ -354,15 +371,15 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **fonts** Correction du blocage de l'application à l'ouverture de la liste des polices lorsque de nombreuses polices sont installées (#838, PR #848)
 - **remote-control** Correction des conversations d'autres appareils qui restaient en chargement et des anciens messages qui échouaient souvent à se charger (#845, PR #849)
 
+<details>
+<summary>v2.21.0-beta.27 / v2.20.0</summary>
+
 ### v2.21.0-beta.27
 
 **Nouveautés**
 - **sidebar** Ajout d'un sélecteur d'appareil dans la barre latérale pour filtrer par appareil les projets, les conversations, les éléments épinglés et en cours ; désactivé par défaut (#805, PR #846)
 - **quota** Chaque instantané local hors ligne des quotas peut être supprimé séparément. Seul l'enregistrement local est effacé et il réapparaît après une nouvelle connexion à ce compte (#842)
 - **subagents** Ajout de l'option « Toujours utiliser l’autorisation ci-dessus », qui maintient les sous-agents sur l'autorisation choisie dans les paramètres sans que la conversation principale puisse la réduire ; désactivée par défaut (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 
