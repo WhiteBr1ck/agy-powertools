@@ -977,6 +977,7 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       externalAllowModelOverride: false,
       externalPermission: 'read-only',
       externalForcePermission: false,
+      externalStepTimeoutMinutes: 0,
       externalWorkerEffort: '',
       externalCodexEffort: '',
       externalClaudeEffort: '',
@@ -4004,7 +4005,7 @@ test('Direct API workers run past 32 steps by default with unbounded progress', 
   const progress = [];
   const { cwd, service, readSession } = makeDirectWorkerFixture(t, {
     completeAgentTurnFn: async () => ++modelTurns <= 36
-      ? { toolCalls: [{ name: 'list_dir', arguments: { path: '.' } }] }
+      ? { toolCalls: [{ name: 'list_dir', arguments: { path: '.', maxEntries: modelTurns } }] }
       : { text: 'Finished after 36 tool steps' }
   });
   const result = await service.runWorker({
@@ -4064,6 +4065,73 @@ test('Direct API workers stop after five identical all-failing tool steps', asyn
   assert.equal(session.error, result.error);
   assert.equal(session.turns[0].steps.length, 5);
   assert.ok(session.turns[0].steps.every(step => step.toolCalls.every(call => call.ok === false)));
+});
+
+test('Direct API workers are reminded about identical steps with unchanged results, then stopped', async t => {
+  const seen = [];
+  const { cwd, service, readSession } = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async ({ messages }) => {
+      seen.push(messages.filter(message => String(message.content).startsWith('[Automatic Reminder]')).length);
+      return { toolCalls: [{ name: 'list_dir', arguments: { path: '.' } }] };
+    }
+  });
+  const result = await service.runWorker({ prompt: 'List forever', cwd });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'repeated-tool-call');
+  assert.match(result.error, /unchanged results for 5 consecutive steps/);
+  assert.deepEqual(seen, [0, 0, 0, 1, 1]);
+  assert.equal(readSession(result.sessionId).status, 'failed');
+});
+
+test('Direct API workers keep going when repeated calls return new results or change after the reminder', async t => {
+  let step = 0;
+  const { cwd, service } = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => {
+      step++;
+      if (step <= 7) writeFileSync(join(cwd, 'progress.txt'), `line ${step}`);
+      if (step === 16) return { text: 'Done' };
+      // Steps 7 to 10 repeat an unchanged read; the worker then moves on.
+      return { toolCalls: [{ name: 'read_file', arguments: { path: 'progress.txt', ...(step > 10 ? { startLine: 1, endLine: step } : {}) } }] };
+    }
+  });
+  const result = await service.runWorker({ prompt: 'Watch the file', cwd });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.text, 'Done');
+});
+
+test('A step time limit stops a direct API worker, skips time waiting for the parent, and is off by default', async t => {
+  const tool = { toolCalls: [{ name: 'list_dir', arguments: { path: '.' } }] };
+  const hang = signal => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  const { cwd, dataDir, providerStore } = makeDirectWorkerFixture(t, { completeAgentTurnFn: async () => ({ text: 'ok' }) });
+  const run = (sessionId, completeAgentTurnFn, extra = {}) => runDirectWorker({
+    target: 'prov_fix::gpt-6.2-sol', prompt: 'Work', cwd, dataDir, providerStore, sessionId, completeAgentTurnFn, ...extra
+  });
+
+  let turns = 0;
+  await assert.rejects(run('ext_step_limit', async ({ signal }) => ++turns === 1 ? tool : hang(signal), { stepTimeoutMs: 300 }),
+    err => err.code === 'TIMEOUT' && /^Step 2 exceeded/.test(err.message));
+  const session = JSON.parse(readFileSync(join(dataDir, 'external-workers', 'sessions', 'ext_step_limit.json'), 'utf8'));
+  assert.equal(session.status, 'timeout');
+
+  // Each step stays below the limit although the whole run takes longer.
+  turns = 0;
+  const slow = await run('ext_step_ok', async () => {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    return ++turns < 4 ? { toolCalls: [{ name: 'list_dir', arguments: { path: '.', maxEntries: turns } }] } : { text: 'finished' };
+  }, { stepTimeoutMs: 700 });
+  assert.equal(slow.text, 'finished');
+
+  turns = 0;
+  const waited = await run('ext_step_wait', async () => ++turns === 1
+    ? { toolCalls: [{ name: 'ask_parent', arguments: { question: 'Continue?', waitMs: 900 } }] }
+    : { text: 'went on' }, { stepTimeoutMs: 500, allowAskParent: true });
+  assert.equal(waited.text, 'went on');
+
+  assert.equal(readExternalSubagentSettings(dataDir).externalStepTimeoutMinutes, 0);
+  for (const [raw, expected] of [[15, 15], [999, 120], [-1, 0], ['15', 0]]) {
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ externalStepTimeoutMinutes: raw }));
+    assert.equal(readExternalSubagentSettings(dataDir).externalStepTimeoutMinutes, expected);
+  }
 });
 
 test('Direct API workers reset the failure streak on a mixed result or changed arguments', async t => {

@@ -1466,7 +1466,7 @@ test('PR 1: Claude settings preferences, multi-model 1M window inference, compac
     resolveClaudeAutoCompactConfig({
       activeModel: 'claude-opus-5-5',
       maxTokens: 1_000_000,
-      env: { CLAUDE_CODE_DISABLE_AUTO_COMPACT: '1' },
+      env: { DISABLE_AUTO_COMPACT: '1' },
       preferences: prefs
     }),
     { autoCompactTokens: null, autoCompactDisabled: true }
@@ -1478,7 +1478,7 @@ test('PR 1: Claude settings preferences, multi-model 1M window inference, compac
       env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '650k' },
       preferences: prefs
     }),
-    { autoCompactTokens: 650_000, autoCompactDisabled: false }
+    { autoCompactTokens: 650_000, configuredWindow: 650_000, autoCompactDisabled: false }
   );
   assert.deepEqual(
     resolveClaudeAutoCompactConfig({
@@ -1487,7 +1487,7 @@ test('PR 1: Claude settings preferences, multi-model 1M window inference, compac
       env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80' },
       preferences: { defaultModel: '', defaultEffort: '', autoCompactEnabled: true, modelSettings: {} }
     }),
-    { autoCompactTokens: 800_000, autoCompactDisabled: false }
+    { autoCompactTokens: 800_000, configuredWindow: null, autoCompactDisabled: false }
   );
 
   // Multi-model modelUsage selects main model (1M), not nested haiku (200k)
@@ -1547,7 +1547,7 @@ test('PR 1: Claude settings preferences, multi-model 1M window inference, compac
   });
   assert.equal(progressPhases.includes('compacting'), true);
   assert.equal(resConfig.contextWindow.maxTokens, 1_000_000);
-  assert.equal(resConfig.contextWindow.maxSource, 'config');
+  assert.equal(resConfig.contextWindow.maxSource, 'estimate');
   assert.equal(resConfig.contextWindow.usedTokens, 100_000);
   assert.equal(resConfig.contextWindow.autoCompactTokens, 700_000);
   assert.equal(resConfig.contextWindow.compactionCount, 1);
@@ -1587,16 +1587,44 @@ test('PR 1: Claude settings preferences, multi-model 1M window inference, compac
   assert.equal(resBracket.contextWindow.maxTokens, 1_000_000);
   assert.equal(resBracket.contextWindow.usedTokens, 80_000);
 
-  // CLAUDE_CODE_DISABLE_AUTO_COMPACT=0 explicitly overrides autoCompactEnabled: false in settings.json
+  // DISABLE_AUTO_COMPACT=0 explicitly overrides autoCompactEnabled: false in settings.json
   assert.deepEqual(
     resolveClaudeAutoCompactConfig({
       activeModel: 'claude-opus-5-5',
       maxTokens: 1_000_000,
-      env: { CLAUDE_CODE_DISABLE_AUTO_COMPACT: '0' },
+      env: { DISABLE_AUTO_COMPACT: '0' },
       preferences: { ...prefs, autoCompactEnabled: false }
     }),
-    { autoCompactTokens: 700_000, autoCompactDisabled: false }
+    { autoCompactTokens: 700_000, configuredWindow: 700_000, autoCompactDisabled: false }
   );
+
+  // Rules from the Claude Code docs: the percentage applies to the compact window, 100K is the minimum,
+  // a window for all models applies when the model has none, and DISABLE_COMPACT also stops auto-compact.
+  const compact = (env, preferences, activeModel = 'claude-sonnet-5', maxTokens = 1_000_000) => resolveClaudeAutoCompactConfig({ activeModel, maxTokens, env, preferences });
+  assert.equal(compact({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '500k', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50' }, prefs).autoCompactTokens, 250_000);
+  assert.equal(compact({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '50000' }, prefs).autoCompactTokens, 100_000);
+  assert.equal(compact({}, { ...prefs, autoCompactWindow: 300_000 }).autoCompactTokens, 300_000);
+  assert.equal(compact({}, { ...prefs, autoCompactWindow: 300_000 }, 'claude-opus-5-5').autoCompactTokens, 700_000);
+  assert.equal(compact({ DISABLE_COMPACT: '1' }, prefs).autoCompactDisabled, true);
+  assert.equal(readClaudeSettingsPreferences({ home: '/fake/home', env: {}, readFileFn: () => '{"autoCompactWindow":300000}' }).autoCompactWindow, 300_000);
+
+  // Newer models have a native 1M window; older ones and sessions with 1M turned off keep 200K.
+  for (const [model, env, expected] of [
+    ['claude-sonnet-5', {}, 1_000_000], ['claude-haiku-5-5', {}, 1_000_000], ['claude-fable-5-2', {}, 1_000_000], ['claude-opus-4-7', {}, 1_000_000],
+    ['claude-opus-4-20250514', {}, 200_000], ['claude-sonnet-4-6', {}, 200_000], ['claude-sonnet-5', { CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }, 200_000]
+  ]) {
+    const res = await runClaudeExec({
+      binPath: process.execPath, cliVersion: '2.1.300', prompt: 'window', model, home: '/fake/home', env, readFileFn: () => '{}', isRunnableFn: () => true,
+      spawnFn: () => makeFakeChild({
+        onStdinEnd: (_body, child) => {
+          child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_native', result: 'ok', duration_ms: 100 }) + '\n');
+          child.stdout.end();
+          child.emit('close', 0);
+        }
+      })
+    });
+    assert.equal(res.contextWindow.maxTokens, expected, model);
+  }
 
   // Global CLAUDE_CODE_AUTO_COMPACT_WINDOW=700k must NOT inflate haiku to 1M
   const resHaiku = await runClaudeExec({
