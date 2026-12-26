@@ -5582,3 +5582,31 @@ test('Issue #859: official translations win and only missing text is filled in',
   assert.deepEqual(broken.texts(), ours);
   for (const item of [english, chinese, french, broken]) item.ctx.__agyLocalization.dispose();
 });
+
+test('locales/index.mjs lazy-loads foreign locale packs on demand without eagerly importing all 10 dictionaries', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const script = `
+    import { getLocalePack, SUPPORTED_LANGUAGES } from './lib/locales/index.mjs';
+    const zhNull = getLocalePack('zh-CN') === null;
+    const twNull = getLocalePack('zh-TW') === null;
+    const enNull = getLocalePack('en') === null;
+    const ja = getLocalePack('ja');
+    console.log(JSON.stringify({
+      langs: SUPPORTED_LANGUAGES.length,
+      zhNull, twNull, enNull,
+      jaEntries: Object.keys(ja?.entries || {}).length,
+      jaUiEntries: Object.keys(ja?.uiEntries || {}).length,
+      jaNew: ja?.entries?.New
+    }));
+  `;
+  const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' }));
+  assert.equal(out.langs, 13);
+  assert.equal(out.zhNull, true);
+  assert.equal(out.twNull, true);
+  assert.equal(out.enNull, true);
+  assert.ok(out.jaEntries > 100);
+  assert.ok(out.jaUiEntries > 100);
+  assert.equal(out.jaNew, '新規');
+  const idxSrc = readFileSync('lib/locales/index.mjs', 'utf8');
+  assert.equal(/^import\s+\w+\s+from\s+['"]\.\/(?:fr|ja|ko|de|es|ru|vi|pt-BR|tr|th)\.mjs['"]/m.test(idxSrc), false);
+});
