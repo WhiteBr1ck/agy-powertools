@@ -2174,3 +2174,43 @@ test('SOCKS5 CONNECT rejects >255-byte hostnames before sending truncated uint8 
     await socksProxy.close();
   }
 });
+
+test('Issue #886: unread TLS session tickets on a new proxied socket do not drop the request', async t => {
+  const targetHost = 'tickets.test';
+  const { key, cert } = createSelfSignedCert(targetHost);
+  const httpsServer = await listenHttps({ key, cert }, (_req, res) => res.end('ok'));
+  const httpProxy = await listenTcp(clientSocket => {
+    clientSocket.once('data', () => {
+      const upstream = net.connect(httpsServer.port, '127.0.0.1', () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        clientSocket.pipe(upstream);
+        upstream.pipe(clientSocket);
+      });
+      upstream.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstream.destroy());
+    });
+  });
+  // Node.js 22.24, 24.24 and 26.15 ask the handle for unread bytes before they send a request (nodejs/node#68144).
+  const connect = tls.connect;
+  let sockets = 0;
+  tls.connect = (...args) => {
+    const socket = connect(...args);
+    socket.once('secureConnect', () => {
+      sockets++;
+      socket._handle.hasPendingRead = () => true;
+    });
+    return socket;
+  };
+  t.after(async () => {
+    tls.connect = connect;
+    destroyProxyPools();
+    await httpProxy.close();
+    await httpsServer.close();
+  });
+  const doFetch = createProxyFetcher({ proxyUrl: `http://127.0.0.1:${httpProxy.port}`, strictProxy: true, tlsOptions: { ca: cert } });
+  for (const keepAlive of [true, false]) {
+    const res = await doFetch(`https://${targetHost}/file`, { timeoutMs: 5000, keepAlive });
+    assert.equal(await res.text(), 'ok');
+  }
+  assert.ok(sockets >= 1);
+});
