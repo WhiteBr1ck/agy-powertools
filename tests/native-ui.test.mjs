@@ -1106,6 +1106,7 @@ test('overview mounts both progress and overviewQuota in stable order without in
       const idx = children.indexOf(node);
       if (idx >= 0) children.splice(idx, 1);
       node.isConnected = true;
+      node.parentElement = this;
       if (before && children.includes(before)) children.splice(children.indexOf(before), 0, node);
       else children.push(node);
       syncSiblings();
@@ -10209,6 +10210,8 @@ test('v2.18.0 native-ui env exposes External Subagents RPC & navigation helpers 
 test('overview mounts OverviewExternalWorkers between progress and overviewQuota only when externalSubagents is enabled', async () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-ov-ext';
+  let now = Date.now();
+  p.context.Date = class extends Date { static now() { return now; } };
   let insertCount = 0;
   let env = null;
   let floating = true;
@@ -10230,6 +10233,7 @@ test('overview mounts OverviewExternalWorkers between progress and overviewQuota
         node.isConnected = true;
         const sync = () => this.children.forEach((child, i) => { child.nextSibling = this.children[i + 1] || null; });
         node.remove = () => {
+          if (node.parentElement !== this) return;
           this.children.splice(this.children.indexOf(node), 1);
           node.isConnected = false;
           node.parentElement = null;
@@ -10340,9 +10344,36 @@ test('overview mounts OverviewExternalWorkers between progress and overviewQuota
   assert.equal(overview.hasAttribute('data-agy-ov-scroll'), false);
   assert.ok(intermediate.hasAttribute('data-agy-ov-flex'));
   assert.ok(body.hasAttribute('data-agy-ov-native-scroll'));
+  const [progress, workers, quota] = body.children.filter(child => child.dataset.agyPowertoolsRoot);
+  const nativeCard = makeNode(), companionCard = makeNode(), companionFooter = makeNode();
+  body.insertBefore(nativeCard, workers);
+  body.insertBefore(companionCard, quota);
+  body.insertBefore(companionFooter, null);
+  const interleaved = [...body.children];
   const stableCount = insertCount;
   for (let i = 0; i < 4; i++) remount();
-  assert.equal(insertCount, stableCount, 'Repeated mount cycles must cause zero insertBefore ping-pong');
+  assert.equal(insertCount, stableCount, 'Foreign cards between and after overview cards must not trigger any moves');
+  assert.deepEqual(body.children, interleaved);
+
+  body.insertBefore(progress, null);
+  remount();
+  assert.deepEqual(kinds(body), all, 'Repair an inversion of the owned cards');
+  const repairedCount = insertCount;
+  remount();
+  assert.equal(insertCount, repairedCount);
+  body.insertBefore(progress, null);
+  const contestedCount = insertCount;
+  for (let i = 0; i < 4; i++) remount();
+  assert.equal(insertCount, contestedCount, 'Yield when another writer immediately reverses the same repair');
+  now += 2500;
+  remount();
+  assert.deepEqual(kinds(body), all, 'Retry on a later refresh after the other writer stops');
+  toolbar.insertBefore(quota, null);
+  remount();
+  assert.deepEqual(kinds(body), all, 'Return an externally reparented card to the current scroll host');
+  progress.remove();
+  remount();
+  assert.deepEqual(kinds(body), all, 'Restore a disconnected card');
 
   // Turning externalSubagents off unmounts overview-external-workers cleanly
   await env.change({ externalSubagents: false });
@@ -10350,7 +10381,7 @@ test('overview mounts OverviewExternalWorkers between progress and overviewQuota
   await env.change({ externalSubagents: true });
   assert.deepEqual(kinds(body), all);
   p.context.__agyPowertools.dispose();
-  assert.deepEqual(body.children, [row]);
+  assert.deepEqual(body.children, [row, nativeCard, companionCard, companionFooter]);
   assert.deepEqual(toolbar.children, [triggerWrap]);
   assert.deepEqual(triggerWrap.children, [trigger]);
   assert.equal(body.hasAttribute('data-agy-ov-native-scroll'), false);
