@@ -318,6 +318,12 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.20.25
+
+**Fehlerbehebungen**
+- **subagents** Fertige Subagenten warten nicht mehr weiter oder verlieren ihr Ergebnis durch Zeitüberschreitung, nur weil ein von ihnen gestartetes Programm noch läuft
+- **sidebar** Änderungen an der Anzahl der Unterhaltungen pro Projekt in der Seitenleiste wirken unter Antigravity 2.43 und neuer wieder (PR #880)
+
 ### v2.20.24
 
 **Fehlerbehebungen**
@@ -337,14 +343,14 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **progress** Eine alte unfertige Aufgabenliste bleibt nach späteren Antworten nicht mehr im Aufgabenfortschritt stehen (#864)
 - **sync** Weniger Datenverkehr im Synchronisationsordner; große Verläufe werden seltener synchronisiert (#850)
 
+<details>
+<summary>v2.20.22 / v2.20.0</summary>
+
 ### v2.20.22
 
 **Fehlerbehebungen**
 - **fonts** Die App friert beim Öffnen der Schriftliste nicht mehr ein, wenn viele Schriften installiert sind (#838, PR #848)
 - **remote-control** Unterhaltungen auf anderen Geräten bleiben nicht mehr im Ladezustand hängen, und ältere Nachrichten werden wieder geladen (#845, PR #849)
-
-<details>
-<summary>v2.20.21 / v2.20.0</summary>
 
 ### v2.20.21
 

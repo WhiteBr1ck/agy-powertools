@@ -318,6 +318,12 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.20.25
+
+**Correcciones**
+- **subagents** Se corrige que los subagentes ya terminados siguieran esperando, o agotaran el tiempo y perdieran el resultado, porque un programa que habían iniciado seguía en marcha
+- **sidebar** Se corrige que cambiar el número de conversaciones por proyecto en la barra lateral no tuviera efecto en Antigravity 2.43 y posteriores (PR #880)
+
 ### v2.20.24
 
 **Correcciones**
@@ -337,14 +343,14 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **progress** Se corrige que una lista de tareas antigua sin terminar siguiera visible tras acabar los turnos posteriores (#864)
 - **sync** Se reduce el tráfico de la carpeta de sincronización; los historiales grandes se sincronizan con menos frecuencia (#850)
 
+<details>
+<summary>v2.20.22 / v2.20.0</summary>
+
 ### v2.20.22
 
 **Correcciones**
 - **fonts** Se corrige el bloqueo de la aplicación al abrir la lista de fuentes cuando hay muchas fuentes instaladas (#838, PR #848)
 - **remote-control** Se corrigen las conversaciones de otros dispositivos que se quedaban cargando y los mensajes antiguos que a menudo no se cargaban (#845, PR #849)
-
-<details>
-<summary>v2.20.21 / v2.20.0</summary>
 
 ### v2.20.21
 

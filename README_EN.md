@@ -318,6 +318,12 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.20.25
+
+**Bug Fixes**
+- **subagents** Fix finished subagents still waiting, or timing out and losing the result, because a program they started was still running
+- **sidebar** Fix changes to the number of conversations shown per project in the sidebar having no effect on Antigravity 2.43 and later (PR #880)
+
 ### v2.20.24
 
 **Bug Fixes**
@@ -337,14 +343,14 @@ The extensions below are maintained and published independently by community aut
 - **progress** Fix an old unfinished task list staying in Task Progress after later turns have ended (#864)
 - **sync** Reduce traffic to the sync folder; large histories now sync less often (#850)
 
+<details>
+<summary>v2.20.22 / v2.20.0</summary>
+
 ### v2.20.22
 
 **Bug Fixes**
 - **fonts** Fix the app freezing when the font list opens on computers with many installed fonts (#838, PR #848)
 - **remote-control** Fix conversations on other devices staying on the loading screen and older messages often failing to load (#845, PR #849)
-
-<details>
-<summary>v2.20.21 / v2.20.0</summary>
 
 ### v2.20.21
 

@@ -318,6 +318,12 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.20.25
+
+**Correções**
+- **subagents** Correção dos subagentes concluídos que continuavam esperando, ou esgotavam o tempo e perdiam o resultado, porque um programa iniciado por eles ainda estava em execução
+- **sidebar** Correção da alteração do número de conversas por projeto na barra lateral, que não tinha efeito no Antigravity 2.43 e posteriores (PR #880)
+
 ### v2.20.24
 
 **Correções**
@@ -337,14 +343,14 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **progress** Correção da lista de tarefas antiga e inacabada que continuava visível após o fim das respostas seguintes (#864)
 - **sync** Redução do tráfego da pasta de sincronização; históricos grandes são sincronizados com menos frequência (#850)
 
+<details>
+<summary>v2.20.22 / v2.20.0</summary>
+
 ### v2.20.22
 
 **Correções**
 - **fonts** Correção do travamento do aplicativo ao abrir a lista de fontes quando há muitas fontes instaladas (#838, PR #848)
 - **remote-control** Correção das conversas de outros dispositivos que ficavam carregando e das mensagens antigas que muitas vezes não carregavam (#845, PR #849)
-
-<details>
-<summary>v2.20.21 / v2.20.0</summary>
 
 ### v2.20.21
 
