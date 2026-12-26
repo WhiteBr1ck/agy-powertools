@@ -327,6 +327,23 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.30
+
+**Neue Funktionen**
+- **subagents** Die Kontextdetails zeigen, ab wann automatisch komprimiert wird und wie oft der Kontext bereits komprimiert wurde (PR #873)
+- **subagents** Subagenten eigener Anbieter, die dieselbe Aktion ohne neues Ergebnis wiederholen, erhalten zuerst einen Hinweis und stoppen, wenn sich nichts ändert
+- **subagents** Neue Einstellung „Zeitlimit pro Schritt“: Subagenten eigener Anbieter stoppen, wenn ein Schritt zu lange dauert; standardmäßig kein Limit
+
+**Fehlerbehebungen**
+- **startup** Kürzerer Start des Plugins; auf langsameren Computern bleiben seltener Funktionen ungeladen (#858, PR #883)
+- **sidebar** Die gesamte Oberfläche fällt nicht mehr mit einem Fehler aus, wenn ein Begleit-Plugin ebenfalls die Seitenleiste ändert (#872, PR #878)
+- **subagents** Claude-Code-Modelle mit 1M Kontext werden nicht mehr als 200k angezeigt (PR #873)
+- **subagents** Subagenten von Begleit-Plugins zeigen eine offene Frage wieder an und verwenden die richtige Wartezeit (PR #873)
+- **quota** Kontingentschätzungen sind nach Beginn eines neuen Zyklus oder einer Wiederherstellung mitten im Zyklus nicht mehr viel zu hoch (#885)
+- **updates** Updates lassen sich mit einigen Node.js-Versionen wieder über einen Proxy herunterladen. Falls das Update auf diese Version noch fehlschlägt, den Proxy vorübergehend ausschalten und erneut versuchen oder manuell installieren (#886)
+- **proxy** Als IP-Adresse eingetragene HTTPS-Endpunkte sind über einen Proxy wieder erreichbar (#874, PR #876)
+- **subagents** Codex-Subagenten zeigen den Gesamtverbrauch eines Laufs nicht mehr als Kontextnutzung an, was fälschlich 100 % ergeben konnte (#871)
+
 ### v2.21.0-beta.29
 
 **Neue Funktionen**
@@ -354,15 +371,15 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **fonts** Die App friert beim Öffnen der Schriftliste nicht mehr ein, wenn viele Schriften installiert sind (#838, PR #848)
 - **remote-control** Unterhaltungen auf anderen Geräten bleiben nicht mehr im Ladezustand hängen, und ältere Nachrichten werden wieder geladen (#845, PR #849)
 
+<details>
+<summary>v2.21.0-beta.27 / v2.20.0</summary>
+
 ### v2.21.0-beta.27
 
 **Neue Funktionen**
 - **sidebar** Neue Geräteauswahl in der Seitenleiste, die Projekte, Unterhaltungen sowie angeheftete und laufende Chats nach Gerät filtert; standardmäßig aus (#805, PR #846)
 - **quota** Lokale Offline-Kontingenteinträge lassen sich einzeln entfernen. Gelöscht wird nur der lokale Eintrag, nach erneuter Anmeldung mit dem Konto erscheint er wieder (#842)
 - **subagents** Neuer Schalter „Immer die obige Berechtigung verwenden“: Subagenten behalten die in den Einstellungen gewählte Berechtigung, der Hauptchat kann sie nicht herabsetzen; standardmäßig aus (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 
