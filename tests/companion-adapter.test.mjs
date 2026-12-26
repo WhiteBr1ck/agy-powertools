@@ -1764,3 +1764,55 @@ rl.on('line', line => {
     tmp.clean();
   }
 });
+
+test('PR 2: companion adapter preserves sanitized optional args & summary on tool_start/tool_end while staying v1-compatible', async () => {
+  const tmp = makeTempDir('agy-companion-pr2-');
+  try {
+    const modDir = join(tmp.dir, 'mod');
+    const workspaceDir = join(tmp.dir, 'ws');
+    mkdirSync(modDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+    const entryPath = join(modDir, 'adapter.mjs');
+    writeFileSync(entryPath, `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const emit = o => process.stdout.write(JSON.stringify(o) + '\\n');
+rl.once('line', () => {
+  emit({ type: 'init', sessionId: 'c_pr2', model: 'c-model' });
+  emit({ type: 'tool_start', id: 't1', name: 'run_command', args: { command: 'npm test', secretToken: 'drop-me', count: 1 }, summary: 'Run tests' });
+  emit({ type: 'tool_end', id: 't1', ok: true, output: 'ok', summary: 'Passed' });
+  emit({ type: 'tool_end', id: 't2', name: 'read_file', path: 'a.txt', ok: true });
+  emit({ type: 'done', sessionId: 'c_pr2', model: 'c-model', text: 'done' });
+  rl.close();
+  process.exit(0);
+});
+`, 'utf8');
+    const adapter = {
+      id: 'pr2-comp',
+      modId: 'agy-powertools-mods-pr2',
+      displayName: 'PR2 Companion',
+      runtime: 'node',
+      entryPath,
+      modDir,
+      defaultModel: 'c-model',
+      capabilities: { streaming: true, resume: false, images: false, efforts: [], permissions: ['read-only'] }
+    };
+    const res = await runCompanionAdapterExec({
+      adapter,
+      prompt: 'hi',
+      cwd: workspaceDir,
+      permission: 'read-only',
+      model: 'c-model',
+      timeoutMs: 10_000
+    });
+    const t1 = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 't1');
+    const t2 = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 't2');
+    assert.deepEqual(t1.args, { command: 'npm test' });
+    assert.equal(Object.hasOwn(t1.args, 'secretToken'), false);
+    assert.equal(t1.summary, 'Passed');
+    assert.equal(t2.path, 'a.txt');
+    assert.deepEqual(t2.args, { path: 'a.txt' });
+  } finally {
+    tmp.clean();
+  }
+});

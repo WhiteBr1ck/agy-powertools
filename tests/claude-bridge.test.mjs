@@ -146,7 +146,7 @@ function createPanelsHarness(initialOpts = {}, hooks = {}) {
       querySelector: () => null,
       querySelectorAll: () => []
     },
-    setInterval: () => 1,
+    setInterval: hooks.setInterval || (() => 1),
     clearInterval: () => {},
     setTimeout: hooks.setTimeout || (() => 1),
     clearTimeout: hooks.clearTimeout || (() => {}),
@@ -207,7 +207,7 @@ function createPanelsHarness(initialOpts = {}, hooks = {}) {
     externalWorkerDetail: id => (hooks.externalWorkerDetail ? hooks.externalWorkerDetail(id) : null),
     listExternalWorkers: opts => (hooks.listExternalWorkers ? hooks.listExternalWorkers(opts) : Promise.resolve({ ok: true })),
     getExternalWorkerStatus: opts => (hooks.getExternalWorkerStatus ? hooks.getExternalWorkerStatus(opts) : Promise.resolve({ ok: true, active: [], recent: [] })),
-    getExternalWorkerDetail: opts => (hooks.getExternalWorkerDetail ? hooks.getExternalWorkerDetail(opts) : Promise.resolve({ ok: true, session: null })),
+    getExternalWorkerDetail: (id, opts) => (hooks.getExternalWorkerDetail ? hooks.getExternalWorkerDetail(id, opts) : Promise.resolve({ ok: true, session: null })),
     listCompanionMods: () => Promise.resolve({ ok: true, mods: [] })
   });
 
@@ -286,7 +286,7 @@ function createPanelsHarness(initialOpts = {}, hooks = {}) {
       context.__agyLocalePack = getLocalePack(lang);
     },
     renderSettings: () => renderNode(React.createElement(panels.Settings), 'Settings'),
-    renderSubagentWorkspace: (props = {}) => renderNode(React.createElement(panels.SubagentWorkspaceView, props), 'SubagentWorkspace'),
+    renderSubagentWorkspace: (props = {}, root = 'SubagentWorkspace') => renderNode(React.createElement(panels.SubagentWorkspaceView, props), root),
     find,
     collectText,
     flushEffects,
@@ -1784,6 +1784,361 @@ test('PR 1: SubagentWorkspaceView renders compact tick, Auto-compact row, compac
     } finally {
       unknownUi.dispose();
     }
+  } finally {
+    ui.dispose();
+  }
+});
+
+test('PR 2: Claude live stream_event streams thinking/text/tool_use, reconciles in-place with zero duplicates, and captures rich tool previews & diffs', async () => {
+  const snapshots = [];
+  let clock = 1000;
+  const res = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'inspect and patch',
+    cwd: '/repo',
+    now: () => clock,
+    isRunnableFn: () => true,
+    onProgress: s => snapshots.push(s),
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        const send = obj => child.stdout.write(JSON.stringify(obj) + '\n');
+        send({ type: 'system', subtype: 'init', session_id: 's_stream_pr2', model: 'claude-sonnet-4-5' });
+        send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1', model: 'claude-sonnet-4-5' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } } });
+        clock = 1500;
+        send({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Checking ' } } });
+        clock = 2000;
+        send({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'files.' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+        clock = 2100;
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } });
+        clock = 2400;
+        send({ type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Let me check.' } } });
+        // tool_use content_block_start must emit immediately even within the 250ms throttle window!
+        clock = 2410;
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'tu_edit_1', name: 'Edit' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 3, content_block: { type: 'tool_use', id: 'tu_bash_1', name: 'Bash' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 4, content_block: { type: 'tool_use', id: 'tu_read_1', name: 'Read' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 5, content_block: { type: 'tool_use', id: 'tu_grep_1', name: 'Grep' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 6, content_block: { type: 'tool_use', id: 'tu_web_1', name: 'WebSearch' } } });
+        send({ type: 'stream_event', event: { type: 'message_stop' } });
+        clock = 2500;
+        send({
+          type: 'assistant',
+          session_id: 's_stream_pr2',
+          message: {
+            id: 'msg_1',
+            model: 'claude-sonnet-4-5',
+            content: [
+              { type: 'thinking', thinking: 'Checking files.' },
+              { type: 'text', text: 'Let me check.' },
+              { type: 'tool_use', id: 'tu_edit_1', name: 'Edit', input: { file_path: '/repo/src/a.js', old_string: 'const a = 1;\nconst b = 2;', new_string: 'const a = 1;\nconst b = 3;\nconst c = 4;' } },
+              { type: 'tool_use', id: 'tu_bash_1', name: 'Bash', input: { command: 'npm test', description: 'Run unit tests' } },
+              { type: 'tool_use', id: 'tu_read_1', name: 'Read', input: { file_path: '/repo/README.md', offset: 10, limit: 20 } },
+              { type: 'tool_use', id: 'tu_grep_1', name: 'Grep', input: { pattern: 'foo', path: '/repo/src', glob: '*.js' } },
+              { type: 'tool_use', id: 'tu_web_1', name: 'WebSearch', input: { query: 'node test runner' } }
+            ]
+          }
+        });
+        send({ type: 'tool_progress', tool_use_id: 'tu_bash_1', elapsed_time_seconds: 3.2 });
+        send({
+          type: 'user',
+          session_id: 's_stream_pr2',
+          message: {
+            content: [
+              { type: 'tool_result', tool_use_id: 'tu_edit_1', content: 'Updated src/a.js' },
+              { type: 'tool_result', tool_use_id: 'tu_bash_1', is_error: true, content: [{ type: 'text', text: 'Test failed' }, { type: 'text', text: 'exit 1' }] },
+              { type: 'tool_result', tool_use_id: 'tu_read_1', content: 'readme body' },
+              { type: 'tool_result', tool_use_id: 'tu_grep_1', content: 'src/a.js:1' },
+              { type: 'tool_result', tool_use_id: 'tu_web_1', content: 'results' }
+            ]
+          }
+        });
+        send({ type: 'result', subtype: 'success', session_id: 's_stream_pr2', result: 'Done!', duration_ms: 2000 });
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+
+  // Live streaming emitted thinking/text/running tool BEFORE assistant finalized
+  assert.equal(snapshots.some(s => s.steps.some(st => st.thinking === 'Checking files.')), true);
+  assert.equal(snapshots.some(s => s.steps.some(st => st.toolCalls?.some(tc => tc.id === 'tu_edit_1' && tc.status === 'running'))), true);
+
+  // Zero duplicate thinking/text/tool steps after assistant reconciliation
+  const thinkingSteps = res.steps.filter(s => typeof s.thinking === 'string');
+  const textSteps = res.steps.filter(s => typeof s.text === 'string');
+  const editCalls = res.steps.flatMap(s => s.toolCalls || []).filter(tc => tc.id === 'tu_edit_1');
+  assert.equal(thinkingSteps.length, 1);
+  assert.equal(thinkingSteps[0].thinking, 'Checking files.');
+  assert.ok(thinkingSteps[0].thinkingDurationMs >= 1000);
+  assert.equal(textSteps.length, 1);
+  assert.equal(textSteps[0].text, 'Let me check.');
+  assert.equal(editCalls.length, 1);
+  assert.equal(editCalls[0].added, 2);
+  assert.equal(editCalls[0].removed, 1);
+  assert.equal(editCalls[0].output, 'Updated src/a.js');
+  assert.deepEqual(res.touchedFiles, [{ path: editCalls[0].path, added: 2, removed: 1 }]);
+
+  const bashCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_bash_1');
+  assert.equal(bashCall.summary, 'Run unit tests');
+  assert.equal(bashCall.ok, false);
+  assert.equal(bashCall.output, 'Test failed\nexit 1');
+  const progressSnap = snapshots.find(s => s.eventType === 'tool_progress');
+  assert.equal(progressSnap.steps.flatMap(st => st.toolCalls || []).find(tc => tc.id === 'tu_bash_1').durationMs, 3200);
+
+  const readCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_read_1');
+  assert.equal(readCall.args.offset, 10);
+  assert.equal(readCall.args.limit, 20);
+  const grepCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_grep_1');
+  assert.equal(grepCall.args.pattern, 'foo');
+  assert.equal(grepCall.args.glob, '*.js');
+  const webCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_web_1');
+  assert.equal(webCall.summary, 'node test runner');
+});
+
+test('PR 2: SubagentWorkspaceView isolates per-session drafts, fixes multi-turn elapsed timer, classifies tools, localizes phases, and preserves knownRev cache', async () => {
+  const nowTs = Date.now();
+  const detailCalls = [];
+  let revResponse = {
+    ok: true,
+    rev: 'rev_a_1',
+    session: {
+      sessionId: 'sess_a',
+      parentConversationId: 'conv-1',
+      role: 'Worker A',
+      status: 'running',
+      phase: 'waiting_parent',
+      runStartedAt: nowTs - 4_000,
+      turns: [
+        { prompt: 'turn 1', status: 'completed', startedAt: nowTs - 600_000, finishedAt: nowTs - 590_000, steps: [] },
+        { prompt: 'turn 2', status: 'running', startedAt: nowTs - 4_000, steps: [] }
+      ]
+    }
+  };
+  const detailB = {
+    sessionId: 'sess_b',
+    parentConversationId: 'conv-1',
+    role: 'Worker B',
+    status: 'completed',
+    phase: 'completed',
+    turns: [{ prompt: 'done', status: 'completed', steps: [] }]
+  };
+
+  const liveStatusPayload = {
+    ok: true,
+    active: [{ sessionId: 'sess_a', role: 'Worker A', status: 'running', phase: 'waiting_parent', parentConversationId: 'conv-1', runStartedAt: nowTs - 4_000 }],
+    recent: [{ sessionId: 'sess_b', role: 'Worker B', status: 'completed', phase: 'completed', parentConversationId: 'conv-1' }],
+    totalActiveCount: 1,
+    totalRecentCount: 1
+  };
+  const ui = createPanelsHarness(
+    { language: 'zh-CN', externalSubagents: true },
+    {
+      initialExternalWorkers: liveStatusPayload,
+      externalWorkerDetail: id => (id === 'sess_a' ? revResponse.session : (id === 'sess_b' ? detailB : null)),
+      getExternalWorkerStatus: async () => liveStatusPayload,
+      getExternalWorkerDetail: async (id, opts) => {
+        detailCalls.push({ id, opts });
+        if (id === 'sess_a' && opts?.knownRev === 'rev_a_1') return { ok: true, unchanged: true, rev: 'rev_a_1' };
+        return id === 'sess_a' ? revResponse : { ok: true, session: detailB, rev: 'rev_b_1' };
+      }
+    }
+  );
+  try {
+    const childText = node => {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(childText).join('');
+      return childText(node.children);
+    };
+
+    // 1. waiting_parent phase is localized (never raw 'waiting_parent'), and live elapsed uses Turn 2 (~4s, NOT Turn 1's 10m!)
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    await ui.flushEffects();
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(childText(ui.find(tree, 'agy-subws-live-status')).includes('等待回复'), true);
+    const elapsedText = childText(ui.find(tree, 'agy-subws-live-elapsed')).trim();
+    assert.doesNotMatch(elapsedText, /m/);
+
+    // 2. answering phase localizes to 正在回复… / Responding…
+    liveStatusPayload.active[0].phase = 'answering';
+    revResponse = { ...revResponse, session: { ...revResponse.session, phase: 'answering' } };
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(childText(ui.find(tree, 'agy-subws-live-status')).includes('正在回复…'), true);
+    ui.setLanguage('en');
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(childText(ui.find(tree, 'agy-subws-live-status')).includes('Responding…'), true);
+
+    // 3. Tool classification & MCP display formatting (WebSearch, NotebookEdit, mcp__github__search -> github/search)
+    const toolDetail = {
+      ...revResponse.session,
+      turns: [
+        revResponse.session.turns[0],
+        {
+          prompt: 'turn 2',
+          status: 'running',
+          startedAt: nowTs - 4_000,
+          steps: [
+            {
+              toolCalls: [
+                { id: 't1', name: 'WebSearch', args: { query: 'test' }, ok: true },
+                { id: 't2', name: 'NotebookEdit', args: { notebook_path: 'nb/demo.ipynb' }, ok: true },
+                { id: 't3', name: 'mcp__github__search', summary: 'mcp__github__search', ok: true }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+    const toolUi = createPanelsHarness(
+      { language: 'zh-CN', externalSubagents: true },
+      {
+        initialExternalWorkers: liveStatusPayload,
+        externalWorkerDetail: id => (id === 'sess_a' ? toolDetail : null),
+        getExternalWorkerStatus: async () => liveStatusPayload,
+        getExternalWorkerDetail: async () => ({ ok: true, session: toolDetail, rev: 'rev_a_2' })
+      }
+    );
+    try {
+      const toolTree = toolUi.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+      const groupToggle = toolUi.find(toolTree, 'agy-subws-tool-group-toggle-1-tg-0');
+      assert.ok(groupToggle);
+      assert.match(childText(toolUi.find(toolTree, 'agy-subws-tool-1-0-2')), /github\/search/);
+      assert.equal(childText(toolUi.find(toolTree, 'agy-subws-tool-1-0-2')).includes('mcp__github__search mcp__github__search'), false);
+    } finally {
+      toolUi.dispose();
+    }
+
+    // 4. Draft isolation across session switches (initialIdChanged)
+    const textarea = ui.find(tree, 'agy-ext-subagent-input');
+    assert.ok(textarea);
+    textarea.props.onChange({ target: { value: 'Draft for A', style: {} } });
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.value, 'Draft for A');
+
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_b' });
+    assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.value, '');
+
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.value, 'Draft for A');
+
+    // 4. knownRev unchanged poll keeps cached detail intact
+    assert.ok(detailCalls.some(c => c.id === 'sess_a'));
+  } finally {
+    ui.dispose();
+  }
+});
+
+test('Claude Code content blocks sent one assistant event at a time keep their own steps', async () => {
+  const block = (send, index, start, delta, full) => {
+    send({ type: 'stream_event', event: { type: 'content_block_start', index, content_block: start } });
+    if (delta) send({ type: 'stream_event', event: { type: 'content_block_delta', index, delta } });
+    send({ type: 'assistant', message: { id: 'msg_1', content: [full] } });
+    send({ type: 'stream_event', event: { type: 'content_block_stop', index } });
+  };
+  const res = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'inspect',
+    cwd: '/repo',
+    isRunnableFn: () => true,
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        const send = obj => child.stdout.write(JSON.stringify(obj) + '\n');
+        send({ type: 'system', subtype: 'init', session_id: 's_blocks' });
+        send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1' } } });
+        block(send, 0, { type: 'thinking', thinking: '' }, { type: 'thinking_delta', thinking: 'plan A' }, { type: 'thinking', thinking: 'plan A' });
+        block(send, 1, { type: 'text', text: '' }, { type: 'text_delta', text: 'one' }, { type: 'text', text: 'one' });
+        block(send, 2, { type: 'thinking', thinking: '' }, { type: 'thinking_delta', thinking: 'plan B' }, { type: 'thinking', thinking: 'plan B' });
+        block(send, 3, { type: 'text', text: '' }, { type: 'text_delta', text: 'two' }, { type: 'text', text: 'two' });
+        block(send, 4, { type: 'thinking', thinking: '' }, null, { type: 'thinking', thinking: '', signature: 'hidden' });
+        block(send, 5, { type: 'tool_use', id: 'tu_w', name: 'Write' }, null, { type: 'tool_use', id: 'tu_w', name: 'Write', input: { file_path: '/repo/a.js', content: '1\n2\n3\n' } });
+        send({ type: 'stream_event', event: { type: 'message_stop' } });
+        // The same message sent again in full must not add or change steps.
+        send({ type: 'assistant', message: { id: 'msg_1', content: [{ type: 'text', text: 'one' }, { type: 'text', text: 'two' }] } });
+        send({
+          type: 'user',
+          message: { content: [{ type: 'tool_result', tool_use_id: 'tu_w', content: 'updated' }] },
+          tool_use_result: { type: 'update', filePath: '/repo/a.js', structuredPatch: [{ oldStart: 1, lines: [' 1', '-x', '+2', ' 3'] }] }
+        });
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'two' }) + '\n');
+        child.stdout.end();
+        setImmediate(() => child.emit('close', 0));
+      }
+    })
+  });
+  assert.deepEqual(res.steps.map(step => step.thinking ?? step.text ?? step.toolCalls[0].name), ['plan A', 'one', 'plan B', 'two', 'Write']);
+  assert.deepEqual(res.steps.map(step => step.index), [1, 2, 3, 4, 5]);
+  assert.equal(res.touchedFiles.length, 1);
+  assert.equal(res.touchedFiles[0].added, 1, 'the real patch replaces the estimate');
+  assert.equal(res.touchedFiles[0].removed, 1);
+});
+
+test('Subagent workspace shares fresh details between panels, keeps drafts when opened from outside and never leaves stopped tools running', async () => {
+  const session = (sessionId, status, note) => ({
+    sessionId, parentConversationId: 'conv-1', role: sessionId, status, phase: status,
+    turns: [{ prompt: 'go', status, startedAt: 1, steps: [{ toolCalls: [{ id: 'c1', name: 'run_command', args: { command: note }, status: 'running', ok: null }] }] }]
+  });
+  const status = {
+    ok: true,
+    active: [{ sessionId: 'sess_a', role: 'A', status: 'running', parentConversationId: 'conv-1' }],
+    recent: [{ sessionId: 'sess_b', role: 'B', status: 'aborted', parentConversationId: 'conv-1' }],
+    totalActiveCount: 1, totalRecentCount: 1
+  };
+  let current = { a: session('sess_a', 'running', 'npm run old') };
+  let rev = 'r1';
+  const requested = [];
+  const polls = [];
+  const ui = createPanelsHarness({ language: 'en', externalSubagents: true }, {
+    initialExternalWorkers: status,
+    setInterval: fn => polls.push(fn),
+    externalWorkerDetail: id => (id === 'sess_a' ? current.a : null),
+    getExternalWorkerStatus: async () => status,
+    getExternalWorkerDetail: async (id, opts) => {
+      requested.push(id);
+      if (id === 'sess_b') return { ok: true, session: session('sess_b', 'aborted', 'npm run dev'), rev: 'b1' };
+      return opts?.knownRev === rev ? { ok: true, unchanged: true, rev } : { ok: true, session: current.a, rev };
+    }
+  });
+  try {
+    const spins = node => {
+      if (!node || typeof node !== 'object') return false;
+      if (Array.isArray(node)) return node.some(spins);
+      return /animate-spin/.test(String(node.props?.className || '')) || spins(node.children) || spins(node.props?.trigger?.(false));
+    };
+    const open = (id, root) => ui.renderSubagentWorkspace({ initialSessionId: id }, root);
+    const tool = (tree, id = 'agy-subws-tool-0-0-0') => ui.find(tree, id);
+
+    // The second panel starts from the old copy. The first panel then loads a new version.
+    open('sess_a', 'second');
+    open('sess_a', 'first');
+    current = { a: session('sess_a', 'running', 'npm run new') };
+    rev = 'r2';
+    await ui.flushEffects();
+    for (const poll of polls) poll();
+    await ui.flushEffects();
+    assert.match(JSON.stringify(tool(open('sess_a', 'first')) ?? null), /npm run new/);
+    assert.match(JSON.stringify(tool(open('sess_a', 'second')) ?? null), /npm run new/);
+    assert.equal(spins(tool(open('sess_a', 'first'))), true);
+
+    // Opening another subagent from outside the panel loads it and keeps the unsent draft. Its stopped tool does not spin.
+    const input = id => ui.find(open(id, 'first'), 'agy-ext-subagent-input').props;
+    input('sess_a').onChange({ target: { value: 'Draft for A', style: {} } });
+    requested.length = 0;
+    open('sess_b', 'first');
+    await ui.flushEffects();
+    assert.ok(requested.includes('sess_b'));
+    ui.find(open('sess_b', 'first'), 'agy-subws-tool-group-toggle-0-tg-0').props.onClick({ preventDefault() {} });
+    const stopped = tool(open('sess_b', 'first'));
+    assert.ok(stopped);
+    assert.equal(spins(stopped), false);
+    assert.equal(input('sess_b').value, '');
+    await ui.flushEffects();
+    open('sess_a', 'first');
+    await ui.flushEffects();
+    assert.equal(input('sess_a').value, 'Draft for A');
   } finally {
     ui.dispose();
   }

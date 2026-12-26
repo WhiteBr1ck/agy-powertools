@@ -3086,3 +3086,64 @@ test('remote external settings keep a valid step time limit and reject others', 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('PR 2: external.workers status and detail support knownRev dedup and invalidate on permission or session changes', async t => {
+  const { createExternalWorkerStore, writeLiveStatusRecord, writeSessionRecord } = await import('../lib/external-worker-store.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-knownrev-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sid = 'codex_rev0001';
+  writeSessionRecord(dir, sid, {
+    sessionId: sid,
+    backend: 'codex',
+    status: 'completed',
+    phase: 'completed',
+    updatedAt: 1000,
+    turns: [{ prompt: 'p1', status: 'completed', steps: [] }]
+  });
+  writeLiveStatusRecord(dir, sid, {
+    sessionId: sid,
+    backend: 'codex',
+    status: 'completed',
+    phase: 'completed',
+    updatedAt: 1000
+  });
+  const store = createExternalWorkerStore({ dataDir: dir });
+
+  const s1 = store.getWorkerStatus({});
+  assert.equal(s1.ok, true);
+  assert.equal(typeof s1.rev, 'string');
+  assert.ok(s1.rev.length >= 8);
+  const s2 = store.getWorkerStatus({ knownRev: s1.rev });
+  assert.deepEqual(s2, { ok: true, unchanged: true, rev: s1.rev });
+
+  const d1 = store.getSessionDetail({ sessionId: sid });
+  assert.equal(d1.ok, true);
+  assert.equal(typeof d1.rev, 'string');
+  const d2 = store.getSessionDetail({ sessionId: sid, knownRev: d1.rev });
+  assert.deepEqual(d2, { ok: true, unchanged: true, rev: d1.rev });
+
+  // Updating session invalidates detail rev immediately
+  writeSessionRecord(dir, sid, {
+    sessionId: sid,
+    backend: 'codex',
+    status: 'completed',
+    phase: 'completed',
+    updatedAt: 2000,
+    turns: [{ prompt: 'p1', status: 'completed', steps: [{ text: 'updated' }] }]
+  });
+  const d3 = store.getSessionDetail({ sessionId: sid, knownRev: d1.rev });
+  assert.equal(d3.unchanged, undefined);
+  assert.notEqual(d3.rev, d1.rev);
+
+  // Remote SSH wrapper invalidates status rev when configuredPermission changes
+  const { withWorkerStatusRevision } = await import('../lib/external-worker-store.mjs');
+  const r1 = withWorkerStatusRevision({ ...s1, configuredPermission: 'read-only' });
+  const r2 = withWorkerStatusRevision({ ...s1, configuredPermission: 'read-only' }, r1.rev);
+  assert.equal(r2.unchanged, true);
+  const r3 = withWorkerStatusRevision({ ...s1, configuredPermission: 'workspace-write' }, r1.rev);
+  assert.equal(r3.unchanged, undefined);
+  assert.notEqual(r3.rev, r1.rev);
+
+  const code = buildRemoteWorkerCode();
+  assert.equal(code.includes('withWorkerStatusRevision'), true);
+});
