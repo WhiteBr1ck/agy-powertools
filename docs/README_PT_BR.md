@@ -327,6 +327,23 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.30
+
+**Novidades**
+- **subagents** Os detalhes do contexto indicam quando a compactação automática começa e quantas vezes o contexto foi compactado (PR #873)
+- **subagents** Um subagente de provedor personalizado que repete a mesma ação sem mudança no resultado recebe primeiro um aviso e para se nada mudar
+- **subagents** Nova configuração "Limite de tempo por etapa", que para um subagente de provedor personalizado quando uma etapa demora demais; sem limite por padrão
+
+**Correções**
+- **startup** Inicialização do plugin mais curta e menos casos de recursos não carregados em computadores mais lentos (#858, PR #883)
+- **sidebar** Correção de toda a interface falhar com erro ao usar um plugin complementar que também altera a barra lateral (#872, PR #878)
+- **subagents** Correção dos modelos do Claude Code com contexto de 1M exibidos como 200k (PR #873)
+- **subagents** Correção dos subagentes de plugins complementares que não mostravam uma pergunta aguardando resposta e usavam um tempo de espera incorreto (PR #873)
+- **quota** Correção das estimativas de cota que ainda podiam ficar muito altas após o início de um novo ciclo ou a restauração da cota no meio do ciclo (#885)
+- **updates** Correção do download de atualizações por proxy em algumas versões do Node.js. Se a atualização para esta versão ainda falhar, desative o proxy e tente novamente, ou instale manualmente (#886)
+- **proxy** Correção da conexão por proxy com endereços HTTPS informados como endereço IP (#874, PR #876)
+- **subagents** Correção dos subagentes do Codex que exibiam o uso total de uma execução como uso do contexto, podendo mostrar 100% por engano (#871)
+
 ### v2.21.0-beta.29
 
 **Novidades**
@@ -354,15 +371,15 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **fonts** Correção do travamento do aplicativo ao abrir a lista de fontes quando há muitas fontes instaladas (#838, PR #848)
 - **remote-control** Correção das conversas de outros dispositivos que ficavam carregando e das mensagens antigas que muitas vezes não carregavam (#845, PR #849)
 
+<details>
+<summary>v2.21.0-beta.27 / v2.20.0</summary>
+
 ### v2.21.0-beta.27
 
 **Novidades**
 - **sidebar** Novo seletor de dispositivos na barra lateral para filtrar por dispositivo projetos, conversas e chats fixados e em andamento; desativado por padrão (#805, PR #846)
 - **quota** Os registros locais de cota offline podem ser removidos um a um. Apenas o registro local é excluído, e ele reaparece ao entrar novamente nessa conta (#842)
 - **subagents** Nova opção “Sempre usar a permissão acima”, que mantém os subagentes na permissão escolhida nas configurações sem que o chat principal possa reduzi-la; desativada por padrão (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 

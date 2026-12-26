@@ -554,7 +554,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     canRestartAntigravity: () => Boolean(hooks.canRestartAntigravity?.()),
     restartAntigravity: () => hooks.restartAntigravity?.(),
     betaProviders: () => (typeof hooks.betaProviders === 'function' ? hooks.betaProviders() : hooks.betaProviders),
-    betaProvidersList: () => (hooks.betaProvidersList ? hooks.betaProvidersList() : Promise.resolve({ ok: true, providers: [] })),
+    betaProvidersList: opts => (hooks.betaProvidersList ? hooks.betaProvidersList(opts) : Promise.resolve({ ok: true, providers: [] })),
     betaDetectLocalProviders: hooks.betaDetectLocalProviders,
     betaProviderSave: payload => (hooks.betaProviderSave ? hooks.betaProviderSave(payload) : Promise.resolve({ ok: true, provider: payload, providers: [payload] })),
     betaProviderDelete: id => (hooks.betaProviderDelete ? hooks.betaProviderDelete(id) : Promise.resolve({ ok: true, removed: true, providers: [] })),
@@ -11198,6 +11198,28 @@ test('PR #433 audit edge cases: partial syncActive preserves enrichment, 5x->20x
   }
 });
 
+test('Settings renders the step time limit for subagents, saves it as a number, resets it, and is translated', () => {
+  const defaults = { enabled: true, language: 'zh-CN', externalSubagents: false, externalWorkerTarget: '', externalPermission: 'read-only', externalStepTimeoutMinutes: 0 };
+  const changes = [];
+  const ui = createPanelHarness(null, { ...defaults, externalSubagents: true }, { defaults, onChange: patch => changes.push(patch) });
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  const row = ui.find(ui.renderSettings(), 'agy-setting-row-externalStepTimeoutMinutes');
+  assert.ok(ui.collectText(row).includes('单步时间上限'));
+  assert.ok(ui.collectText(row).includes('不限制'));
+  ui.find(row, 'agy-setting-externalStepTimeoutMinutes-15').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalStepTimeoutMinutes: 15 });
+  ui.setOptions({ externalSubagents: false, externalStepTimeoutMinutes: 15 });
+  changes.length = 0;
+  ui.find(ui.renderSettings(), 'agy-section-reset-beta-assist').props.onClick();
+  assert.deepEqual(changes.map(c => ({ ...c })), [{ externalStepTimeoutMinutes: 0 }]);
+
+  const panels = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const keys = [/stepTimeoutLabel=text\('[^']+','([^']+)'\)/, /stepTimeoutDesc=text\('[^']+','([^']+)'\)/].map(re => re.exec(panels)[1]).concat('No limit', '5 min', '60 min');
+  for (const lang of SUPPORTED_LANGUAGES.filter(item => !['en', 'zh-CN', 'zh-TW'].includes(item))) for (const key of keys) {
+    assert.ok(getLocalePack(lang).uiEntries[key], `${lang}: ${key}`);
+  }
+});
+
 test('Issue #836: Settings renders the forced permission switch, saves it, resets it, and warns with full access', () => {
   const defaults = { enabled: true, language: 'zh-CN', externalSubagents: false, externalWorkerTarget: '', externalPermission: 'read-only', externalForcePermission: false, externalAllowModelOverride: false };
   const changes = [];
@@ -12580,27 +12602,33 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
     }
   ];
 
+  let listCalls = 0;
+  let lastListOpts = null;
   const ui = createPanelHarness(
     null,
     { enabled: true, language: 'zh-CN', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
     {
       onChange: patch => changes.push(patch),
       betaProviders: () => providers,
-      betaProvidersList: async () => ({ ok: true, providers }),
+      betaProvidersList: async opts => { listCalls++; lastListOpts = opts || null; return { ok: true, providers }; },
       betaDetectLocalProviders: async () => { detectCalls++; return { ok: true, providers: detectedList }; },
       betaProviderSave: async payload => {
         savedPayloads.push(payload);
+        const existingId = typeof payload.id === 'string' && payload.id.trim() ? payload.id.trim() : '';
         const saved = {
-          id: `prov-local-${savedPayloads.length}`,
+          id: existingId || `prov-local-${savedPayloads.length}`,
           name: payload.name,
           protocol: payload.protocol,
           baseUrl: payload.baseUrl,
           apiKey: payload.apiKey || '',
           enableProviderWebSearch: payload.enableProviderWebSearch !== false,
           models: payload.models || [],
+          ...(payload.autoSyncModels === true ? { autoSyncModels: true } : {}),
           ...(payload.modelMeta ? { modelMeta: payload.modelMeta } : {})
         };
-        providers = [...providers, saved];
+        providers = existingId && providers.some(p => p.id === existingId)
+          ? providers.map(p => (p.id === existingId ? saved : p))
+          : [...providers, saved];
         return { ok: true, provider: saved, providers };
       }
     }
@@ -12626,6 +12654,7 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
   tree = ui.renderSettings();
   assert.equal(savedPayloads.length, 1);
   assert.equal(savedPayloads[0].baseUrl, 'http://127.0.0.1:3425/v1');
+  assert.equal(savedPayloads[0].autoSyncModels, true);
   assert.deepEqual({ ...changes.at(-1) }, { betaAiEnhanceModel: 'prov-local-1::workbuddy-ai/deepseek-v4.1-flash' });
 
   // 2. BetaCustomAiSection detect button -> opens modal and populates detected list on manual click
@@ -12641,14 +12670,74 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
   tree = ui.renderSettings();
   assert.equal(ui.find(tree, 'agy-provider-name').props.value, 'LM Studio');
   assert.equal(ui.find(tree, 'agy-provider-base-url').props.value, 'http://127.0.0.1:1234/v1');
-  // Already-configured Magpie must NOT offer an active one-click import button that creates duplicates
+  // Already-configured Magpie with live models must offer one-click Update (never Import) to avoid duplicates
   assert.equal(ui.find(tree, 'agy-provider-detected-import-magpie'), null);
-  const configuredBtn = ui.find(tree, 'agy-provider-detected-configured-magpie');
-  assert.ok(configuredBtn);
-  assert.equal(configuredBtn.props.disabled, true);
-  assert.equal(ui.collectText(configuredBtn), '已配置');
+  assert.equal(ui.find(tree, 'agy-provider-detected-configured-magpie'), null);
+  const updateBtn = ui.find(tree, 'agy-provider-detected-update-magpie');
+  assert.ok(updateBtn);
+  assert.equal(updateBtn.props.disabled, false);
+  assert.equal(ui.collectText(updateBtn), '一键更新');
   // Unconfigured Ollama still offers one-click import
   assert.ok(ui.find(tree, 'agy-provider-detected-import-ollama'));
+
+  // Clicking one-click Update overwrites the existing provider in place instead of creating a duplicate
+  await updateBtn.props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 2);
+  assert.equal(savedPayloads[1].id, 'prov-local-1');
+  assert.equal(savedPayloads[1].autoSyncModels, true);
+  assert.equal(providers.length, 1);
+
+  // Fill + Save on an already-configured Magpie provider also updates in place (no duplicate created)
+  ui.find(tree, 'agy-ai-provider-detect').props.onClick();
+  tree = ui.renderSettings();
+  await ui.find(tree, 'agy-provider-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-provider-detected-fill-magpie').props.onClick();
+  tree = ui.renderSettings();
+  await ui.find(tree, 'agy-provider-save').props.onClick?.();
+  if (savedPayloads.length < 3) {
+    await ui.find(tree, 'agy-ai-provider-modal').children?.find?.(c => c?.type === 'form')?.props?.onSubmit?.({ preventDefault() {} });
+  }
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 3);
+  assert.equal(savedPayloads[2].id, 'prov-local-1');
+  assert.equal(savedPayloads[2].autoSyncModels, true);
+  assert.equal(providers.length, 1);
+
+  // Manually changing the model selection opts the provider out of automatic full-list sync
+  ui.find(tree, 'agy-ai-provider-edit-prov-local-1').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-provider-models').props.onChange({ target: { value: 'workbuddy-ai/deepseek-v4.1-flash, picked/only' } });
+  tree = ui.renderSettings();
+  await ui.find(tree, 'agy-provider-save').props.onClick?.();
+  if (savedPayloads.length < 4) {
+    await ui.find(tree, 'agy-ai-provider-modal').children?.find?.(c => c?.type === 'form')?.props?.onSubmit?.({ preventDefault() {} });
+  }
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 4);
+  assert.equal(savedPayloads[3].autoSyncModels, false);
+
+  // Close the picker (kept open after importing into an effort-enabled slot), then re-open to verify live refresh
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  const prevListCalls = listCalls;
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.ok(listCalls > prevListCalls);
+  assert.deepEqual({ ...lastListOpts }, { force: true });
+  const refreshBtn = ui.find(tree, 'agy-model-picker-refresh-enhance');
+  assert.ok(refreshBtn);
+  const beforeManualRefresh = listCalls;
+  refreshBtn.props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.equal(listCalls, beforeManualRefresh + 1);
 });
 
 test('SSH remote windows hide local AI provider detection controls and handle SSH_UNSUPPORTED responses cleanly', async () => {

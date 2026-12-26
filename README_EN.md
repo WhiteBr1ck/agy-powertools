@@ -327,6 +327,23 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.30
+
+**Features**
+- **subagents** Context details now mark where auto-compact starts and show how many times the context was compacted (PR #873)
+- **subagents** Custom provider subagents that repeat the same action with unchanged results get a reminder first, then stop if nothing changes
+- **subagents** Add a "Time limit per step" setting that stops a custom provider subagent when one step takes too long; no limit by default
+
+**Bug Fixes**
+- **startup** Shorten plugin startup and reduce cases where some features did not load on slower computers (#858, PR #883)
+- **sidebar** Fix the whole interface failing with an error when used with a companion plugin that also changes the sidebar (#872, PR #878)
+- **subagents** Fix Claude Code models with a 1M context being shown as 200k (PR #873)
+- **subagents** Fix companion plugin subagents not showing a question waiting for an answer, and using the wrong waiting time (PR #873)
+- **quota** Fix quota estimates that could still be far too high after a new cycle starts or quota is restored mid-cycle (#885)
+- **updates** Fix updates failing to download through a proxy on some Node.js versions. If updating to this version still fails, turn the proxy off and try again, or install manually (#886)
+- **proxy** Fix HTTPS endpoints entered as an IP address failing to connect through a proxy (#874, PR #876)
+- **subagents** Fix Codex subagents showing the total usage of a run as context usage, which could read 100% (#871)
+
 ### v2.21.0-beta.29
 
 **Features**
@@ -354,15 +371,15 @@ The extensions below are maintained and published independently by community aut
 - **fonts** Fix the app freezing when the font list opens on computers with many installed fonts (#838, PR #848)
 - **remote-control** Fix conversations on other devices staying on the loading screen and older messages often failing to load (#845, PR #849)
 
+<details>
+<summary>v2.21.0-beta.27 / v2.20.0</summary>
+
 ### v2.21.0-beta.27
 
 **Features**
 - **sidebar** Add a sidebar device switcher that filters projects, conversations, pinned and running chats by device; off by default (#805, PR #846)
 - **quota** Local offline quota snapshots can now be removed one by one. Only the local record is deleted, and it returns after you sign in to that account again (#842)
 - **subagents** Add an "Always use the permission above" switch that keeps subagents on the permission chosen in Settings, so the main chat cannot lower it; off by default (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 

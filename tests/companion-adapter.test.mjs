@@ -1636,6 +1636,135 @@ rl.on('line', line => {
   }
 });
 
+test('PR 1: companion comms state (#742) exposes pendingQuestion & steering count, honors short waitMs, and supports compact events/thresholds', async () => {
+  const { createExternalWorkerStore, writeLiveStatusRecord } = await import('../lib/external-worker-store.mjs');
+  const { createWorkerQuestion } = await import('../lib/external-steering.mjs');
+  const tmp = makeTempDir('agy-companion-pr1-');
+  try {
+    const dataDir = join(tmp.dir, 'data');
+    const modDir = join(tmp.dir, 'mod');
+    const workspaceDir = join(tmp.dir, 'workspace');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(modDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+
+    // 1. withCommsState exposes pendingQuestion & pendingSteeringCount for steering-capable companion
+    const sessionId = 'comp_pr1_comms_01';
+    const runId = 'run_pr1_comms_01';
+    writeLiveStatusRecord(dataDir, sessionId, {
+      sessionId,
+      runId,
+      backend: 'companion',
+      supportsSteering: true,
+      status: 'running',
+      phase: 'waiting_parent',
+      pid: process.pid,
+      startedAt: Date.now(),
+      updatedAt: Date.now()
+    });
+    const steerRes = enqueueSteeringMessage({ dataDir, sessionId, runId, sender: 'parent', body: 'Check tests first' });
+    assert.equal(steerRes.ok, true);
+    const qRes = createWorkerQuestion({
+      dataDir,
+      sessionId,
+      runId,
+      question: 'Proceed with compact?',
+      options: ['Yes', 'No'],
+      expiresAt: Date.now() + 30_000
+    });
+    assert.equal(qRes.ok, true);
+
+    const store = createExternalWorkerStore({ dataDir, isInProcessActive: () => true });
+    const status = store.getWorkerStatus({ sessionId });
+    assert.equal(status.ok, true);
+    assert.equal(status.worker.pendingQuestion?.question, 'Proceed with compact?');
+    assert.equal(status.worker.pendingSteeringCount, 1);
+
+    // Persisted-session fallback (no live-status record) must also preserve supportsSteering for withCommsState
+    const { writeSessionRecord } = await import('../lib/external-worker-store.mjs');
+    const diskSessionId = 'comp_pr1_disk_01';
+    const diskRunId = 'run_pr1_disk_01';
+    writeSessionRecord(dataDir, diskSessionId, {
+      sessionId: diskSessionId,
+      runId: diskRunId,
+      backend: 'companion',
+      supportsSteering: true,
+      status: 'running',
+      phase: 'waiting_parent',
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      turns: []
+    });
+    assert.equal(enqueueSteeringMessage({ dataDir, sessionId: diskSessionId, runId: diskRunId, sender: 'parent', body: 'Disk steer' }).ok, true);
+    assert.equal(createWorkerQuestion({ dataDir, sessionId: diskSessionId, runId: diskRunId, question: 'Disk question?', options: ['Ok'], expiresAt: Date.now() + 30_000 }).ok, true);
+    const diskStatus = store.getWorkerStatus({ sessionId: diskSessionId });
+    assert.equal(diskStatus.ok, true);
+    assert.equal(diskStatus.worker.supportsSteering, true);
+    assert.equal(diskStatus.worker.pendingQuestion?.question, 'Disk question?');
+    assert.equal(diskStatus.worker.pendingSteeringCount, 1);
+
+    // 2. handleQuestionEvent honors short waitMs (120ms, not 180s fallback) AND compact event + optional autoCompactTokens
+    const entryPath = join(modDir, 'adapter.mjs');
+    writeFileSync(entryPath, `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const emit = o => process.stdout.write(JSON.stringify(o) + '\\n');
+let started = false;
+rl.on('line', line => {
+  const msg = JSON.parse(line);
+  if (!started) {
+    started = true;
+    emit({ type: 'init', sessionId: 'c_pr1', model: 'c-model', contextWindow: 1000000, autoCompactTokens: 700000 });
+    emit({ type: 'compact' });
+    emit({ type: 'question', requestId: 'rq_short', question: 'Quick check?', options: ['A', 'B'], waitMs: 120 });
+    return;
+  }
+  if (msg.type === 'question_reply') {
+    emit({ type: 'done', sessionId: 'c_pr1', model: 'c-model', text: 'status:' + msg.status + ':answered:' + Boolean(msg.answered), lastUsage: { inputTokens: 100000, outputTokens: 200 } });
+    rl.close();
+    process.exit(0);
+  }
+});
+`, 'utf8');
+
+    const adapter = {
+      id: 'pr1-comp',
+      modId: 'agy-powertools-mods-pr1',
+      displayName: 'PR1 Companion',
+      runtime: 'node',
+      entryPath,
+      modDir,
+      defaultModel: 'c-model',
+      capabilities: { streaming: true, resume: true, images: false, steering: true, efforts: [], permissions: ['read-only'] }
+    };
+
+    const phases = [];
+    const startedAt = Date.now();
+    const res = await runCompanionAdapterExec({
+      adapter,
+      prompt: 'hi',
+      cwd: workspaceDir,
+      permission: 'read-only',
+      model: 'c-model',
+      timeoutMs: 10_000,
+      commsDataDir: dataDir,
+      workerSessionId: 'comp_pr1_wait_01',
+      workerRunId: 'run_pr1_wait_01',
+      steeringPollMs: 25,
+      onProgress: s => phases.push(s.phase)
+    });
+    const elapsed = Date.now() - startedAt;
+    assert.equal(res.text, 'status:timed_out:answered:false');
+    assert.ok(elapsed < 5_000, `expected short waitMs timeout, took ${elapsed}ms`);
+    assert.equal(phases.includes('compacting'), true);
+    assert.equal(res.contextWindow.maxTokens, 1_000_000);
+    assert.equal(res.contextWindow.autoCompactTokens, 700_000);
+    assert.equal(res.contextWindow.compactionCount, 1);
+  } finally {
+    tmp.clean();
+  }
+});
+
 test('PR 2: companion adapter preserves sanitized optional args & summary on tool_start/tool_end while staying v1-compatible', async () => {
   const tmp = makeTempDir('agy-companion-pr2-');
   try {

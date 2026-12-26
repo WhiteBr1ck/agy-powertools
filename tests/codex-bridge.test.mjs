@@ -551,9 +551,10 @@ test('readCodexConfigDefaults reads only top-level model, model_reasoning_effort
     model: 'cpa/GPT-6.2-Astra',
     reasoningEffort: 'xhigh',
     serviceTier: 'priority',
-    contextWindow: 500000
+    contextWindow: 500000,
+    autoCompactTokenLimit: null
   });
-  assert.equal(Object.keys(parsed).length, 4);
+  assert.equal(Object.keys(parsed).length, 5);
   assert.equal(JSON.stringify(parsed).includes('sk-top-secret'), false);
   assert.equal(JSON.stringify(parsed).includes('secret.example.com'), false);
 });
@@ -2905,6 +2906,71 @@ test('codex-bridge recovers real file_change line counts and diffs from rollout 
   } finally {
     tmp.clean();
   }
+});
+
+test('Codex config, catalog, and exec surface auto-compact thresholds and compactionCount while preserving #871', async () => {
+  const sampleToml = [
+    'model = "gpt-5.4"',
+    'model_context_window = 1_000_000',
+    'model_auto_compact_token_limit = 820_000',
+    '[profiles.alt]',
+    'model_auto_compact_token_limit = 123_000'
+  ].join('\n');
+  const cfg = readCodexConfigDefaults({
+    home: '/fake/home',
+    env: {},
+    existsFn: p => p.endsWith('config.toml'),
+    readFileFn: () => sampleToml
+  });
+  assert.equal(cfg.contextWindow, 1_000_000);
+  assert.equal(cfg.autoCompactTokenLimit, 820_000);
+
+  const normalized = normalizeCodexModelEntry({
+    id: 'gpt-5.4',
+    context_window: 1_000_000,
+    effective_context_window_percent: 95,
+    auto_compact_token_limit: 850_000
+  });
+  assert.equal(normalized.effectiveContextWindowPercent, 95);
+  assert.equal(normalized.autoCompactTokenLimit, 850_000);
+
+  const plain = normalizeCodexModelEntry({ id: 'gpt-5', context_window: 400_000 });
+  assert.equal(Object.hasOwn(plain, 'effectiveContextWindowPercent'), false);
+  assert.equal(Object.hasOwn(plain, 'autoCompactTokenLimit'), false);
+
+  const updates = [];
+  const res = await runCodexExec({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'compact test',
+    ephemeral: true,
+    platform: 'darwin',
+    onStepUpdate: u => updates.push(u),
+    spawnFn: () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.kill = () => {};
+      child.stdin.end = (_d, _e, cb) => {
+        if (typeof cb === 'function') cb(null);
+        setImmediate(() => {
+          child.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'ls', exit_code: 0 } }) + '\n');
+          child.stdout.write(JSON.stringify({ type: 'context_compacted' }) + '\n');
+          child.stdout.write(JSON.stringify({ type: 'thread/compacted' }) + '\n');
+          child.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'done' } }) + '\n');
+          child.stdout.end(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 900_000, output_tokens: 20 } }) + '\n');
+          child.exitCode = 0;
+          child.emit('close', 0, null);
+        });
+      };
+      return child;
+    }
+  });
+  assert.equal(res.compactionCount, 2);
+  assert.equal(res.lastInputTokens, 0);
+  assert.equal(updates.some(u => u.phase === 'compacting' && u.compactionCount === 1), true);
+  assert.equal(updates.some(u => u.phase === 'compacting' && u.compactionCount === 2), true);
 });
 
 test('PR 2: runCodexExec streams running tools on item.started, updates in-place on item.updated, and avoids duplicates on item.completed', async () => {
