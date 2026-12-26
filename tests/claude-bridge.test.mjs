@@ -26,6 +26,7 @@ import {
   supportsClaudePermissionPromptsNone
 } from '../lib/claude-bridge.mjs';
 import { createExternalAgentService, parseExternalTarget } from '../lib/external-agent.mjs';
+import { enqueueSteeringMessage } from '../lib/external-steering.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
 import { SUPPORTED_LANGUAGES, getLocalePack } from '../lib/locales/index.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
@@ -2141,5 +2142,244 @@ test('Subagent workspace shares fresh details between panels, keeps drafts when 
     assert.equal(input('sess_a').value, 'Draft for A');
   } finally {
     ui.dispose();
+  }
+});
+
+test('runClaudeExec open-stdin live steering delivers mid-turn guidance and drains before closing on result', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-claude-steer-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, 'data');
+  const sessionId = 'claude_steer_exec_01';
+  const runId = 'run_claude_steer_01';
+  const stdinLines = [];
+  let stdinEnded = false;
+  let spawnedArgs = [];
+  let turnCount = 0;
+
+  const spawnFn = (_cmd, args) => {
+    spawnedArgs = args;
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.kill = () => {};
+    let buf = '';
+    child.stdin.on('data', chunk => {
+      buf += String(chunk);
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        stdinLines.push(JSON.parse(line));
+        turnCount += 1;
+        if (turnCount === 1) {
+          // Enqueue a steering message right before the first result arrives so drainSteering keeps stdin open.
+          setImmediate(() => {
+            child.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cs_steer_1', model: 'claude-sonnet-4-6' })}\n`);
+            const enq = enqueueSteeringMessage({
+              dataDir,
+              sessionId,
+              runId,
+              sender: 'user',
+              body: 'Keep the diff minimal'
+            });
+            assert.equal(enq.ok, true);
+            child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'first pass', usage: { input_tokens: 10, output_tokens: 5 }, duration_ms: 50 })}\n`);
+          });
+        } else if (turnCount === 2) {
+          setImmediate(() => {
+            child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'final steered pass', usage: { input_tokens: 20, output_tokens: 8 }, duration_ms: 90 })}\n`);
+          });
+        }
+      }
+    });
+    child.stdin.on('finish', () => {
+      stdinEnded = true;
+      setImmediate(() => child.emit('close', 0));
+    });
+    return child;
+  };
+
+  const progressEvents = [];
+  const res = await runClaudeExec({
+    binPath: '/usr/local/bin/claude',
+    cliVersion: '2.1.259',
+    prompt: 'Initial task',
+    cwd: dir,
+    permission: 'read-only',
+    permissionCeiling: 'read-only',
+    commsDataDir: dataDir,
+    workerSessionId: sessionId,
+    workerRunId: runId,
+    steeringPollMs: 30,
+    spawnFn,
+    isRunnableFn: () => true,
+    onProgress: evt => progressEvents.push(evt)
+  });
+
+  assert.equal(spawnedArgs.includes('--input-format'), true);
+  assert.equal(spawnedArgs[spawnedArgs.indexOf('--input-format') + 1], 'stream-json');
+  assert.equal(stdinEnded, true, 'stdin must close cleanly once result arrives with no pending steering');
+  assert.equal(stdinLines.length, 2);
+  assert.equal(stdinLines[0].type, 'user');
+  assert.equal(stdinLines[0].message.content[0].text, 'Initial task');
+  assert.equal(stdinLines[1].type, 'user');
+  assert.equal(stdinLines[1].message.content[0].text, '[User Guidance]\nKeep the diff minimal');
+  assert.equal(res.text, 'final steered pass');
+  const steerStep = res.steps.find(step => step.steering);
+  assert.ok(steerStep, 'completed snapshot must preserve steering step');
+  assert.equal(steerStep.steering.sender, 'user');
+  assert.equal(steerStep.steering.body, 'Keep the diff minimal');
+  assert.equal(progressEvents.some(evt => evt.eventType === 'steer'), true);
+});
+
+test('runClaudeExec closes stdin immediately on error result even when steering is pending', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-claude-steer-err-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, 'data');
+  const sessionId = 'claude_steer_err_01';
+  const runId = 'run_claude_steer_err_01';
+  const stdinLines = [];
+  let stdinEnded = false;
+
+  const spawnFn = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.kill = () => {};
+    let buf = '';
+    child.stdin.on('data', chunk => {
+      buf += String(chunk);
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        stdinLines.push(JSON.parse(line));
+        setImmediate(() => {
+          enqueueSteeringMessage({
+            dataDir,
+            sessionId,
+            runId,
+            sender: 'parent',
+            body: 'Should not reopen error turn'
+          });
+          child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['boom'] })}\n`);
+        });
+      }
+    });
+    child.stdin.on('finish', () => {
+      stdinEnded = true;
+      setImmediate(() => child.emit('close', 1));
+    });
+    return child;
+  };
+
+  await assert.rejects(() => runClaudeExec({
+    binPath: '/usr/local/bin/claude',
+    cliVersion: '2.1.259',
+    prompt: 'Fail immediately',
+    cwd: dir,
+    permission: 'read-only',
+    permissionCeiling: 'read-only',
+    commsDataDir: dataDir,
+    workerSessionId: sessionId,
+    workerRunId: runId,
+    steeringPollMs: 500,
+    spawnFn,
+    isRunnableFn: () => true
+  }), /boom/);
+
+  assert.equal(stdinEnded, true);
+  assert.equal(stdinLines.length, 1);
+});
+
+test('runClaudeExec without steering params keeps raw stdin prompt without --input-format', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-claude-raw-stdin-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let rawInput = '';
+  let spawnedArgs = [];
+
+  const spawnFn = (_cmd, args) => {
+    spawnedArgs = args;
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.kill = () => {};
+    child.stdin.on('data', chunk => { rawInput += String(chunk); });
+    child.stdin.on('finish', () => {
+      setImmediate(() => {
+        child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', usage: { input_tokens: 1, output_tokens: 1 }, duration_ms: 10 })}\n`);
+        child.emit('close', 0);
+      });
+    });
+    return child;
+  };
+
+  const res = await runClaudeExec({
+    binPath: '/usr/local/bin/claude',
+    cliVersion: '2.1.259',
+    prompt: 'Plain prompt',
+    cwd: dir,
+    permission: 'read-only',
+    permissionCeiling: 'read-only',
+    spawnFn,
+    isRunnableFn: () => true
+  });
+
+  assert.equal(res.text, 'ok');
+  assert.equal(spawnedArgs.includes('--input-format'), false);
+  assert.equal(rawInput, 'Plain prompt');
+});
+
+test('Claude Code steering stays available when an earlier message runs as another turn', async () => {
+  const sandbox = makeSandbox('agy-claude-steer-turn-');
+  try {
+    const ids = { dataDir: sandbox.dataDir, sessionId: 'sess_steer_turn', runId: 'run_steer_turn' };
+    const steer = body => assert.equal(enqueueSteeringMessage({ ...ids, sender: 'user', body }).ok, true);
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const received = [];
+    let endedAt = 0;
+    let lastResultAt = 0;
+    const res = await runClaudeExec({
+      binPath: process.execPath,
+      cliVersion: '2.1.300',
+      prompt: 'start',
+      cwd: sandbox.workspace,
+      isRunnableFn: () => true,
+      commsDataDir: ids.dataDir,
+      workerSessionId: ids.sessionId,
+      workerRunId: ids.runId,
+      steeringPollMs: 25,
+      spawnFn: () => {
+        const child = makeFakeChild({ onStdinEnd: () => { endedAt = Date.now(); child.stdout.end(); setImmediate(() => child.emit('close', 0)); } });
+        const send = obj => child.stdout.write(JSON.stringify(obj) + '\n');
+        const result = text => { lastResultAt = Date.now(); send({ type: 'result', subtype: 'success', result: text }); };
+        child.stdin.on('data', chunk => { for (const line of String(chunk).trim().split('\n')) received.push(JSON.parse(line).message.content[0].text); });
+        void (async () => {
+          send({ type: 'system', subtype: 'init', session_id: 's_steer' });
+          steer('during turn one');
+          await wait(150);
+          result('first');
+          await wait(100);
+          // The earlier message now runs as its own turn, longer than the grace period.
+          send({ type: 'assistant', message: { id: 'm2', content: [{ type: 'text', text: 'working' }] } });
+          await wait(1700);
+          steer('during turn two');
+          await wait(150);
+          result('second');
+        })();
+        return child;
+      }
+    });
+    assert.deepEqual(received, ['start', '[User Guidance]\nduring turn one', '[User Guidance]\nduring turn two']);
+    assert.equal(res.text, 'second');
+    assert.deepEqual(res.steps.filter(step => step.steering).map(step => step.steering.body), ['during turn one', 'during turn two']);
+    assert.ok(endedAt - lastResultAt < 5000, 'the input closes on its own when no further turn starts');
+  } finally {
+    sandbox.clean();
   }
 });

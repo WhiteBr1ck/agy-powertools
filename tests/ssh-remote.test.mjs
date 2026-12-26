@@ -3147,3 +3147,59 @@ test('PR 2: external.workers status and detail support knownRev dedup and invali
   const code = buildRemoteWorkerCode();
   assert.equal(code.includes('withWorkerStatusRevision'), true);
 });
+
+test('SSH remote worker store accepts steering for supportsSteering Claude workers and rejects Codex without extra imports', async t => {
+  const { createExternalWorkerStore } = await import('../lib/external-worker-store.mjs');
+  const { buildRemoteWorkerCode } = await import('../lib/ssh-remote.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-steer-store-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, 'data');
+  const sessionsDir = join(dataDir, 'external-workers', 'sessions');
+  const liveDir = join(dataDir, 'external-workers', 'live-status');
+  mkdirSync(sessionsDir, { recursive: true });
+  mkdirSync(liveDir, { recursive: true });
+
+  const ts = Date.now();
+  const writeWorker = (sessionId, runId, backend, extra = {}) => {
+    const rec = {
+      version: 2,
+      backend,
+      sessionId,
+      runId,
+      target: backend === 'claude' ? 'claude::default' : 'codex::default',
+      role: 'Remote Worker',
+      status: 'running',
+      phase: 'thinking',
+      pid: process.pid,
+      startedAt: ts,
+      updatedAt: ts,
+      turns: [],
+      ...extra
+    };
+    writeFileSync(join(sessionsDir, `${sessionId}.json`), JSON.stringify(rec), 'utf8');
+    writeFileSync(join(liveDir, `${sessionId}.json`), JSON.stringify({ updatedAt: ts, record: rec }), 'utf8');
+  };
+  writeWorker('claude_ssh_01', 'run_cs_01', 'claude', { supportsSteering: true });
+  writeWorker('codex_ssh_01', 'run_cx_01', 'codex');
+
+  const store = createExternalWorkerStore({
+    dataDir,
+    checkEnabled: () => true,
+    isInProcessActive: ({ sessionId }) => sessionId === 'claude_ssh_01' || sessionId === 'codex_ssh_01'
+  });
+  const claudeSteer = store.steerWorker({ sessionId: 'claude_ssh_01', message: 'Check remote paths' });
+  assert.equal(claudeSteer.ok, true);
+  assert.equal(claudeSteer.queued, true);
+  const codexSteer = store.steerWorker({ sessionId: 'codex_ssh_01', message: 'Should reject' });
+  assert.equal(codexSteer.ok, false);
+  assert.equal(codexSteer.code, 'steer-direct-api-only');
+
+  const status = store.getWorkerStatus({ sessionId: 'claude_ssh_01' });
+  assert.equal(status.active[0]?.supportsSteering, true);
+
+  // Confirm SSH control-plane bundle contains no new module imports outside WORKER_FILES.
+  const workerBundle = buildRemoteWorkerCode();
+  assert.ok(workerBundle.includes('steerWorker'));
+  assert.equal(workerBundle.includes('claude-bridge.mjs'), false);
+  assert.equal(workerBundle.includes('companion-adapter-bridge.mjs'), false);
+});

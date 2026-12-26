@@ -1052,6 +1052,10 @@ rl.on('line', line => {
     assert.deepEqual(seenQuestions[0].options, ['Yes', 'No']);
     assert.equal(result.text, 'answer=Yes;dup=question-already-pending;steer=keep it concise');
     assert.equal(result.adapterSessionId, 'ext_adapt_1');
+    const steerStep = (result.steps || []).find(step => step.steering);
+    assert.ok(steerStep, 'companion steering message must be recorded as a timeline step');
+    assert.equal(steerStep.steering.sender, 'user');
+    assert.equal(steerStep.steering.body, 'keep it concise');
 
     const commsAfter = getWorkerCommsState({ dataDir, sessionId: workerSessionId, runId: workerRunId });
     assert.equal(commsAfter.pendingQuestion, null);

@@ -5501,7 +5501,10 @@ test('PR #749: subagent workgroup tool action and status labels localize across 
     ['正在联网搜索', 'Searching web'],
     ['已联网搜索', 'Searched web'],
     ['正在执行工具…', 'Running tools…'],
-    ['正在启动…', 'Starting…']
+    ['正在启动…', 'Starting…'],
+    ['排队', 'Queue'],
+    ['完成后自动发送下一条…', 'Queue next message…'],
+    ['移除排队消息', 'Remove queued message']
   ];
   const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
   const context = vm.createContext({
