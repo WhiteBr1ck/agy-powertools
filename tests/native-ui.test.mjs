@@ -25102,3 +25102,597 @@ test('Option/Alt+click on chat file links or file tree files opens with default 
 
   p.context.__agyPowertools.dispose();
 });
+
+test('native-bindings optionally resolves commonSchemas and contextMenuComponent without adding to missing when absent', () => {
+  const bindingsSource = readFileSync(new URL('../lib/native-bindings.js', import.meta.url), 'utf8');
+  const makeEnv = (commonSchemas, contextMenuComponent = null) => {
+    const Sy = () => null; Sy.displayName = 'CompactTooltipBaseUi';
+    const ctx = vm.createContext({
+      React: {},
+      createFileRoute: () => opts => opts,
+      HC: () => ({ defaultOpen: 1, matchTriggerWidth: 1, disableMobileSheet: 1 }),
+      IC: () => ({ startDragTracking: 1, tag: 'popover-trigger-element', asChild: 1 }),
+      JC: () => ({ scrollContainerClassName: 1, arrowNavigable: 1, matchTriggerWidth: 1 }),
+      KC: () => ({ asChild: 1, isMobile: 1, setIsOpen: 1 }),
+      GC: () => ({ tooltipPlace: 1, secondaryAction: 1, tag: 'main-row-trigger' }),
+      Uy: () => ({ paddingClassName: 1, computedAriaLabel: 1, asChild: 1 }),
+      XP: () => ({ onCheckedChange: 1, desc: 'aria-describedby', role:"switch" }),
+      UP: ({label: a}) => ({ rightElement: a, extraContent: 1, descriptionId: 1 }),
+      TP: () => 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border',
+      VP: () => ({ headerRight: 1, defaultCollapsed: 1, forceExpanded: 1 }),
+      dq: ({name: a}) => ({ cls: 'google-symbols', kind: 'Icon', a }),
+      k0: ({trigger: a}) => ({ triggerVisible: a, onCollapseComplete: 1, defaultExpanded: 1 }),
+      Sy,
+      kT: () => ({ ownsHighlight: 1, onHighlightExit: 1, onSearchQueryChange: 1 }),
+      lT: () => ({ asChild: 1, openOnHover: 1, closeDelay: 1, attr: "data-no-drag" }),
+      mT: () => ({ collisionBoundary: 1, pad: 1, alignOffset: 1, keepMounted: 1 }),
+      nT: () => ({ highlighted: 1, selected: 1, action: 1, description: 1, managedHighlight: 1 }),
+      HU: s => s.sourceTrajectoryStepInfo?.stepIndex,
+      Kc: x => x,
+      segmentFn: () => ({ getStepRendererConfig: 1, hasBeenCollapsed: 1, leadingSteps: 1 }),
+      menuFn: function m(a,{onRenameClick:b}) { return { b, onRestoreClick: 1, onCreateGroup: 1 }; },
+      Proto: { CascadeConfigSchema: {} },
+      Wb: x => { const o = Object.create(null); o.$typeName=x.members+'oneof'; return o; },
+      IJ: s => { const x = {}; x._dirtyElements=1; x._dirtyLeaves=1; x._parsed=!0; return JSON.parse(s); },
+      LN: s => JSON.stringify({ version:1, singleParagraph: s, type:"root" }),
+      ...(commonSchemas ? { CS: commonSchemas } : {}),
+      ...(contextMenuComponent ? { CM: contextMenuComponent } : {})
+    });
+    vm.runInContext(`resolveFn = function(checkpointConfig=void 0){ const x=Kc(Proto.CascadeConfigSchema, checkpointConfig); return { lookupCustomModelInfo: x, customModelInfoOverride: 1 }; };`, ctx);
+    vm.runInContext(bindingsSource, ctx);
+    return ctx.__agyResolveNativeBindings([]);
+  };
+
+  const fakeCommon = {
+    TextOrScopeItemSchema: { name: 'TextOrScopeItem' },
+    ContextScopeItemSchema: { name: 'ContextScopeItem' },
+    SlashCommandScopeItemSchema: { name: 'SlashCommandScopeItem' },
+    SlashCommandInfoSchema: { name: 'SlashCommandInfo' },
+    SlashCommandType: { SYSTEM: 7 }
+  };
+  const fakeContextMenu = ({children: a}) => ({ contextMenuSystem: 1, preserveEditableContextMenu: 1, touchLongPressOnText: 1, a });
+  const withCommon = makeEnv(fakeCommon, fakeContextMenu);
+  assert.equal(withCommon.bindings.commonSchemas, fakeCommon);
+  assert.equal(withCommon.names.commonSchemas, 'CS');
+  assert.equal(withCommon.bindings.contextMenuComponent, fakeContextMenu);
+  assert.equal(withCommon.names.contextMenuComponent, 'CM');
+
+  const withoutCommon = makeEnv(null, null);
+  assert.equal(withoutCommon.bindings.commonSchemas, undefined);
+  assert.equal(withoutCommon.names.commonSchemas, undefined);
+  assert.equal(withoutCommon.bindings.contextMenuComponent, undefined);
+  assert.equal(withoutCommon.names.contextMenuComponent, undefined);
+});
+
+test('adapter.compactConversation sends system /compact via canonical schema or plain fallback and enforces state guards', async () => {
+  const clientSource = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  const makeClient = ({ withSchemas = true, sendImpl = async () => ({ status: 'sent' }), isHostReadOnly = false, archived = false, stepCount = 3, active = false, notFullyIdle = false, waitingSteps = [], convId = 'conv-123', hasMsgDom = false } = {}) => {
+    const sent = [];
+    const agentState = {
+      conversationId: convId,
+      trajectorySlice: { totalStepsLength: stepCount },
+      status: active ? 2 : 1,
+      notFullyIdle,
+      waitingSteps
+    };
+    const chatCtx = {
+      isHostReadOnly,
+      stepHandler: { revertToIndex: async () => {} },
+      cascadeContext: { state: { agentStateProvider: { getState: () => agentState } } },
+      sendMessage: async payload => { sent.push(payload); return sendImpl(payload); }
+    };
+    const storeState = {
+      trajectorySummaries: { summaries: { [convId]: { summary: 'Test', archived, stepCount, status: active ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE' } } }
+    };
+    const ctxType = {};
+    const convView = {
+      tagName: 'DIV',
+      isConnected: true,
+      getAttribute: k => (k === 'data-cascade-id' ? convId : null),
+      closest: sel => (sel === '[data-testid="conversation-view"]' ? convView : null),
+      querySelector: sel => (hasMsgDom && sel.includes('user-input-step') ? { tagName: 'DIV' } : null),
+      __reactFiber$1: {
+        tag: 10,
+        type: ctxType,
+        memoizedProps: { value: chatCtx },
+        return: {
+          tag: 10,
+          type: {},
+          memoizedProps: { value: { store: { getState: () => storeState, dispatch() {} } } },
+          return: null
+        }
+      }
+    };
+    const wbCalls = [];
+    const fakeCommon = withSchemas ? {
+      TextOrScopeItemSchema: { name: 'TextOrScopeItem' },
+      ContextScopeItemSchema: { name: 'ContextScopeItem' },
+      SlashCommandScopeItemSchema: { name: 'SlashCommandScopeItem' },
+      SlashCommandInfoSchema: { name: 'SlashCommandInfo' },
+      SlashCommandType: { SYSTEM: 2 }
+    } : null;
+    const context = vm.createContext({
+      location: { pathname: `/c/${convId}` },
+      document: {
+        querySelector: sel => (sel.includes('conversation-view') ? convView : sel.includes('agent-input-box') ? convView : null),
+        querySelectorAll: () => [],
+        addEventListener() {},
+        removeEventListener() {}
+      },
+      __agyNativeBindings: fakeCommon ? { commonSchemas: fakeCommon } : {},
+      __agyI18n: { uiText: (_zh, en) => en },
+      Wb: (schema, init) => { wbCalls.push({ schema, init }); return { __schema: schema.name, ...init }; },
+      console
+    });
+    vm.runInContext(clientSource, context);
+    return { adapter: context.__agyNativeAdapter, convView, sent, wbCalls };
+  };
+
+  const clone = v => JSON.parse(JSON.stringify(v));
+  // 1. Canonical Wb + commonSchemas payload
+  const canonical = makeClient({ withSchemas: true });
+  assert.deepEqual(clone(canonical.adapter.inspectConversationCompactState(canonical.convView, 'conv-123')), {
+    cascadeId: 'conv-123',
+    supported: true,
+    readOnly: false,
+    busy: false,
+    hasMessages: true,
+    canCompact: true
+  });
+  const res1 = await canonical.adapter.compactConversation('conv-123', canonical.convView);
+  assert.deepEqual(clone(res1), { ok: true, status: 'sent', conversationId: 'conv-123' });
+  assert.equal(canonical.sent.length, 1);
+  assert.equal(canonical.sent[0].type, 1);
+  assert.equal(canonical.sent[0].cascadeId, 'conv-123');
+  assert.equal(canonical.sent[0].source, 'powertools');
+  assert.deepEqual(clone(canonical.sent[0].media), []);
+  assert.deepEqual(clone(canonical.sent[0].commentOverrides), { artifactComments: [], fileDiffComments: [], fileComments: [] });
+  assert.equal(canonical.sent[0].items[0].__schema, 'TextOrScopeItem');
+  assert.equal(canonical.sent[0].items[0].chunk.value.__schema, 'ContextScopeItem');
+  assert.equal(canonical.sent[0].items[0].chunk.value.scopeItem.value.__schema, 'SlashCommandScopeItem');
+  assert.equal(canonical.sent[0].items[0].chunk.value.scopeItem.value.info.__schema, 'SlashCommandInfo');
+  assert.equal(canonical.sent[0].items[0].chunk.value.scopeItem.value.info.name, 'compact');
+  assert.equal(canonical.sent[0].items[0].chunk.value.scopeItem.value.info.type, 2);
+
+  // 2. Plain object fallback when commonSchemas absent
+  const fallback = makeClient({ withSchemas: false });
+  await fallback.adapter.compactConversation('conv-123', fallback.convView);
+  assert.equal(fallback.wbCalls.length, 0);
+  assert.deepEqual(clone(fallback.sent[0].items), [{
+    chunk: {
+      case: 'item',
+      value: {
+        scopeItem: {
+          case: 'slashCommand',
+          value: {
+            info: { name: 'compact', type: 1 },
+            argumentValues: {}
+          }
+        }
+      }
+    }
+  }]);
+
+  // 3. Guards: busy (in-flight), read-only, empty
+  let resolveSend;
+  const inflight = makeClient({ sendImpl: () => new Promise(r => { resolveSend = r; }) });
+  const p1 = inflight.adapter.compactConversation('conv-123', inflight.convView);
+  assert.equal(inflight.adapter.inspectConversationCompactState(inflight.convView, 'conv-123').busy, true);
+  await assert.rejects(() => inflight.adapter.compactConversation('conv-123', inflight.convView), /Wait for the current turn to finish/);
+  resolveSend({ status: 'sent' });
+  await p1;
+  assert.equal(inflight.adapter.inspectConversationCompactState(inflight.convView, 'conv-123').busy, false);
+
+  const readOnlyClient = makeClient({ isHostReadOnly: true });
+  await assert.rejects(() => readOnlyClient.adapter.compactConversation('conv-123', readOnlyClient.convView), /Read-only conversation/);
+
+  const emptyClient = makeClient({ stepCount: 0, hasMsgDom: false });
+  await assert.rejects(() => emptyClient.adapter.compactConversation('conv-123', emptyClient.convView), /Nothing to compact yet/);
+
+  // 3b. Background subagent running (IDLE=1 + notFullyIdle=true, "Waiting for subagent") does NOT block compact,
+  // while main turn actively RUNNING (2) or waiting for approval DOES block compact
+  const bgSubagentClient = makeClient({ active: false, notFullyIdle: true });
+  const bgState = bgSubagentClient.adapter.inspectConversationCompactState(bgSubagentClient.convView, 'conv-123');
+  assert.equal(bgState.busy, false);
+  assert.equal(bgState.canCompact, true);
+  assert.equal((await bgSubagentClient.adapter.compactConversation('conv-123', bgSubagentClient.convView)).ok, true);
+
+  const runningClient = makeClient({ active: true });
+  assert.equal(runningClient.adapter.inspectConversationCompactState(runningClient.convView, 'conv-123').busy, true);
+  await assert.rejects(() => runningClient.adapter.compactConversation('conv-123', runningClient.convView), /Wait for the current turn to finish/);
+
+  const waitingClient = makeClient({ active: false, waitingSteps: [{ stepIndex: 2 }] });
+  assert.equal(waitingClient.adapter.inspectConversationCompactState(waitingClient.convView, 'conv-123').busy, true);
+
+  // 4. Cancelled/empty/failed results
+  const cancelledClient = makeClient({ sendImpl: async () => ({ status: 'cancelled' }) });
+  assert.deepEqual(clone(await cancelledClient.adapter.compactConversation('conv-123', cancelledClient.convView)), {
+    ok: false, status: 'cancelled', conversationId: 'conv-123'
+  });
+  const failedClient = makeClient({ sendImpl: async () => ({ status: 'failed', error: new Error('boom') }) });
+  await assert.rejects(() => failedClient.adapter.compactConversation('conv-123', failedClient.convView), /boom/);
+
+  // 5. resolveNativeContextMenuItems walks ancestor wI fibers, skips disabled menus, normalizes click/enabled/submenus
+  const clickedOfficial = [];
+  const rootMenuFiber = {
+    type: function RootContextMenu() {},
+    memoizedProps: {
+      nativeOnly: true,
+      items: () => [
+        { id: 'copy', label: 'Copy', enabled: false, click: () => clickedOfficial.push('copy') },
+        { id: 'future-action', label: 'Export thread', accelerator: 'CmdOrCtrl+E', onClick: () => clickedOfficial.push('export') },
+        { id: 'more', label: 'More', type: 'submenu', items: [{ id: 'sub1', label: 'Sub action', click: () => clickedOfficial.push('sub1') }] }
+      ]
+    },
+    return: null
+  };
+  const disabledInnerFiber = {
+    type: function InnerDisabledMenu() {},
+    memoizedProps: { nativeOnly: false, disabled: true, items: [{ id: 'ignored', label: 'Ignored', onClick() {} }] },
+    return: rootMenuFiber
+  };
+  const menuClient = makeClient();
+  const blankEl = { nodeType: 1, __reactFiber$test: { tag: 5, memoizedProps: {}, return: disabledInnerFiber } };
+  const resolvedOfficial = menuClient.adapter.resolveNativeContextMenuItems(blankEl, { target: blankEl });
+  assert.equal(resolvedOfficial.found, true);
+  assert.equal(resolvedOfficial.items.length, 3);
+  assert.equal(resolvedOfficial.items[0].id, 'copy');
+  assert.equal(resolvedOfficial.items[0].disabled, true);
+  assert.equal(resolvedOfficial.items[1].id, 'future-action');
+  assert.equal(resolvedOfficial.items[1].disabled, false);
+  assert.equal(resolvedOfficial.items[2].items[0].id, 'sub1');
+  resolvedOfficial.items[1].onClick();
+  resolvedOfficial.items[2].items[0].onClick();
+  assert.deepEqual(clickedOfficial, ['export', 'sub1']);
+});
+
+test('Conversation blank-area context menu opens on empty space, runs /compact, guards exclusions, respects setting, and cleans up', async () => {
+  const docListeners = [];
+  const menuListeners = [];
+  let selectionText = '';
+  let renderedTree = null;
+  let lastHost = null;
+  const compactCalls = [];
+  const toasts = [];
+  let compactState = { cascadeId: 'conv-blank', supported: true, readOnly: false, busy: false, hasMessages: true, canCompact: true };
+  let compactImpl = async (cid, src) => { compactCalls.push({ cid, src }); return { ok: true, status: 'sent', conversationId: cid }; };
+  let unmountCount = 0;
+
+  const makeEl = tag => ({
+    tagName: String(tag || 'div').toUpperCase(),
+    dataset: {},
+    style: {},
+    className: '',
+    childNodes: [],
+    children: [],
+    isConnected: true,
+    append(...items) { this.children.push(...items); },
+    appendChild(item) { this.children.push(item); lastHost = item; return item; },
+    remove() { this.isConnected = false; },
+    click() {},
+    setAttribute() {},
+    getAttribute() { return null; },
+    removeAttribute() {},
+    querySelector: () => null,
+    querySelectorAll: () => []
+  });
+
+  const doc = {
+    readyState: 'complete',
+    head: makeEl('head'),
+    body: makeEl('body'),
+    documentElement: { toggleAttribute() {}, removeAttribute() {}, setAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+    createElement: tag => makeEl(tag),
+    addEventListener(type, fn, opts) {
+      const entry = { type, fn, capture: Boolean(opts?.capture), signal: opts?.signal || null };
+      if (type === 'contextmenu') docListeners.push(entry);
+      else menuListeners.push(entry);
+    },
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+
+  const h = (type, props, ...children) => ({ type, props: props || {}, children });
+  const wrapTag = tag => ({ children, ...p }) => h(tag, p, ...(Array.isArray(children) ? children : [children]));
+  let openStates = [];
+  let layoutEffects = [];
+  let officialMenuResult = { found: false, items: [] };
+  const ctx = vm.createContext({
+    document: doc,
+    window: {
+      addEventListener() {},
+      removeEventListener() {},
+      innerWidth: 1280,
+      innerHeight: 800,
+      getSelection: () => ({ toString: () => selectionText })
+    },
+    location: { pathname: '/c/conv-blank', href: 'http://127.0.0.1/' },
+    AbortController,
+    React: {
+      createElement: h,
+      isValidElement: v => Boolean(v && typeof v === 'object' && 'type' in v),
+      Fragment: 'fragment',
+      useState: v => {
+        let cur = typeof v === 'function' ? v() : v;
+        const setter = next => { cur = typeof next === 'function' ? next(cur) : next; openStates.push(cur); };
+        openStates.push(cur);
+        return [cur, setter];
+      },
+      useLayoutEffect: fn => { layoutEffects.push(fn); },
+      useEffect: () => {},
+      useRef: v => ({ current: v })
+    },
+    ReactDOM: {
+      createRoot: () => ({
+        render(tree) { renderedTree = tree; },
+        unmount() { unmountCount++; }
+      })
+    },
+    HC: wrapTag('HC'), IC: wrapTag('IC'), JC: wrapTag('JC'), KC: wrapTag('KC'), GC: wrapTag('GC'), dq: wrapTag('dq'),
+    um: () => payload => toasts.push(payload),
+    __agyI18n: { uiText: (_zh, en) => en },
+    __agyNativeAdapter: {
+      wrap: el => el,
+      composerCascadeId: () => 'conv-blank',
+      inspectConversationCompactState: () => compactState,
+      compactConversation: (...args) => compactImpl(...args),
+      resolveNativeContextMenuItems: () => officialMenuResult,
+      fileTreeEntry: () => null,
+      executionState: () => null,
+      capabilities: () => ({}),
+      setEnabled() {}, setStageUpdates() {}, setEfficientIO() {}, setContextLimit() {}, setSidebarProjectLimit() {},
+      dispose() {}
+    },
+    __agyInitialSettings: { enabled: true, language: 'en', conversationBlankContextMenu: true },
+    MutationObserver: class { observe() {} disconnect() {} },
+    setInterval: () => 1, clearInterval() {}, setTimeout: fn => { fn(); return 1; }, clearTimeout() {}
+  });
+  vm.runInContext(source, ctx);
+
+  // Blank-area detection runs inside capture-phase listener so it precedes Antigravity's root ContextMenu stopPropagation()
+  const captureListeners = docListeners.filter(l => l.capture);
+  assert.ok(captureListeners.length >= 1);
+
+  const overviewHost = { nodeType: 1, tagName: 'DIV', testId: 'overview-panel-host' };
+  const outerAncestor = { nodeType: 1, tagName: 'DIV', testId: 'outer-wrapper' };
+  const convView = {
+    nodeType: 1,
+    getAttribute: k => (k === 'data-cascade-id' ? 'conv-blank' : null),
+    closest: sel => {
+      const parts = sel.split(',').map(p => p.trim());
+      if (parts.includes('[data-testid="conversation-view"]')) return convView;
+      if (parts.includes('[data-testid="overview-panel-host"]')) return overviewHost;
+      return null;
+    },
+    contains: node => node !== overviewHost && node !== outerAncestor,
+    childNodes: []
+  };
+  const makeTarget = (matchedSel = null, { childNodes = [], inConv = true, nodeType = 1, textContent = '', ancestorOnly = false } = {}) => {
+    const matchNode = ancestorOnly ? outerAncestor : { getAttribute: () => null, querySelector: () => null };
+    const matchClosest = sel => {
+      const parts = sel.split(',').map(p => p.trim());
+      if (parts.includes('[data-testid="conversation-view"]')) return inConv ? convView : null;
+      // Mirror real Antigravity DOM: [data-testid="overview-panel-host"] wraps [data-testid="conversation-view"]
+      if (inConv && parts.includes('[data-testid="overview-panel-host"]')) return overviewHost;
+      if (matchedSel && parts.includes(matchedSel)) return matchNode;
+      return null;
+    };
+    return {
+      nodeType,
+      textContent,
+      childNodes,
+      parentElement: inConv ? { nodeType: 1, childNodes: [], closest: matchClosest } : null,
+      closest: matchClosest
+    };
+  };
+  const fire = (target, extra = {}) => {
+    renderedTree = null;
+    let prevented = false, stopped = false;
+    const ev = {
+      target,
+      clientX: 300,
+      clientY: 220,
+      defaultPrevented: Boolean(extra.defaultPrevented),
+      preventDefault() { prevented = true; this.defaultPrevented = true; },
+      stopPropagation() { stopped = true; }
+    };
+    for (const l of docListeners) {
+      if (!l.signal?.aborted) l.fn(ev);
+    }
+    return { prevented, stopped, renderedTree };
+  };
+  const expand = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map(expand) };
+  };
+  const findType = (node, type) => {
+    if (!node || typeof node !== 'object') return null;
+    if (node.type === type) return node;
+    for (const c of Array.isArray(node.children) ? node.children : [node.children]) {
+      const hit = findType(c, type);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const findTestId = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (node.props?.['data-testid'] === id) return node;
+    for (const c of Array.isArray(node.children) ? node.children : [node.children]) {
+      const hit = findTestId(c, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  // 1. Blank conversation space opens menu (two-phase open via useLayoutEffect) and invokes compactConversation
+  openStates = [];
+  layoutEffects = [];
+  const blankTarget = makeTarget();
+  const opened = fire(blankTarget);
+  assert.equal(opened.prevented, true);
+  assert.equal(opened.stopped, true);
+  assert.equal(lastHost?.dataset?.agyPowertoolsRoot, 'conv-blank-menu');
+  const menuTree = expand(opened.renderedTree);
+  const hcNode = findType(menuTree, 'HC');
+  assert.ok(hcNode);
+  assert.equal(hcNode.props.open, false);
+  assert.equal(hcNode.props.placement, 'bottom-start');
+  assert.equal(layoutEffects.length, 1);
+  layoutEffects[0]();
+  assert.equal(openStates.at(-1), true);
+  const jcNode = findTestId(menuTree, 'agy-conv-blank-context-menu');
+  assert.ok(jcNode);
+  assert.equal(jcNode.props.arrowNavigable, true);
+  const compactItem = findTestId(menuTree, 'agy-conv-blank-compact-item');
+  assert.ok(compactItem);
+  assert.equal(compactItem.props.disabled, false);
+  const copyItemDisabled = findTestId(menuTree, 'agy-conv-blank-copy-item');
+  assert.ok(copyItemDisabled);
+  assert.equal(copyItemDisabled.props.disabled, true);
+  compactItem.props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.equal(compactCalls.length, 1);
+  assert.equal(compactCalls[0].cid, 'conv-blank');
+  assert.equal(compactCalls[0].src, convView);
+
+  // 1b. Append mode: dynamically preserves ALL official Antigravity context menu items (including future ones) and appends Compact
+  const officialClicks = [];
+  officialMenuResult = {
+    found: true,
+    items: [
+      { id: 'copy', label: 'Copy', disabled: false, onClick: () => officialClicks.push('copy') },
+      { id: 'select-all', label: 'Select All', accelerator: 'CmdOrCtrl+A', disabled: false, onClick: () => officialClicks.push('select-all') },
+      { id: 'more-tools', label: 'More', type: 'submenu', items: [{ id: 'inspect', label: 'Inspect', onClick: () => officialClicks.push('inspect') }] }
+    ]
+  };
+  const appended = fire(blankTarget);
+  const appendedTree = expand(appended.renderedTree);
+  const officialCopy = findTestId(appendedTree, 'agy-conv-blank-copy-item');
+  const officialSelectAll = findTestId(appendedTree, 'agy-conv-blank-official-select-all');
+  const officialSub = findTestId(appendedTree, 'agy-conv-blank-official-sub-more-tools');
+  const appendedCompact = findTestId(appendedTree, 'agy-conv-blank-compact-item');
+  assert.ok(officialCopy && officialSelectAll && officialSub && appendedCompact, 'preserves all official items + appends compact');
+  officialSelectAll.props.onClick();
+  assert.deepEqual(officialClicks, ['select-all']);
+
+  // 1c. Auto-dedupe if Antigravity officially adds its own compact item in the future
+  officialMenuResult = {
+    found: true,
+    items: [
+      { id: 'copy', label: 'Copy', disabled: true, onClick() {} },
+      { id: 'compact-conversation', label: 'Compact', disabled: false, onClick() {} }
+    ]
+  };
+  const dedupedTree = expand(fire(blankTarget).renderedTree);
+  assert.ok(findTestId(dedupedTree, 'agy-conv-blank-official-compact-conversation'));
+  assert.equal(findTestId(dedupedTree, 'agy-conv-blank-compact-item'), null, 'does not duplicate official compact item');
+  officialMenuResult = { found: false, items: [] };
+
+  // 2. Exclusions: defaultPrevented, text node, excluded elements, home route; Copy enables & works when text is selected
+  assert.equal(fire(blankTarget, { defaultPrevented: true }).renderedTree, null);
+  selectionText = 'selected text';
+  let execCopyCalls = 0;
+  doc.execCommand = cmd => { if (cmd === 'copy') { execCopyCalls++; return true; } return false; };
+  const withSel = fire(blankTarget);
+  assert.equal(withSel.prevented, true);
+  const copyItemEnabled = findTestId(expand(withSel.renderedTree), 'agy-conv-blank-copy-item');
+  assert.ok(copyItemEnabled);
+  assert.equal(copyItemEnabled.props.disabled, false);
+  let mdPrevented = false;
+  copyItemEnabled.props.onMouseDown({ preventDefault() { mdPrevented = true; } });
+  assert.equal(mdPrevented, true);
+  copyItemEnabled.props.onClick();
+  assert.equal(execCopyCalls, 1);
+  selectionText = '';
+  delete doc.execCommand;
+  assert.equal(fire(makeTarget(null, { nodeType: 3, textContent: 'hello' })).renderedTree, null);
+  assert.equal(fire(makeTarget(null, { childNodes: [{ nodeType: 3, textContent: 'direct text' }] })).renderedTree, null);
+  for (const excluded of [
+    '[data-markdown-root]',
+    '[data-testid="user-message-bubble"]',
+    '[data-testid="agent-input-box"]',
+    '[data-testid="subagent-tab-conversation"]',
+    '[data-testid="side-question-tab-conversation"]',
+    '[data-testid="overview-panel"]',
+    '[data-testid="overview-panel-host-gutter"]',
+    'button',
+    'pre',
+    'code',
+    'a'
+  ]) {
+    assert.equal(fire(makeTarget(excluded)).prevented, false, `should exclude ${excluded}`);
+  }
+  assert.equal(fire(makeTarget(null, { inConv: false })).prevented, false);
+  // Inner exclusions must never block clicks via an ancestor outside conversation-view
+  assert.equal(fire(makeTarget('[data-uri]', { ancestorOnly: true })).prevented, true);
+
+  // 2b. Geometric caretRangeFromPoint allows visual whitespace beside short reply text while blocking clicks on text glyphs
+  const textNode = { nodeType: 3, textContent: 'Done.' };
+  doc.caretRangeFromPoint = () => ({ startContainer: textNode, startOffset: 4 });
+  doc.createRange = () => ({
+    setStart() {},
+    setEnd() {},
+    getBoundingClientRect: () => ({ left: 100, right: 140, top: 210, bottom: 230, width: 40, height: 20 })
+  });
+  const markdownTarget = makeTarget('[data-markdown-root]');
+  // Clicking directly on glyph box (120, 220) is blocked
+  const fireAt = (target, clientX, clientY) => {
+    renderedTree = null;
+    let prevented = false, stopped = false;
+    const ev = {
+      target, clientX, clientY, defaultPrevented: false,
+      preventDefault() { prevented = true; this.defaultPrevented = true; },
+      stopPropagation() { stopped = true; },
+      stopImmediatePropagation() { stopped = true; }
+    };
+    for (const l of docListeners) if (!l.signal?.aborted) l.fn(ev);
+    return { prevented, stopped, renderedTree };
+  };
+  assert.equal(fireAt(markdownTarget, 120, 220).prevented, false, 'clicking directly over text must not hijack menu');
+  assert.equal(fireAt(markdownTarget, 360, 220).prevented, true, 'clicking visual whitespace right of short text opens menu');
+  delete doc.caretRangeFromPoint;
+  delete doc.createRange;
+
+  // 2c. Styled Antigravity Popover menu renders even when electronNative.showContextMenu exists
+  ctx.electronNative = { showContextMenu: async () => null };
+  const desktopHit = fire(blankTarget);
+  assert.equal(desktopHit.prevented, true);
+  assert.ok(desktopHit.renderedTree, 'uses styled Antigravity Popover menu consistent with FileContextMenu');
+  delete ctx.electronNative;
+
+  // 3. Disabled states show localized reasons
+  for (const [patch, expected] of [
+    [{ supported: true, readOnly: true, busy: false, hasMessages: true }, 'Read-only conversation'],
+    [{ supported: true, readOnly: false, busy: true, hasMessages: true }, 'Wait for the current turn to finish'],
+    [{ supported: true, readOnly: false, busy: false, hasMessages: false }, 'Nothing to compact yet']
+  ]) {
+    compactState = { cascadeId: 'conv-blank', ...patch };
+    const r = fire(blankTarget);
+    const item = findTestId(expand(r.renderedTree), 'agy-conv-blank-compact-item');
+    assert.equal(item.props.disabled, true);
+    assert.equal(item.props.subtitle, expected);
+    assert.ok(item.props.trailing);
+  }
+  compactState = { cascadeId: 'conv-blank', supported: true, readOnly: false, busy: false, hasMessages: true, canCompact: true };
+
+  // 4. Setting disabled prevents menu, and fileContextMenu: false does NOT disable blank-area menu
+  await ctx.__agyPowertools.syncSettings({ fileContextMenu: false, conversationBlankContextMenu: true });
+  assert.equal(fire(blankTarget).prevented, true);
+  await ctx.__agyPowertools.syncSettings({ fileContextMenu: true, conversationBlankContextMenu: false });
+  assert.equal(fire(blankTarget).prevented, false);
+  await ctx.__agyPowertools.syncSettings({ conversationBlankContextMenu: true });
+
+  // 5. Escape cleans up active menu & dispose cleans up cleanly
+  const escOpen = fire(blankTarget);
+  assert.ok(escOpen.renderedTree);
+  const beforeEsc = unmountCount;
+  for (const l of menuListeners) {
+    if (l.type === 'keydown' && !l.signal?.aborted) {
+      l.fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    }
+  }
+  assert.ok(unmountCount > beforeEsc);
+
+  ctx.__agyPowertools.dispose();
+});

@@ -2774,3 +2774,24 @@ test('Issue #383: S3 cloud sync settings default cleanly, validate inputs, and s
     assert.equal(Object.hasOwn(portable, key), false, `${key} must not enter portable snapshot`);
   }
 });
+
+test('conversationBlankContextMenu defaults true, validates booleans, and stays portable across export/import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-conv-blank-menu-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.conversationBlankContextMenu, true);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('conversationBlankContextMenu'), false);
+  assert.equal(store.get().conversationBlankContextMenu, true);
+  assert.equal(store.set({ conversationBlankContextMenu: false }).conversationBlankContextMenu, false);
+  assert.equal(createSettingsStore(dir).get().conversationBlankContextMenu, false);
+  assert.throws(() => store.set({ conversationBlankContextMenu: 'no' }), /设置/);
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.21.0' });
+  assert.equal(exported.settings.conversationBlankContextMenu, false);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { conversationBlankContextMenu: false }
+  });
+  assert.deepEqual(imported.patch, { conversationBlankContextMenu: false });
+  assert.equal(store.reset().conversationBlankContextMenu, true);
+});
