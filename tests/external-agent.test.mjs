@@ -1109,7 +1109,8 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       cacheHitPercent: 50,
       maxSource: 'estimate',
       limitKind: 'total',
-      usageSource: 'measured'
+      usageSource: 'measured',
+      autoCompactTokens: 846518
     });
     assert.equal(runRes.speedTps, 139.3);
     assert.deepEqual(seenToolNames[0], ['list_dir', 'glob_files', 'search_files', 'read_file', 'edit_file', 'write_file']);
@@ -2382,7 +2383,8 @@ test('Direct-API Anthropic worker sums separated cache_read_input_tokens into si
       cacheHitPercent: 96,
       maxSource: 'estimate',
       limitKind: 'total',
-      usageSource: 'measured'
+      usageSource: 'measured',
+      autoCompactTokens: 156073
     });
     // Final contextWindow is Step 2 ONLY (61,500), NEVER cumulative (111,500)
     assert.deepEqual(res.contextWindow, {
@@ -2394,7 +2396,8 @@ test('Direct-API Anthropic worker sums separated cache_read_input_tokens into si
       cacheHitPercent: 97.6,
       maxSource: 'estimate',
       limitKind: 'total',
-      usageSource: 'measured'
+      usageSource: 'measured',
+      autoCompactTokens: 156073
     });
     assert.equal(res.usage.inputTokens, 111500);
     assert.equal(res.usage.cachedInputTokens, 108000);
@@ -6742,4 +6745,158 @@ test('Forced permission gives Direct API workers the highest tier they support, 
     assert.equal(result.effectivePermission, 'workspace-exec', JSON.stringify(args));
     assert.equal(readSession(result.sessionId).permission, 'workspace-exec');
   }
+});
+
+test('runClaudeWorker retains runtime 1M contextWindow and accumulates compactionCount across resume', async t => {
+  const tmp = makeTempDir('agy-ext-claude-1m-resume-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  const workspaceDir = join(tmp.dir, 'workspace');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(workspaceDir, { recursive: true });
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalPermission: 'workspace-write',
+    externalWorkerTarget: 'claude::opus',
+    externalAllowModelOverride: true
+  }), 'utf8');
+
+  let turn = 0;
+  const seenCalls = [];
+  const service = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn: async () => ({ available: false, models: [] }),
+    listClaudeModelsFn: async () => ({
+      available: true,
+      probed: true,
+      version: '2.1.300',
+      source: 'claude-cli',
+      path: '/usr/local/bin/claude',
+      fromPath: true,
+      capabilities: { permissionPromptsNone: true },
+      defaultModel: 'opus',
+      defaultEffort: '',
+      models: [{ model: 'opus', isDefault: false, supportedReasoningEfforts: ['low', 'medium', 'high'] }]
+    }),
+    runClaudeExecFn: async opts => {
+      turn += 1;
+      seenCalls.push({
+        knownContextWindow: opts.knownContextWindow,
+        knownContextWindowSource: opts.knownContextWindowSource,
+        priorCompactionCount: opts.priorCompactionCount
+      });
+      if (turn === 1) {
+        return {
+          phase: 'completed',
+          step: 1,
+          steps: [],
+          text: 'turn 1',
+          model: 'claude-opus-5-5',
+          claudeSessionId: 'claude_1m_resume_01',
+          usage: { inputTokens: 120_000, outputTokens: 500, totalTokens: 120_500 },
+          contextWindow: {
+            usedTokens: 120_000,
+            maxTokens: 1_000_000,
+            usedPercent: 12,
+            cachedTokens: 80_000,
+            maxSource: 'runtime',
+            usageSource: 'reported',
+            autoCompactTokens: 700_000,
+            compactionCount: 1
+          },
+          touchedFiles: [],
+          durationMs: 100
+        };
+      }
+      // Simulate mid-turn progress snapshot lacking runtime window (estimate 200k)
+      opts.onProgress?.({
+        phase: 'thinking',
+        step: 1,
+        model: 'claude-opus-5-5',
+        contextWindow: {
+          usedTokens: 150_000,
+          maxTokens: 200_000,
+          usedPercent: 75,
+          cachedTokens: 90_000,
+          maxSource: 'estimate',
+          usageSource: 'reported',
+          autoCompactTokens: 700_000,
+          compactionCount: 2
+        }
+      });
+      const midDetail = service.getSessionDetail({ sessionId: firstRes.sessionId }).session;
+      assert.equal(midDetail.contextWindow.maxTokens, 1_000_000);
+      assert.equal(midDetail.contextWindow.maxSource, 'runtime');
+      assert.equal(midDetail.contextWindow.usedPercent, 15);
+      assert.equal(midDetail.contextWindow.autoCompactTokens, 700_000);
+      assert.equal(midDetail.contextWindow.compactionCount, 2);
+      return {
+        phase: 'completed',
+        step: 2,
+        steps: [],
+        text: 'turn 2',
+        model: 'claude-opus-5-5',
+        claudeSessionId: 'claude_1m_resume_01',
+        usage: { inputTokens: 180_000, outputTokens: 300, totalTokens: 180_300 },
+        contextWindow: {
+          usedTokens: 180_000,
+          maxTokens: 1_000_000,
+          usedPercent: 18,
+          cachedTokens: 100_000,
+          maxSource: 'runtime',
+          usageSource: 'reported',
+          autoCompactTokens: 700_000,
+          compactionCount: 2
+        },
+        touchedFiles: [],
+        durationMs: 120
+      };
+    }
+  });
+
+  const firstRes = await service.runWorker({ target: 'claude::opus', cwd: workspaceDir, prompt: 't1' });
+  assert.equal(firstRes.ok, true, firstRes.error);
+  assert.equal(firstRes.contextWindow.maxTokens, 1_000_000);
+  assert.equal(firstRes.contextWindow.compactionCount, 1);
+
+  const secondRes = await service.continueWorker({ sessionId: firstRes.sessionId, prompt: 't2' });
+  assert.equal(secondRes.ok, true, secondRes.error);
+  assert.equal(seenCalls[1].knownContextWindow, 1_000_000);
+  assert.equal(seenCalls[1].knownContextWindowSource, 'runtime');
+  assert.equal(seenCalls[1].priorCompactionCount, 1);
+  assert.equal(secondRes.contextWindow.maxTokens, 1_000_000);
+  assert.equal(secondRes.contextWindow.compactionCount, 2);
+});
+
+test('runDirectWorker surfaces autoCompactTokens and compactionCount on contextWindow', async t => {
+  const tmp = makeTempDir('agy-ext-direct-compact-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  const cwd = join(tmp.dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  const res = await runDirectWorker({
+    dataDir,
+    cwd,
+    target: 'fixture::gpt-5',
+    prompt: 'hello',
+    contextWindow: 400_000,
+    enableProviderWebSearch: false,
+    resolvedProvider: { ok: true, model: 'gpt-5', protocol: 'openai', baseUrl: 'https://fixture.example' },
+    resumeSession: {
+      messages: [{ role: 'user', content: 'old' }],
+      compactions: [{ revision: 1, beforeTokens: 100_000, afterTokens: 20_000 }]
+    },
+    completeAgentTurnFn: async () => ({
+      text: 'ok',
+      usage: { inputTokens: 20_000, outputTokens: 50 },
+      toolCalls: [],
+      stopReason: 'stop'
+    })
+  });
+  assert.equal(res.ok, true, res.error);
+  assert.ok(res.contextWindow.autoCompactTokens > 0);
+  assert.ok(res.contextWindow.autoCompactTokens < res.contextWindow.maxTokens);
+  assert.equal(res.contextWindow.compactionCount, 1);
 });

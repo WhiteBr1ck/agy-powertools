@@ -3035,6 +3035,44 @@ test('plugin install inspection recognizes the existing inspector Sidecar as wak
   assert.equal(result.wakeupSidecarMissing, false);
 });
 
+test('PR 1: SSH runtime env allowlist sanitizes Claude compact vars and remote worker bundle keeps them without extra WORKER_FILES', async () => {
+  const { sanitizeWorkerRuntimeEnv, RUNTIME_ENV_ALLOWLIST } = await import('../lib/external-worker-store.mjs');
+  for (const key of ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT']) {
+    assert.equal(RUNTIME_ENV_ALLOWLIST.includes(key), true, `missing ${key} in RUNTIME_ENV_ALLOWLIST`);
+  }
+  const good = sanitizeWorkerRuntimeEnv({
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80',
+    DISABLE_AUTO_COMPACT: '1'
+  });
+  assert.deepEqual(good, {
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80',
+    DISABLE_AUTO_COMPACT: '1'
+  });
+  assert.deepEqual(sanitizeWorkerRuntimeEnv({
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700000',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '95.5',
+    DISABLE_AUTO_COMPACT: 'true'
+  }), {
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700000',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '95.5',
+    DISABLE_AUTO_COMPACT: 'true'
+  });
+  const bad = sanitizeWorkerRuntimeEnv({
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k\nrm -rf /',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '150',
+    DISABLE_AUTO_COMPACT: 'maybe'
+  });
+  assert.deepEqual(bad, {});
+
+  const code = buildRemoteWorkerCode();
+  for (const key of ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT']) {
+    assert.equal(code.includes(`'${key}'`), true, `missing ${key} in REMOTE_EXTRA_ENV_KEYS`);
+  }
+  assert.equal(code.includes('external-worker-store.mjs'), true);
+});
+
 test('remote external settings keep a valid step time limit and reject others', async () => {
   const { readRemoteExternalSettings, updateRemoteExternalSettings } = await import('../lib/ssh-external-setup.mjs');
   const home = mkdtempSync(join(tmpdir(), 'agy-ssh-step-'));

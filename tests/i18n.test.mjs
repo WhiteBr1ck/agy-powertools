@@ -5583,6 +5583,36 @@ test('Issue #859: official translations win and only missing text is filled in',
   for (const item of [english, chinese, french, broken]) item.ctx.__agyLocalization.dispose();
 });
 
+test('Auto-compact, Compacting context…, and Compacted 2x localize cleanly across all 13 languages without middle dots', () => {
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  const pairs = [
+    ['自动压缩', '自動壓縮', 'Auto-compact'],
+    ['正在压缩上下文…', '正在壓縮上下文…', 'Compacting context…']
+  ];
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of pairs) {
+      const rendered = context.__agyI18n.uiText(zh, en, language);
+      assert.ok(rendered?.trim(), `${language}: empty translation for ${en}`);
+      if (pack) {
+        assert.equal(rendered, pack.uiEntries[en], `${language}: mismatch for ${en}`);
+        assert.notEqual(rendered, en, `${language}: untranslated ${en}`);
+      } else {
+        assert.equal(rendered, ({ 'zh-CN': zh, 'zh-TW': tw, en })[language]);
+      }
+      assert.doesNotMatch(rendered, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden middle dot in ${rendered}`);
+    }
+    const countRendered = context.__agyI18n.uiText('已压缩 2 次', 'Compacted 2x', language);
+    assert.ok(countRendered?.trim(), `${language}: empty Compacted 2x`);
+    assert.match(countRendered, /2/, `${language}: lost count in ${countRendered}`);
+    if (pack) assert.notEqual(countRendered, 'Compacted 2x', `${language}: untranslated Compacted 2x`);
+    assert.doesNotMatch(countRendered, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden middle dot in ${countRendered}`);
+  }
+});
+
 test('locales/index.mjs lazy-loads foreign locale packs on demand without eagerly importing all 10 dictionaries', async () => {
   const { execFileSync } = await import('node:child_process');
   const script = `
