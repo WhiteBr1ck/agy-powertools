@@ -1905,28 +1905,101 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
     return { ctx, hostCalls, resolveCalls };
   };
 
-  // 1. Warm hit: uses single-pause bridgeAndHookFast, skips bridgeScope & installScopeHooks
+  // 1. Warm hit: uses debugger-free candidate bridgeScope, mounts UI BEFORE deferred installScopeHooks finishes, and skips installScopeHooks on hot-reload
   const optionalNames = { sidebarItems: 'fnSidebar', nativeContextMenu: 'fnContextMenu' };
   const knownHooks = ['fnResolve', 'fnSeg', 'fnMenu', ...Object.values(optionalNames)];
   const knownSymbols = ['symA', ...knownHooks];
-  const warm = await runBoot({
+  let releaseHooks;
+  let hookCallsInWarm = 0;
+  const hooksGate = new Promise(resolve => { releaseHooks = resolve; });
+  const warmSrc = nativeSource(origin, ['d1', 'd2'], {
+    dataDir,
+    settingsObj: { ...DEFAULT_SETTINGS, customCssEnabled: false },
+    fxRate: 7.2,
+    fxRates: { CNY: 7.2, EUR: 0.9, JPY: 150, GBP: 0.8, KRW: 1350, TWD: 32, HKD: 7.8 },
+    pricingRates: [],
+    customCss: '',
+    bundle: {
+      ...stubBundle,
+      scripts: 'globalThis.__agyMounted = { names: globalThis.__agyNativeBindingNames, failure: globalThis.__agyScopeHookFailure }; globalThis.__agyPowertools = { setScopeHookStatus(f) { globalThis.__agyMounted.failure = f; globalThis.__agyHookStatusSynced = true; }, dispose() {} };'
+    },
+    readBindingHints: true
+  });
+  const warmHostCalls = [];
+  const warmResolveCalls = [];
+  const warmCtx = {
+    location: { origin },
+    document: { head: {}, body: {} },
+    ReactDOM: { createRoot: () => {} },
+    createFileRoute: () => {},
+    console: { error() {}, warn() {}, log() {} },
+    setTimeout,
+    clearTimeout,
+    __testResolve(declared, opts) {
+      warmResolveCalls.push({ declared, opts });
+      return {
+        bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+        names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...optionalNames }
+      };
+    },
+    __agyPowertoolsHost(raw) {
+      const req = JSON.parse(raw);
+      warmHostCalls.push(req);
+      if (req.method === 'native.getBindingHints') {
+        queueMicrotask(() => warmCtx.__agyPowertoolsReceive?.(req.id, { hints: { closedScope: true, resolvedNames: knownSymbols, hookNames: knownHooks } }));
+      } else if (req.method === 'native.bridgeScope') {
+        queueMicrotask(() => warmCtx.__agyPowertoolsReceive?.(req.id, { ok: true, exported: knownSymbols.length, mode: 'scopes', filtered: true }));
+      } else if (req.method === 'native.installScopeHooks') {
+        hookCallsInWarm += 1;
+        void hooksGate.then(() => {
+          warmCtx.__agyPowertoolsReceive?.(req.id, { ok: true, hooked: req.names, reused: [], failed: [] });
+        });
+      } else {
+        queueMicrotask(() => warmCtx.__agyPowertoolsReceive?.(req.id, { ok: true }));
+      }
+    }
+  };
+  warmCtx.window = warmCtx;
+  warmCtx.top = warmCtx;
+  warmCtx.globalThis = warmCtx;
+  runInNewContext(warmSrc, warmCtx);
+  for (let i = 0; i < 40 && !warmCtx.__agyMounted; i += 1) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.ok(warmCtx.__agyMounted, 'Warm fast-path must mount UI before deferred installScopeHooks settles');
+  assert.equal(warmCtx.__agyHookStatusSynced, undefined, 'Hooks should still be pending when UI mounts');
+  assert.equal(warmCtx.__agyNativeBootPending, undefined);
+  assert.equal(hookCallsInWarm, 1);
+  assert.deepEqual(warmHostCalls.map(c => c.method), ['native.getBindingHints', 'native.bridgeScope', 'native.installScopeHooks']);
+  assert.deepEqual(warmHostCalls[1].candidateNames, knownSymbols);
+  assert.equal(warmHostCalls[2].preserveExistingHooks, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(warmResolveCalls[0].opts)), { candidateNames: knownSymbols, skipGlobalEval: true });
+  releaseHooks();
+  for (let i = 0; i < 40 && !warmCtx.__agyHookStatusSynced; i += 1) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.equal(warmCtx.__agyHookStatusSynced, true);
+  assert.equal(warmCtx.__agyMounted.failure, undefined);
+
+  // 1b. Hot-reload on same window with committed trampolines skips native.installScopeHooks completely
+  const hotReload = await runBoot({
     bindingHints: { closedScope: true, resolvedNames: knownSymbols, hookNames: knownHooks },
+    lexicalSetup: `
+      globalThis.__agyScopeOriginals = Object.fromEntries(${JSON.stringify(knownHooks)}.map(n => [n, () => n]));
+      globalThis.__agyScopeTrampolines = Object.fromEntries(${JSON.stringify(knownHooks)}.map(n => [n, () => n]));
+      globalThis.__agyScopeCommitted = Object.fromEntries(${JSON.stringify(knownHooks)}.map(n => [n, true]));
+    `,
     resolveImpl: () => ({
       bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
       names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...optionalNames }
     }),
     hostImpl: req => {
-      if (req.method === 'native.bridgeAndHookFast') {
-        return { ok: true, exported: knownSymbols.length, hooked: knownHooks, reused: [], failed: [] };
-      }
+      if (req.method === 'native.bridgeScope') return { ok: true, exported: knownSymbols.length, mode: 'scopes', filtered: true };
       return { ok: true };
     }
   });
-  assert.ok(warm.ctx.__agyMounted, 'Warm fast-path must mount');
-  assert.equal(warm.ctx.__agyMounted.failure, undefined);
-  assert.equal(warm.ctx.__agyNativeBootPending, undefined);
-  assert.deepEqual(warm.hostCalls.map(c => c.method), ['native.getBindingHints', 'native.bridgeAndHookFast']);
-  assert.deepEqual(JSON.parse(JSON.stringify(warm.resolveCalls[0].opts)), { candidateNames: knownSymbols, skipGlobalEval: true });
+  assert.ok(hotReload.ctx.__agyMounted);
+  assert.deepEqual(hotReload.hostCalls.map(c => c.method), ['native.getBindingHints', 'native.bridgeScope']);
 
   // 2. Stale hints: clears hints, falls back to full bridgeScope + installScopeHooks, and saves fresh hints
   const stale = await runBoot({
@@ -1941,20 +2014,24 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
       };
     },
     hostImpl: req => {
-      if (req.method === 'native.bridgeAndHookFast') return { ok: true, exported: 1, hooked: [], reused: [], failed: [] };
-      if (req.method === 'native.bridgeScope') return { ok: true, exported: 19500 };
+      if (req.method === 'native.bridgeScope') {
+        return req.candidateNames ? { ok: true, exported: 1, mode: 'scopes', filtered: true } : { ok: true, exported: 19500, mode: 'scopes' };
+      }
       if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names, reused: [], failed: [] };
       return { ok: true };
     }
   });
+  for (let i = 0; i < 40 && !stale.hostCalls.some(c => c.method === 'native.saveBindingHints'); i += 1) {
+    await new Promise(r => setTimeout(r, 10));
+  }
   assert.ok(stale.ctx.__agyMounted, 'Stale hint fallback must still mount cleanly');
   assert.equal(stale.ctx.__agyMounted.names.HC, 'newA');
   assert.equal(stale.ctx.__agyMounted.failure, undefined);
   assert.equal(stale.ctx.__agyNativeBootPending, undefined);
   const methods = stale.hostCalls.map(c => c.method);
-  assert.ok(methods.includes('native.bridgeAndHookFast'));
+  assert.ok(stale.hostCalls.some(c => c.method === 'native.bridgeScope' && Array.isArray(c.candidateNames)));
   assert.ok(methods.includes('native.clearBindingHints'));
-  assert.ok(methods.includes('native.bridgeScope'));
+  assert.ok(stale.hostCalls.some(c => c.method === 'native.bridgeScope' && !c.candidateNames));
   assert.ok(methods.includes('native.installScopeHooks'));
   const saveCall = stale.hostCalls.find(c => c.method === 'native.saveBindingHints');
   assert.ok(saveCall, 'Fallback recovery must persist refreshed binding hints');
@@ -1969,11 +2046,14 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
         names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...(!opts?.candidateNames && optionalNames) }
       }),
       hostImpl: req => {
-        if (req.method === 'native.bridgeAndHookFast') return { ok: true, hooked: req.hookNames };
+        if (req.method === 'native.bridgeScope') return { ok: true, exported: 19500, mode: 'scopes' };
         if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names };
         return { ok: true };
       }
     });
+    for (let i = 0; i < 40 && !incomplete.hostCalls.some(c => c.method === 'native.saveBindingHints'); i += 1) {
+      await new Promise(r => setTimeout(r, 10));
+    }
     assert.deepEqual(incomplete.ctx.__agyMounted?.names.sidebarItems, 'fnSidebar');
     assert.deepEqual(incomplete.ctx.__agyMounted?.names.nativeContextMenu, 'fnContextMenu');
     assert.deepEqual(incomplete.hostCalls.find(c => c.method === 'native.saveBindingHints')?.hookNames, knownHooks);
@@ -1989,7 +2069,7 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
       names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu' }
     }),
     hostImpl: req => {
-      if (req.method === 'native.bridgeAndHookFast') return { ok: false, reason: 'pause_timeout' };
+      if (req.method === 'native.bridgeScope' && req.candidateNames) return { ok: false, reason: 'pause_timeout' };
       if (req.method === 'native.bridgeScope') return { ok: true, exported: 19500 };
       if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names, reused: [], failed: [] };
       return { ok: true };
@@ -2733,5 +2813,87 @@ test('#835 native host attaches local externalRuntimeBusy to state replies and d
 
   const idleState = await rpc('state', undefined, { conversationId, knownRev: busyState.stateRev });
   assert.equal(idleState.externalRuntimeBusy, undefined);
+});
+
+test('startNativeIntegration attaches multiple hub windows concurrently and pipelines discover with CDP setup', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-parallel-attach-'));
+  const portFile = join(dataDir, 'DevToolsActivePort');
+  writeFileSync(portFile, '54997');
+  const targets = [
+    { id: 'hub-1', type: 'page', url: `${origin}/c/one`, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54997/devtools/page/hub-1' },
+    { id: 'hub-2', type: 'page', url: `${origin}/c/two`, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54997/devtools/page/hub-2' }
+  ];
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => targets }));
+
+  let inFlightConnects = 0;
+  let maxConcurrentConnects = 0;
+  let bindingSeenBeforeDiscoverFinished = false;
+  let discoverInFlight = false;
+  const host = startNativeIntegration({
+    dataDir,
+    portFile,
+    wsl: false,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus() {},
+    discover: async () => {
+      discoverInFlight = true;
+      await new Promise(r => setTimeout(r, 40));
+      discoverInFlight = false;
+      return [];
+    },
+    connect: async () => {
+      inFlightConnects += 1;
+      if (inFlightConnects > maxConcurrentConnects) maxConcurrentConnects = inFlightConnects;
+      await new Promise(r => setTimeout(r, 40));
+      inFlightConnects -= 1;
+      return {
+        socket: { addEventListener() {}, close() {} },
+        onEvent() {},
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Runtime.addBinding') {
+            if (discoverInFlight) bindingSeenBeforeDiscoverFinished = true;
+            return {};
+          }
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (method === 'Runtime.evaluate' && params.expression?.includes('const isHub=')) {
+            return { result: { value: { ua: 'Antigravity/2.43.1', isHub: true, title: 'Antigravity', sshHost: '', sshKind: '' } } };
+          }
+          return { result: { value: true } };
+        }
+      };
+    }
+  });
+  t.after(async () => {
+    await host();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  await host.ready;
+  assert.equal(maxConcurrentConnects, 2, 'Multiple hub windows must attach concurrently');
+  assert.equal(bindingSeenBeforeDiscoverFinished, true, 'discover() must overlap with Runtime.addBinding/Page.enable');
+});
+
+test('calendar-vendor.js is lazy-loaded via calendar.ensureLoaded RPC instead of eagerly bundled in nativeSource', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-lazy-calendar-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const eagerSrc = nativeSource(origin, [], { dataDir });
+  assert.equal(eagerSrc.includes('globalThis.__agyLoadCalendar=()=>{'), false, 'nativeSource should not eagerly inline calendar-vendor.js');
+  assert.equal(eagerSrc.includes('useDayPicker()'), false, 'nativeSource should not eagerly inline react-day-picker');
+
+  const evaluated = [];
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    evaluate(params) {
+      if (params.expression.includes('globalThis.__agyLoadCalendar=()=>{')) {
+        evaluated.push(params.expression);
+        return true;
+      }
+    }
+  });
+  const res = await rpc('calendar.ensureLoaded');
+  assert.deepEqual(res, { ok: true });
+  assert.equal(evaluated.length, 1);
+  assert.match(evaluated[0], /globalThis\.__agyLoadCalendar=/);
 });
 

@@ -640,3 +640,12 @@ test('subagent image locale module is required in release archives and update bo
   const updateMgrSrc = readFileSync(join(repoRoot, 'lib', 'update-manager.mjs'), 'utf8');
   assert.ok(updateMgrSrc.includes("'locales/subagent-images'"), 'update-manager.mjs must bootstrap locales/subagent-images');
 });
+
+test('lightweight locale metadata module is required in release archives and update bootstrap', () => {
+  const path = 'lib/locales/meta.mjs';
+  assert(bundle.files.some(file => file.path === path), `bundle must include ${path}`);
+  const files = bundle.files.filter(file => file.path !== path);
+  assert.throws(() => validatePackage({ ...bundle, files }), error => error.message.includes(path));
+  const updateMgrSrc = readFileSync(join(repoRoot, 'lib', 'update-manager.mjs'), 'utf8');
+  assert.ok(updateMgrSrc.includes("'locales/meta'"), 'update-manager.mjs must bootstrap locales/meta');
+});
