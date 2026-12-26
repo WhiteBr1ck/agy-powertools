@@ -2377,3 +2377,54 @@ test('Issue #780: contextLimit supports 400000 (400K) preset across validation, 
   assert.deepEqual(imported.patch, { contextLimit: 400000 });
   assert.equal(portableSettings({ contextLimit: 400000 }, { strict: true }).contextLimit, 400000);
 });
+
+test('model-aware prompt enhancer settings validate, persist, reject invalid values, and stay non-portable', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-model-profiles-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceTargetAdaptation, 'auto');
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceFallback, 'generic');
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceIntensity, 'balanced');
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceDetail, 'balanced');
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhancePreserveFormat, true);
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceAppendConstraints, true);
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceProfilesPath, '');
+
+  const updated = store.set({
+    betaPromptEnhanceTargetAdaptation: 'gpt-6.2-sol',
+    betaPromptEnhanceFallback: 'deepseek-v4.1-flash',
+    betaPromptEnhanceIntensity: 'structured',
+    betaPromptEnhanceDetail: 'detailed',
+    betaPromptEnhancePreserveFormat: false,
+    betaPromptEnhanceAppendConstraints: false,
+    betaPromptEnhanceProfilesPath: 'C:/tmp/profiles.json'
+  });
+  assert.equal(updated.betaPromptEnhanceTargetAdaptation, 'gpt-6.2-sol');
+  assert.equal(updated.betaPromptEnhanceFallback, 'deepseek-v4.1-flash');
+  assert.equal(updated.betaPromptEnhanceIntensity, 'structured');
+  assert.equal(updated.betaPromptEnhanceDetail, 'detailed');
+  assert.equal(updated.betaPromptEnhancePreserveFormat, false);
+  assert.equal(updated.betaPromptEnhanceAppendConstraints, false);
+  assert.equal(updated.betaPromptEnhanceProfilesPath, 'C:/tmp/profiles.json');
+  assert.equal(createSettingsStore(dir).get().betaPromptEnhanceTargetAdaptation, 'gpt-6.2-sol');
+
+  assert.throws(() => store.set({ betaPromptEnhanceTargetAdaptation: 'bad value!!' }), /设置/);
+  assert.throws(() => store.set({ betaPromptEnhanceIntensity: 'turbo' }), /设置/);
+  assert.throws(() => store.set({ betaPromptEnhanceDetail: 'huge' }), /设置/);
+  assert.throws(() => store.set({ betaPromptEnhanceProfilesPath: 'bad\u0000path' }), /设置/);
+  assert.throws(() => store.set({ betaPromptEnhanceProfilesPath: '\\\\server\\share\\profiles.json' }), /设置/);
+  assert.throws(() => store.set({ betaPromptEnhanceProfilesPath: '//server/share/profiles.json' }), /设置/);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.20.23' });
+  for (const key of [
+    'betaPromptEnhanceTargetAdaptation',
+    'betaPromptEnhanceFallback',
+    'betaPromptEnhanceIntensity',
+    'betaPromptEnhanceDetail',
+    'betaPromptEnhancePreserveFormat',
+    'betaPromptEnhanceAppendConstraints',
+    'betaPromptEnhanceProfilesPath'
+  ]) {
+    assert.equal(key in exported.settings, false, `${key} should stay non-portable`);
+  }
+});
