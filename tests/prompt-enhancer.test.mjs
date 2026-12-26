@@ -572,7 +572,7 @@ test('model-aware prompt enhancement strictly matches concrete models, avoids GP
     assert.equal(ds.targetMatch.reason, 'detected-model');
     assert.equal(ds.targetMatch.source, 'builtin');
     assert.match(ds.system, /Target-model adaptation \(DeepSeek-V4\.1-Flash \(1214\)\)/);
-    assert.match(ds.system, /不要过度思考/);
+    assert.match(ds.system, /不在脑内预演全项目/);
 
     // Compact concrete model names map to their own distinct profiles.
     for (const [label, expectedId] of [
@@ -711,7 +711,7 @@ test('v3 model profiles separate style vs guardrail rules, select EN vs ZH rules
       home: emptyHome,
       env: {}
     });
-    assert.match(dsWithGuardrail.system, /不要过度思考/);
+    assert.match(dsWithGuardrail.system, /不在脑内预演全项目/);
 
     const dsWithoutGuardrail = buildEnhancementMessages({
       draft: '修一下登录超时问题',
@@ -720,8 +720,8 @@ test('v3 model profiles separate style vs guardrail rules, select EN vs ZH rules
       home: emptyHome,
       env: {}
     });
-    assert.doesNotMatch(dsWithoutGuardrail.system, /不要过度思考|Do not overthink/);
-    assert.match(dsWithoutGuardrail.system, /零样本（Zero-Shot）/);
+    assert.doesNotMatch(dsWithoutGuardrail.system, /不在脑内预演全项目|mentally simulating the whole project/);
+    assert.match(dsWithoutGuardrail.system, /零样本简洁直给/);
 
     // English draft gets canonical English rules; Chinese draft gets Chinese rules
     const enAstra = buildEnhancementMessages({
@@ -732,7 +732,7 @@ test('v3 model profiles separate style vs guardrail rules, select EN vs ZH rules
       env: {}
     });
     assert.match(enAstra.system, /Target model: GPT-6\.3 Astra/);
-    assert.match(enAstra.system, /anti-over-defensive guardrail/);
+    assert.match(enAstra.system, /fail-loud error handling/);
     assert.doesNotMatch(enAstra.system, /目标模型是|遵循减负原则|反过度防御约束/);
 
     const enSol = buildEnhancementMessages({
@@ -753,7 +753,7 @@ test('v3 model profiles separate style vs guardrail rules, select EN vs ZH rules
       env: {}
     });
     assert.match(zhAstra.system, /目标模型是 GPT-6\.3 Astra/);
-    assert.match(zhAstra.system, /反过度防御约束/);
+    assert.match(zhAstra.system, /显式失败约束/);
 
     // Precedence note emitted for light intensity / preserveFormat
     const lightMsg = buildEnhancementMessages({
