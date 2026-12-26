@@ -3034,3 +3034,17 @@ test('plugin install inspection recognizes the existing inspector Sidecar as wak
   assert.equal(result.wakeupSidecarConfigured, true);
   assert.equal(result.wakeupSidecarMissing, false);
 });
+
+test('remote external settings keep a valid step time limit and reject others', async () => {
+  const { readRemoteExternalSettings, updateRemoteExternalSettings } = await import('../lib/ssh-external-setup.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'agy-ssh-step-'));
+  try {
+    assert.equal(updateRemoteExternalSettings({ home, patch: { externalStepTimeoutMinutes: 15 } }).settings.externalStepTimeoutMinutes, 15);
+    for (const bad of [-1, 121, 1.5, '15']) {
+      assert.equal(updateRemoteExternalSettings({ home, patch: { externalStepTimeoutMinutes: bad } }).code, 'invalid-step-timeout');
+    }
+    assert.equal(readRemoteExternalSettings({ home }).externalStepTimeoutMinutes, 15);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
