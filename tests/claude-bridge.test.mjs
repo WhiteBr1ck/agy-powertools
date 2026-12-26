@@ -2334,3 +2334,52 @@ test('runClaudeExec without steering params keeps raw stdin prompt without --inp
   assert.equal(spawnedArgs.includes('--input-format'), false);
   assert.equal(rawInput, 'Plain prompt');
 });
+
+test('Claude Code steering stays available when an earlier message runs as another turn', async () => {
+  const sandbox = makeSandbox('agy-claude-steer-turn-');
+  try {
+    const ids = { dataDir: sandbox.dataDir, sessionId: 'sess_steer_turn', runId: 'run_steer_turn' };
+    const steer = body => assert.equal(enqueueSteeringMessage({ ...ids, sender: 'user', body }).ok, true);
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const received = [];
+    let endedAt = 0;
+    let lastResultAt = 0;
+    const res = await runClaudeExec({
+      binPath: process.execPath,
+      cliVersion: '2.1.300',
+      prompt: 'start',
+      cwd: sandbox.workspace,
+      isRunnableFn: () => true,
+      commsDataDir: ids.dataDir,
+      workerSessionId: ids.sessionId,
+      workerRunId: ids.runId,
+      steeringPollMs: 25,
+      spawnFn: () => {
+        const child = makeFakeChild({ onStdinEnd: () => { endedAt = Date.now(); child.stdout.end(); setImmediate(() => child.emit('close', 0)); } });
+        const send = obj => child.stdout.write(JSON.stringify(obj) + '\n');
+        const result = text => { lastResultAt = Date.now(); send({ type: 'result', subtype: 'success', result: text }); };
+        child.stdin.on('data', chunk => { for (const line of String(chunk).trim().split('\n')) received.push(JSON.parse(line).message.content[0].text); });
+        void (async () => {
+          send({ type: 'system', subtype: 'init', session_id: 's_steer' });
+          steer('during turn one');
+          await wait(150);
+          result('first');
+          await wait(100);
+          // The earlier message now runs as its own turn, longer than the grace period.
+          send({ type: 'assistant', message: { id: 'm2', content: [{ type: 'text', text: 'working' }] } });
+          await wait(1700);
+          steer('during turn two');
+          await wait(150);
+          result('second');
+        })();
+        return child;
+      }
+    });
+    assert.deepEqual(received, ['start', '[User Guidance]\nduring turn one', '[User Guidance]\nduring turn two']);
+    assert.equal(res.text, 'second');
+    assert.deepEqual(res.steps.filter(step => step.steering).map(step => step.steering.body), ['during turn one', 'during turn two']);
+    assert.ok(endedAt - lastResultAt < 5000, 'the input closes on its own when no further turn starts');
+  } finally {
+    sandbox.clean();
+  }
+});

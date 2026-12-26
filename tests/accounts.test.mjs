@@ -13057,3 +13057,66 @@ test('Issue #833: auto-switch matches orchestrators, ignores disabled models, an
   assert.deepEqual(rank('Gemini Neon (High)'), ['pro']);
   assert.deepEqual(rank('DeepSeek V4').sort(), ['pro', 'trial']);
 });
+
+test('Queued follow-ups are sent after the panel closes, keep every image, and stay queued when sending fails', async () => {
+  const setup = () => {
+    const state = { sent: [], reply: { ok: true }, intervals: [] };
+    state.worker = { sessionId: 'sub_queue_bg', runId: 'run_1', parentConversationId: 'conv-bg', role: 'Codex', backend: 'codex', status: 'running', phase: 'tool', permission: 'read-only', turns: [] };
+    const lists = () => ({ ok: true, active: state.worker.status === 'running' ? [state.worker] : [], recent: state.worker.status === 'running' ? [] : [state.worker], conversationId: 'conv-bg' });
+    const ui = createPanelHarness(null, { enabled: true, language: 'en', externalSubagents: true }, {
+      useEffect: () => {},
+      setInterval: fn => state.intervals.push(fn),
+      browserGlobals: { FileReader: class { readAsDataURL() { this.result = 'data:image/png;base64,QUJD'; this.onload(); } } },
+      externalWorkers: lists,
+      externalWorkerDetail: () => state.worker,
+      getExternalWorkerStatus: async opts => (opts?.sessionId ? { ok: true, found: true, worker: state.worker } : lists()),
+      getExternalWorkerDetail: async () => ({ ok: true, session: state.worker }),
+      sendExternalWorkerMessage: async (id, prompt, permission, images) => { state.sent.push({ prompt, images: images?.length || 0 }); return state.reply; }
+    });
+    const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
+    return {
+      state, ui,
+      render: () => ui.renderSubagentWorkspace({ initialSessionId: 'sub_queue_bg', conversationId: 'conv-bg', mode: 'docked' }),
+      async queue(value, images = 0) {
+        const input = () => ui.find(this.render(), 'agy-ext-subagent-input').props;
+        input().onChange({ target: { value } });
+        if (images > 0) {
+          input().onPaste({ clipboardData: { files: Array.from({ length: images }, () => ({ type: 'image/png', size: 3 })) }, preventDefault() {} });
+          await settle();
+        }
+        await ui.find(this.render(), 'agy-ext-subagent-queue').props.onClick();
+      },
+      // Effects never run here, as after the panel is closed: only the shared timer can send.
+      async tick() { state.intervals[0](); await settle(); }
+    };
+  };
+
+  const a = setup();
+  await a.queue('one', 3);
+  await a.queue('two', 1);
+  await a.queue('three', 2);
+  assert.equal(a.state.intervals.length, 1);
+  await a.tick();
+  assert.equal(a.state.sent.length, 0, 'nothing is sent while the subagent runs');
+  a.state.worker = { ...a.state.worker, status: 'completed' };
+  await a.tick();
+  assert.deepEqual(a.state.sent, [{ prompt: 'one\n\ntwo', images: 4 }]);
+  await a.tick();
+  assert.equal(a.state.sent.length, 1, 'the finished run is not mistaken for the new one');
+  a.state.worker = { ...a.state.worker, runId: 'run_2', status: 'running' };
+  await a.tick();
+  a.state.worker = { ...a.state.worker, status: 'completed' };
+  await a.tick();
+  assert.deepEqual(a.state.sent[1], { prompt: 'three', images: 2 });
+  assert.equal(a.ui.find(a.render(), 'agy-ext-subagent-queued-item-0'), null);
+
+  const b = setup();
+  await b.queue('keep me');
+  b.state.reply = { ok: false, code: 'invalid-permission' };
+  b.state.worker = { ...b.state.worker, status: 'completed' };
+  await b.tick();
+  await b.tick();
+  assert.equal(b.state.sent.length, 1, 'a failed send is not repeated on its own');
+  assert.ok(b.ui.find(b.render(), 'agy-ext-subagent-queued-item-0'));
+  assert.match(b.ui.collectText(b.ui.find(b.render(), 'agy-ext-subagent-error')), /Invalid workspace permission/);
+});
