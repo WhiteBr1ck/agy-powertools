@@ -167,6 +167,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-quick-prompts",
+      "name": "agy-powertools-mods-quick-prompts",
+      "author": "onlyone1019",
+      "repoUrl": "https://github.com/onlyone1019/agy-powertools-mods-quick-prompts",
+      "releasesUrl": "https://github.com/onlyone1019/agy-powertools-mods-quick-prompts/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "在输入框上方轻量悬浮展示置顶常用提示词，并提供底栏原生图标与 Alt+P 命令浮层，支持搜索、分组筛选、键盘快选与内联管理。",
+        "en": "Floating pinned quick prompts above the composer with a native footer icon and Alt+P command palette supporting search, group filtering, keyboard selection, and inline management."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册仅监听 127.0.0.1 的令牌鉴权 Sidecar，只读本机 DevToolsActivePort 并通过本地 CDP 以纯 DOM API 注入界面（零 innerHTML/eval）；提示词数据仅读写自身 plugin_data 目录，零外网请求，不修改 app.asar 或 Powertools 本体，不访问任何凭据或系统钥匙串。",
+        "en": "Community-maintained. Registers a 127.0.0.1 token-authenticated Sidecar, reads local DevToolsActivePort read-only, and injects pure DOM UI via local CDP (zero innerHTML/eval). Persists prompt data strictly in its own plugin_data directory; zero outbound network requests; never modifies app.asar or Powertools files, and never accesses credentials or OS keyrings."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
