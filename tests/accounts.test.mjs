@@ -11198,6 +11198,28 @@ test('PR #433 audit edge cases: partial syncActive preserves enrichment, 5x->20x
   }
 });
 
+test('Settings renders the step time limit for subagents, saves it as a number, resets it, and is translated', () => {
+  const defaults = { enabled: true, language: 'zh-CN', externalSubagents: false, externalWorkerTarget: '', externalPermission: 'read-only', externalStepTimeoutMinutes: 0 };
+  const changes = [];
+  const ui = createPanelHarness(null, { ...defaults, externalSubagents: true }, { defaults, onChange: patch => changes.push(patch) });
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  const row = ui.find(ui.renderSettings(), 'agy-setting-row-externalStepTimeoutMinutes');
+  assert.ok(ui.collectText(row).includes('单步时间上限'));
+  assert.ok(ui.collectText(row).includes('不限制'));
+  ui.find(row, 'agy-setting-externalStepTimeoutMinutes-15').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalStepTimeoutMinutes: 15 });
+  ui.setOptions({ externalSubagents: false, externalStepTimeoutMinutes: 15 });
+  changes.length = 0;
+  ui.find(ui.renderSettings(), 'agy-section-reset-beta-assist').props.onClick();
+  assert.deepEqual(changes.map(c => ({ ...c })), [{ externalStepTimeoutMinutes: 0 }]);
+
+  const panels = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const keys = [/stepTimeoutLabel=text\('[^']+','([^']+)'\)/, /stepTimeoutDesc=text\('[^']+','([^']+)'\)/].map(re => re.exec(panels)[1]).concat('No limit', '5 min', '60 min');
+  for (const lang of SUPPORTED_LANGUAGES.filter(item => !['en', 'zh-CN', 'zh-TW'].includes(item))) for (const key of keys) {
+    assert.ok(getLocalePack(lang).uiEntries[key], `${lang}: ${key}`);
+  }
+});
+
 test('Issue #836: Settings renders the forced permission switch, saves it, resets it, and warns with full access', () => {
   const defaults = { enabled: true, language: 'zh-CN', externalSubagents: false, externalWorkerTarget: '', externalPermission: 'read-only', externalForcePermission: false, externalAllowModelOverride: false };
   const changes = [];

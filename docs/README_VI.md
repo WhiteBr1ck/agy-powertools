@@ -327,6 +327,23 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.30
+
+**Tính năng mới**
+- **subagents** Chi tiết ngữ cảnh đánh dấu vị trí bắt đầu tự động nén và hiển thị số lần đã nén (PR #873)
+- **subagents** Tác nhân phụ của nhà cung cấp tùy chỉnh lặp lại cùng một thao tác mà kết quả không đổi sẽ được nhắc trước, sau đó tự dừng nếu vẫn không thay đổi
+- **subagents** Thêm cài đặt "Giới hạn thời gian mỗi bước", tự dừng tác nhân phụ của nhà cung cấp tùy chỉnh khi một bước quá lâu; mặc định không giới hạn
+
+**Sửa lỗi**
+- **startup** Rút ngắn thời gian khởi động plugin và giảm tình trạng một số tính năng không được tải trên máy cấu hình thấp (#858, PR #883)
+- **sidebar** Sửa lỗi toàn bộ giao diện báo lỗi khi dùng cùng plugin đồng hành cũng thay đổi thanh bên (#872, PR #878)
+- **subagents** Sửa lỗi mô hình Claude Code có ngữ cảnh 1M bị hiển thị là 200k (PR #873)
+- **subagents** Sửa lỗi tác nhân phụ của plugin đồng hành không hiển thị câu hỏi đang chờ trả lời và dùng sai thời gian chờ (PR #873)
+- **quota** Sửa lỗi ước tính hạn mức vẫn có thể quá cao sau khi chu kỳ mới bắt đầu hoặc hạn mức được khôi phục giữa chu kỳ (#885)
+- **updates** Sửa lỗi không tải được bản cập nhật qua proxy trên một số phiên bản Node.js. Nếu cập nhật lên phiên bản này vẫn thất bại, hãy tạm tắt proxy rồi thử lại hoặc cài đặt thủ công (#886)
+- **proxy** Sửa lỗi không kết nối được qua proxy tới địa chỉ HTTPS nhập bằng địa chỉ IP (#874, PR #876)
+- **subagents** Sửa lỗi tác nhân phụ Codex hiển thị tổng mức dùng của cả lượt chạy như mức chiếm ngữ cảnh, có thể báo sai 100% (#871)
+
 ### v2.21.0-beta.29
 
 **Tính năng mới**
@@ -354,15 +371,15 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **fonts** Sửa lỗi ứng dụng bị treo khi mở danh sách phông chữ trên máy cài nhiều phông chữ (#838, PR #848)
 - **remote-control** Sửa lỗi cuộc trò chuyện trên thiết bị khác cứ hiển thị đang tải và tin nhắn cũ thường không tải được (#845, PR #849)
 
+<details>
+<summary>v2.21.0-beta.27 / v2.20.0</summary>
+
 ### v2.21.0-beta.27
 
 **Tính năng mới**
 - **sidebar** Thêm bộ chuyển thiết bị ở thanh bên để lọc dự án, cuộc trò chuyện, mục đã ghim và đang chạy theo thiết bị; mặc định tắt (#805, PR #846)
 - **quota** Có thể xóa từng bản ghi hạn mức ngoại tuyến cục bộ. Chỉ bản ghi trên máy này bị xóa và sẽ xuất hiện lại khi đăng nhập lại tài khoản đó (#842)
 - **subagents** Thêm công tắc “Luôn dùng quyền ở trên”, giữ tác nhân phụ ở quyền đã chọn trong Cài đặt và cuộc trò chuyện chính không thể hạ quyền; mặc định tắt (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 

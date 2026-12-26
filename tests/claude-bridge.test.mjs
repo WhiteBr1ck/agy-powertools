@@ -19,6 +19,9 @@ import {
   isValidClaudeSessionId,
   listClaudeModels,
   parseClaudeSemver,
+  readClaudeSettingsPreferences,
+  resolveClaudeAutoCompactConfig,
+  resolveClaudeModelUsageWindow,
   runClaudeExec,
   supportsClaudePermissionPromptsNone
 } from '../lib/claude-bridge.mjs';
@@ -201,7 +204,10 @@ function createPanelsHarness(initialOpts = {}, hooks = {}) {
     betaProviders: () => hooks.providers || [],
     betaProvidersList: () => Promise.resolve({ ok: true, providers: hooks.providers || [] }),
     externalWorkers: () => hooks.initialExternalWorkers || null,
+    externalWorkerDetail: id => (hooks.externalWorkerDetail ? hooks.externalWorkerDetail(id) : null),
     listExternalWorkers: opts => (hooks.listExternalWorkers ? hooks.listExternalWorkers(opts) : Promise.resolve({ ok: true })),
+    getExternalWorkerStatus: opts => (hooks.getExternalWorkerStatus ? hooks.getExternalWorkerStatus(opts) : Promise.resolve({ ok: true, active: [], recent: [] })),
+    getExternalWorkerDetail: opts => (hooks.getExternalWorkerDetail ? hooks.getExternalWorkerDetail(opts) : Promise.resolve({ ok: true, session: null })),
     listCompanionMods: () => Promise.resolve({ ok: true, mods: [] })
   });
 
@@ -280,6 +286,7 @@ function createPanelsHarness(initialOpts = {}, hooks = {}) {
       context.__agyLocalePack = getLocalePack(lang);
     },
     renderSettings: () => renderNode(React.createElement(panels.Settings), 'Settings'),
+    renderSubagentWorkspace: (props = {}) => renderNode(React.createElement(panels.SubagentWorkspaceView, props), 'SubagentWorkspace'),
     find,
     collectText,
     flushEffects,
@@ -569,9 +576,9 @@ test('runClaudeExec isolates stream-json state by (parent_tool_use_id, message.i
     cacheCreationInputTokens: 500,
     totalTokens: 3750
   });
-  // Context window reflects main session's activeModel (1,000,000) & main lastUsage (3750), NOT child haiku (200,000 / 185)!
+  // Context window reflects main session's activeModel (1,000,000) & main input tokens (3500, excluding 250 output tokens), NOT child haiku (200,000 / 185)!
   assert.equal(result.contextWindow.maxTokens, 1_000_000);
-  assert.equal(result.contextWindow.usedTokens, 3750);
+  assert.equal(result.contextWindow.usedTokens, 3500);
   assert.equal(result.contextWindow.maxSource, 'runtime');
   // Aggregate usage sums BOTH main (3500/250) and child (120/65) cleanly without clobbering on colliding msg_shared ID!
   assert.deepEqual(result.usage, {
@@ -1410,6 +1417,372 @@ test('UnifiedModelPicker integrates Claude Code ONLY for External Subagents, pro
       assert.equal(FORBIDDEN_DOT_RE.test(textOut), false, `Forbidden middle dot found in External Subagents UI for locale ${lang}`);
       assert.ok(ui.find(langTree, 'agy-setting-externalPermission-claude-note'), `Claude MCP note missing for locale ${lang}`);
       assert.ok(ui.find(langTree, 'agy-setting-externalPermission-claude-version-warning'), `Claude version warning missing for locale ${lang}`);
+    }
+  } finally {
+    ui.dispose();
+  }
+});
+
+test('PR 1: Claude settings preferences, multi-model 1M window inference, compact env vars, compact_boundary, and input-only usedTokens', async () => {
+  const openedPaths = [];
+  const fakeSettings = JSON.stringify({
+    model: 'claude-opus-5-5',
+    effortLevel: 'high',
+    autoCompactEnabled: true,
+    modelSettings: {
+      'claude-opus-5-5': { effortLevel: 'max', autoCompactWindow: 700_000 },
+      'claude-sonnet-4-6': { autoCompactWindow: '500k' }
+    }
+  });
+  const readFileFn = path => {
+    openedPaths.push(String(path));
+    if (String(path).endsWith('settings.json')) return fakeSettings;
+    throw new Error('must not open ' + path);
+  };
+
+  const prefs = readClaudeSettingsPreferences({ home: '/fake/home', env: {}, readFileFn });
+  assert.equal(prefs.defaultModel, 'claude-opus-5-5');
+  assert.equal(prefs.autoCompactEnabled, true);
+  assert.equal(prefs.modelSettings['claude-opus-5-5'].autoCompactWindow, 700_000);
+  assert.equal(prefs.modelSettings['claude-sonnet-4-6'].autoCompactWindow, 500_000);
+  assert.equal(openedPaths.every(p => p.endsWith('settings.json')), true);
+
+  clearClaudeCaches();
+  const catalog = await listClaudeModels({
+    home: '/fake/home',
+    env: {},
+    readFileFn,
+    isRunnableFn: () => true,
+    execFileFn: async () => ({ stdout: '2.1.300 (Claude Code)\n', stderr: '' })
+  });
+  assert.equal(catalog.autoCompactEnabled, true);
+  const opusEntry = catalog.models.find(m => m.model === 'claude-opus-5-5');
+  assert.ok(opusEntry);
+  assert.equal(opusEntry.defaultEffort, 'max');
+  assert.equal(opusEntry.autoCompactWindow, 700_000);
+
+  // Disabled auto-compact preference and env vars
+  assert.deepEqual(
+    resolveClaudeAutoCompactConfig({
+      activeModel: 'claude-opus-5-5',
+      maxTokens: 1_000_000,
+      env: { DISABLE_AUTO_COMPACT: '1' },
+      preferences: prefs
+    }),
+    { autoCompactTokens: null, autoCompactDisabled: true }
+  );
+  assert.deepEqual(
+    resolveClaudeAutoCompactConfig({
+      activeModel: 'claude-opus-5-5',
+      maxTokens: 1_000_000,
+      env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '650k' },
+      preferences: prefs
+    }),
+    { autoCompactTokens: 650_000, configuredWindow: 650_000, autoCompactDisabled: false }
+  );
+  assert.deepEqual(
+    resolveClaudeAutoCompactConfig({
+      activeModel: 'unknown-model',
+      maxTokens: 1_000_000,
+      env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80' },
+      preferences: { defaultModel: '', defaultEffort: '', autoCompactEnabled: true, modelSettings: {} }
+    }),
+    { autoCompactTokens: 800_000, configuredWindow: null, autoCompactDisabled: false }
+  );
+
+  // Multi-model modelUsage selects main model (1M), not nested haiku (200k)
+  assert.equal(
+    resolveClaudeModelUsageWindow({
+      'claude-opus-5-5[1m]': { contextWindow: 1_000_000, inputTokens: 120_000 },
+      'claude-haiku-4-5': { contextWindow: 200_000, inputTokens: 5_000 }
+    }, 'claude-opus-5-5', 'opus'),
+    1_000_000
+  );
+
+  // Mid-run 1M inference from autoCompactWindow (700k > 200k estimate) + compact_boundary + compacting status + input-only usedTokens
+  const runEvents = events => runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'check compact',
+    model: 'claude-opus-5-5',
+    home: '/fake/home',
+    env: {},
+    readFileFn,
+    isRunnableFn: () => true,
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        for (const ev of events) child.stdout.write(JSON.stringify(ev) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+
+  const progressPhases = [];
+  const resConfig = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'check config 1m',
+    model: 'claude-opus-5-5',
+    home: '/fake/home',
+    env: {},
+    readFileFn,
+    isRunnableFn: () => true,
+    onProgress: s => progressPhases.push(s.phase),
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        child.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's_cfg_1', model: 'claude-opus-5-5' }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'system', subtype: 'status', status: 'compacting', session_id: 's_cfg_1' }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'system', subtype: 'compact_boundary', session_id: 's_cfg_1' }) + '\n');
+        child.stdout.write(JSON.stringify({
+          type: 'assistant',
+          session_id: 's_cfg_1',
+          message: { id: 'm1', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 100_000, output_tokens: 10_000 } }
+        }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_cfg_1', result: 'ok', duration_ms: 100 }) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+  assert.equal(progressPhases.includes('compacting'), true);
+  assert.equal(resConfig.contextWindow.maxTokens, 1_000_000);
+  assert.equal(resConfig.contextWindow.maxSource, 'estimate');
+  assert.equal(resConfig.contextWindow.usedTokens, 100_000);
+  assert.equal(resConfig.contextWindow.autoCompactTokens, 700_000);
+  assert.equal(resConfig.contextWindow.compactionCount, 1);
+
+  const resKnown = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'check known runtime',
+    model: 'claude-sonnet-4-5',
+    knownContextWindow: 1_000_000,
+    knownContextWindowSource: 'runtime',
+    home: '/fake/home',
+    env: {},
+    readFileFn: () => '{}',
+    isRunnableFn: () => true,
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        child.stdout.write(JSON.stringify({
+          type: 'assistant',
+          session_id: 's_known_1',
+          message: { id: 'm1', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 50_000, output_tokens: 5_000 } }
+        }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_known_1', result: 'ok', duration_ms: 100 }) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+  assert.equal(resKnown.contextWindow.maxTokens, 1_000_000);
+  assert.equal(resKnown.contextWindow.maxSource, 'runtime');
+  assert.equal(resKnown.contextWindow.usedTokens, 50_000);
+  const resBracket = await runEvents([
+    { type: 'system', subtype: 'init', session_id: 's_br_1', model: 'claude-opus-5-5[1m]' },
+    { type: 'assistant', session_id: 's_br_1', message: { id: 'm1', model: 'claude-opus-5-5[1m]', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 80_000, output_tokens: 1_000 } } },
+    { type: 'result', subtype: 'success', session_id: 's_br_1', result: 'ok', duration_ms: 100 }
+  ]);
+  assert.equal(resBracket.contextWindow.maxTokens, 1_000_000);
+  assert.equal(resBracket.contextWindow.usedTokens, 80_000);
+
+  // DISABLE_AUTO_COMPACT=0 explicitly overrides autoCompactEnabled: false in settings.json
+  assert.deepEqual(
+    resolveClaudeAutoCompactConfig({
+      activeModel: 'claude-opus-5-5',
+      maxTokens: 1_000_000,
+      env: { DISABLE_AUTO_COMPACT: '0' },
+      preferences: { ...prefs, autoCompactEnabled: false }
+    }),
+    { autoCompactTokens: 700_000, configuredWindow: 700_000, autoCompactDisabled: false }
+  );
+
+  // Rules from the Claude Code docs: the percentage applies to the compact window, 100K is the minimum,
+  // a window for all models applies when the model has none, and DISABLE_COMPACT also stops auto-compact.
+  const compact = (env, preferences, activeModel = 'claude-sonnet-5', maxTokens = 1_000_000) => resolveClaudeAutoCompactConfig({ activeModel, maxTokens, env, preferences });
+  assert.equal(compact({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '500k', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50' }, prefs).autoCompactTokens, 250_000);
+  assert.equal(compact({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '50000' }, prefs).autoCompactTokens, 100_000);
+  assert.equal(compact({}, { ...prefs, autoCompactWindow: 300_000 }).autoCompactTokens, 300_000);
+  assert.equal(compact({}, { ...prefs, autoCompactWindow: 300_000 }, 'claude-opus-5-5').autoCompactTokens, 700_000);
+  assert.equal(compact({ DISABLE_COMPACT: '1' }, prefs).autoCompactDisabled, true);
+  assert.equal(readClaudeSettingsPreferences({ home: '/fake/home', env: {}, readFileFn: () => '{"autoCompactWindow":300000}' }).autoCompactWindow, 300_000);
+
+  // Newer models have a native 1M window; older ones and sessions with 1M turned off keep 200K.
+  for (const [model, env, expected] of [
+    ['claude-sonnet-5', {}, 1_000_000], ['claude-haiku-5-5', {}, 1_000_000], ['claude-fable-5-2', {}, 1_000_000], ['claude-opus-4-7', {}, 1_000_000],
+    ['claude-opus-4-20250514', {}, 200_000], ['claude-sonnet-4-6', {}, 200_000], ['claude-sonnet-5', { CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }, 200_000]
+  ]) {
+    const res = await runClaudeExec({
+      binPath: process.execPath, cliVersion: '2.1.300', prompt: 'window', model, home: '/fake/home', env, readFileFn: () => '{}', isRunnableFn: () => true,
+      spawnFn: () => makeFakeChild({
+        onStdinEnd: (_body, child) => {
+          child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_native', result: 'ok', duration_ms: 100 }) + '\n');
+          child.stdout.end();
+          child.emit('close', 0);
+        }
+      })
+    });
+    assert.equal(res.contextWindow.maxTokens, expected, model);
+  }
+
+  // Global CLAUDE_CODE_AUTO_COMPACT_WINDOW=700k must NOT inflate haiku to 1M
+  const resHaiku = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'check haiku',
+    model: 'haiku',
+    home: '/fake/home',
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k' },
+    readFileFn: () => '{}',
+    isRunnableFn: () => true,
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        child.stdout.write(JSON.stringify({
+          type: 'assistant',
+          session_id: 's_haiku_1',
+          message: { id: 'm1', model: 'claude-haiku-4-5', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 10_000, output_tokens: 200 } }
+        }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_haiku_1', result: 'ok', duration_ms: 50 }) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+  assert.equal(resHaiku.contextWindow.maxTokens, 200_000);
+  assert.equal(resHaiku.contextWindow.maxSource, 'estimate');
+  assert.equal(resHaiku.contextWindow.autoCompactTokens, undefined);
+
+  // Empty requested model ('default') inherits [1m] suffix from settings.json defaultModel before result.modelUsage
+  const resDefault1M = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'check default 1m',
+    model: '',
+    home: '/fake/home',
+    env: {},
+    readFileFn: () => JSON.stringify({ model: 'claude-opus-4-6[1m]' }),
+    isRunnableFn: () => true,
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        child.stdout.write(JSON.stringify({
+          type: 'assistant',
+          session_id: 's_def_1m',
+          message: { id: 'm1', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 40_000, output_tokens: 500 } }
+        }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_def_1m', result: 'ok', duration_ms: 50 }) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+  assert.equal(resDefault1M.contextWindow.maxTokens, 1_000_000);
+  assert.equal(resDefault1M.contextWindow.usedTokens, 40_000);
+});
+
+test('PR 1: SubagentWorkspaceView renders compact tick, Auto-compact row, compaction badge, alert ring color, #871 unknown compatibility, and compacting phase', () => {
+  const runningCompactDetail = {
+    sessionId: 'sub_compact_1',
+    parentConversationId: 'conv-1',
+    role: 'Claude 1M Worker',
+    model: 'claude-opus-5-5',
+    status: 'running',
+    phase: 'compacting',
+    usage: { inputTokens: 580_000, outputTokens: 2_000, totalTokens: 582_000 },
+    contextWindow: {
+      usedTokens: 580_000,
+      maxTokens: 1_000_000,
+      usedPercent: 58,
+      cachedTokens: 400_000,
+      newInputTokens: 180_000,
+      autoCompactTokens: 700_000,
+      compactionCount: 2,
+      maxSource: 'runtime',
+      usageSource: 'reported'
+    },
+    turns: [{ prompt: 'Refactor module', steps: [] }]
+  };
+  let activeDetail = runningCompactDetail;
+  const ui = createPanelsHarness(
+    { language: 'zh-CN', externalSubagents: true },
+    {
+      initialExternalWorkers: {
+        active: [{ sessionId: 'sub_compact_1', role: 'Claude 1M Worker', status: 'running', phase: 'compacting', parentConversationId: 'conv-1', contextWindow: runningCompactDetail.contextWindow }],
+        recent: [],
+        totalActiveCount: 1,
+        totalRecentCount: 0
+      },
+      externalWorkerDetail: id => (id === 'sub_compact_1' ? activeDetail : null),
+      getExternalWorkerStatus: async () => ({ ok: true, active: [], recent: [] }),
+      getExternalWorkerDetail: async id => ({ ok: true, session: id === 'sub_compact_1' ? activeDetail : null })
+    }
+  );
+  try {
+    const childText = node => {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(childText).join('');
+      return childText(node.children);
+    };
+    let wsTree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_compact_1' });
+    assert.equal(childText(ui.find(wsTree, 'agy-subws-live-status')).trim(), '正在压缩上下文…');
+    // Alert color: 580k / 700k = 82.9% >= 80% -> var(--error), even though 58% < 60%!
+    const trigger = ui.find(wsTree, 'agy-ext-subagent-ctx-trigger');
+    assert.ok(trigger);
+    assert.equal(trigger.props.style.color, 'var(--error)');
+
+    trigger.props.onClick();
+    wsTree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_compact_1' });
+    const popover = ui.find(wsTree, 'agy-ext-subagent-ctx-popover');
+    assert.ok(popover);
+    assert.ok(ui.find(popover, 'agy-ext-ctx-compact-tick'));
+    assert.ok(ui.find(popover, 'agy-ext-ctx-row-compact'));
+    const badge = ui.find(popover, 'agy-ext-compact-count-badge');
+    assert.ok(badge);
+    assert.equal(childText(badge).trim(), '已压缩 2 次');
+
+    // English labels
+    ui.setLanguage('en');
+    wsTree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_compact_1' });
+    assert.equal(childText(ui.find(wsTree, 'agy-subws-live-status')).trim(), 'Compacting context…');
+    assert.equal(childText(ui.find(wsTree, 'agy-ext-compact-count-badge')).trim(), 'Compacted 2x');
+
+    // #871 unknown usage compatibility: preserves Auto-compact row & tick, omits used row
+    activeDetail = {
+      ...runningCompactDetail,
+      contextWindow: {
+        usedTokens: 0,
+        maxTokens: 1_000_000,
+        usedPercent: 0,
+        usageSource: 'unavailable',
+        autoCompactTokens: 700_000
+      }
+    };
+    const unknownUi = createPanelsHarness(
+      { language: 'en', externalSubagents: true },
+      {
+        initialExternalWorkers: {
+          active: [{ sessionId: 'sub_compact_1', role: 'Claude 1M Worker', status: 'running', phase: 'thinking', parentConversationId: 'conv-1', contextWindow: activeDetail.contextWindow }],
+          recent: [],
+          totalActiveCount: 1,
+          totalRecentCount: 0
+        },
+        externalWorkerDetail: id => (id === 'sub_compact_1' ? activeDetail : null),
+        getExternalWorkerStatus: async () => ({ ok: true, active: [], recent: [] }),
+        getExternalWorkerDetail: async id => ({ ok: true, session: id === 'sub_compact_1' ? activeDetail : null })
+      }
+    );
+    try {
+      let unknownTree = unknownUi.renderSubagentWorkspace({ initialSessionId: 'sub_compact_1' });
+      unknownUi.find(unknownTree, 'agy-ext-subagent-ctx-trigger').props.onClick();
+      unknownTree = unknownUi.renderSubagentWorkspace({ initialSessionId: 'sub_compact_1' });
+      const unknownPopover = unknownUi.find(unknownTree, 'agy-ext-subagent-ctx-popover');
+      assert.ok(unknownPopover);
+      assert.equal(unknownUi.find(unknownPopover, 'agy-ext-ctx-row-used'), null);
+      assert.ok(unknownUi.find(unknownPopover, 'agy-ext-ctx-row-compact'));
+      assert.ok(unknownUi.find(unknownPopover, 'agy-ext-ctx-compact-tick'));
+    } finally {
+      unknownUi.dispose();
     }
   } finally {
     ui.dispose();

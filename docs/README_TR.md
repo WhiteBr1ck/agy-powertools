@@ -327,6 +327,23 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.30
+
+**Yeni Özellikler**
+- **subagents** Bağlam ayrıntıları otomatik sıkıştırmanın başlayacağı noktayı ve bağlamın kaç kez sıkıştırıldığını gösterir (PR #873)
+- **subagents** Aynı işlemi sonuç değişmeden yineleyen özel sağlayıcı alt ajanları önce uyarılır, değişiklik olmazsa durdurulur
+- **subagents** "Adım başına süre sınırı" ayarı eklendi; bir adım çok uzun sürerse özel sağlayıcı alt ajanı durdurulur, varsayılan olarak sınırsızdır
+
+**Hata Düzeltmeleri**
+- **startup** Eklentinin başlangıç süresi kısaltıldı ve yavaş bilgisayarlarda bazı özelliklerin yüklenmemesi sorunu azaltıldı (#858, PR #883)
+- **sidebar** Kenar çubuğunu da değiştiren bir yardımcı eklentiyle kullanıldığında tüm arayüzün hata vermesi düzeltildi (#872, PR #878)
+- **subagents** 1M bağlamlı Claude Code modellerinin 200k olarak gösterilmesi düzeltildi (PR #873)
+- **subagents** Yardımcı eklenti alt ajanlarının yanıt bekleyen soruyu göstermemesi ve yanlış bekleme süresi kullanması düzeltildi (PR #873)
+- **quota** Yeni döngü başladıktan veya kota döngü ortasında geri yüklendikten sonra tahminlerin hâlâ aşırı yüksek çıkabilmesi düzeltildi (#885)
+- **updates** Bazı Node.js sürümlerinde güncellemelerin proxy üzerinden indirilememesi düzeltildi. Bu sürüme güncelleme yine başarısız olursa proxy’yi geçici olarak kapatıp yeniden deneyin veya elle kurun (#886)
+- **proxy** IP adresi olarak girilen HTTPS adreslerine proxy üzerinden bağlanılamaması düzeltildi (#874, PR #876)
+- **subagents** Codex alt ajanlarının bir çalıştırmanın toplam kullanımını bağlam kullanımı gibi gösterip yanlışlıkla %100 yazması düzeltildi (#871)
+
 ### v2.21.0-beta.29
 
 **Yeni Özellikler**
@@ -354,15 +371,15 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **fonts** Çok sayıda yazı tipi yüklüyken yazı tipi listesi açıldığında uygulamanın donması düzeltildi (#838, PR #848)
 - **remote-control** Diğer cihazlardaki sohbetlerin yükleniyor ekranında kalması ve eski mesajların sık sık yüklenememesi düzeltildi (#845, PR #849)
 
+<details>
+<summary>v2.21.0-beta.27 / v2.20.0</summary>
+
 ### v2.21.0-beta.27
 
 **Yeni Özellikler**
 - **sidebar** Kenar çubuğuna projeleri, sohbetleri, sabitlenmiş ve devam eden sohbetleri cihaza göre filtreleyen bir cihaz seçici eklendi; varsayılan olarak kapalı (#805, PR #846)
 - **quota** Yerel çevrimdışı kota kayıtları tek tek kaldırılabilir. Yalnızca bu cihazdaki kayıt silinir ve o hesapla yeniden oturum açıldığında tekrar görünür (#842)
 - **subagents** “Her zaman yukarıdaki izni kullan” anahtarı eklendi. Alt ajanlar Ayarlar’da seçilen izinde kalır ve ana sohbet bunu düşüremez; varsayılan olarak kapalı (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 
