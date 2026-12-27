@@ -791,6 +791,53 @@ test('Issue #275 pauses dashboard polling while hidden or outside dashboard tabs
   unmount();
 });
 
+test('titlebar quick overview pauses dashboard and proxy polling while hidden, resumes once, and stops on close', () => {
+  const document = Object.assign(new EventTarget(), {
+    hidden: false, createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} }, querySelector: () => null
+  });
+  const timers = new Map(), effects = [], loads = [];
+  const ui = createPanelHarness(null, { enabled: true, titlebarQuickPanel: true }, {
+    document,
+    useEffect: effect => effects.push(effect),
+    setInterval: (fn, delay) => { timers.set(fn, delay); return fn; },
+    clearInterval: fn => timers.delete(fn),
+    onLoadDashboard: () => loads.push('dashboard'),
+    onLoadProxyStatus: () => loads.push('proxy')
+  });
+  const toggle = () => ui.find(ui.renderQuickPopover(), 'agy-titlebar-quick-trigger').props.onClick();
+  const mountEffects = () => {
+    effects.length = 0;
+    ui.renderQuickPopover();
+    const cleanups = effects.map(effect => effect());
+    return () => cleanups.forEach(cleanup => cleanup?.());
+  };
+  const setHidden = hidden => { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')); };
+  const pollTimers = () => [...timers].filter(([, delay]) => delay === 15000).map(([fn]) => fn);
+
+  toggle();
+  const cleanupOpen = mountEffects();
+  assert.deepEqual(loads, ['dashboard', 'proxy'], 'Opening starts one initial load');
+  assert.equal(pollTimers().length, 1);
+  const [tick] = pollTimers();
+  document.hidden = true;
+  tick(); // A timer already queued before the visibility event must also stay quiet.
+  setHidden(true);
+  assert.deepEqual(loads, ['dashboard', 'proxy'], 'Hidden windows do not call the sidecar');
+  assert.equal(pollTimers().length, 0);
+  setHidden(false);
+  setHidden(false);
+  assert.deepEqual(loads, ['dashboard', 'proxy', 'dashboard', 'proxy']);
+  assert.equal(pollTimers().length, 1);
+  toggle();
+  cleanupOpen();
+  const cleanupClosed = mountEffects();
+  setHidden(true);
+  setHidden(false);
+  assert.equal(pollTimers().length, 0);
+  assert.equal(loads.length, 4);
+  cleanupClosed();
+});
+
 test('AccountSwitcher, Quotas, and Settings implement master switch risk warning, Argon group, integrated native settings, and refresh controls', () => {
   const now = Date.now();
   const realAccounts = [
