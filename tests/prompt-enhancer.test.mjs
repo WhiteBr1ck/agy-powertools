@@ -482,10 +482,182 @@ test('createPromptEnhancer enhances prompts via custom provider, honors aborts, 
   assert.equal(okRes.enhanced, 'Inspect `src/login.ts` to fix the session expiry redirect loop, then run the auth unit tests.');
   assert.ok(capturedBody);
   assert.equal(capturedBody.model, 'gpt-4o-mini');
+  assert.equal(capturedBody.max_tokens, 8192);
   assert.deepEqual(JSON.parse(capturedBody.messages[1].content), {
     user_draft: 'fix login redirect',
     custom_rewrite_instructions: 'Keep it concise.'
   });
+});
+
+async function enhanceWithResponse(provider, payload, options = {}) {
+  let body;
+  const result = await createPromptEnhancer().enhance({
+    draft: 'Fix login',
+    includeWorkspaceContext: false,
+    aiConfig: { provider, model: 'test-model', apiKey: 'test-key', ...options },
+    fetcher: async (_url, init) => {
+      body = JSON.parse(init.body);
+      return makeJsonResponse(payload);
+    }
+  });
+  return { result, body };
+}
+
+test('enhancement respects model output limits even with reasoning enabled', async () => {
+  for (const [outputTokenLimit, expected] of [[4096, 4096], [1024, 1024], [0, 8192], [1.5, 8192], [16384, 8192]]) {
+    const { body } = await enhanceWithResponse('openai', { choices: [] }, {
+      reasoningEffort: 'low', modelMeta: { outputTokenLimit }
+    });
+    assert.equal(body.max_tokens, expected);
+  }
+});
+
+test('enhancement rejects truncated output before parsing partial or empty text', async () => {
+  for (const [provider, payload] of [
+    ['openai', { choices: [{ finish_reason: 'length', message: { content: 'Fix the' } }] }],
+    ['openai-responses', { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output_text: 'Fix the' }],
+    ['openai-responses', { status: 'incomplete', output_text: 'Fix the' }],
+    ['gemini', { candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'Fix the' }] } }] }],
+    ['anthropic', { stop_reason: 'max_tokens', content: [{ type: 'text', text: 'Fix the' }] }],
+    ['openai', { choices: [{ finish_reason: 'length', message: { content: '' } }] }]
+  ]) {
+    const { result } = await enhanceWithResponse(provider, payload);
+    assert.equal(result.ok, false, provider);
+    assert.equal(result.code, 'truncated', provider);
+    assert.equal(result.enhanced, '', provider);
+    assert.ok(result.error);
+  }
+});
+
+test('enhancement accepts normal completions and preserves Anthropic thinking headroom', async () => {
+  const text = 'Fix the login redirect loop.';
+  for (const [provider, payload] of [
+    ['openai', { choices: [{ finish_reason: 'stop', message: { content: text } }] }],
+    ['openai-responses', { status: 'completed', output_text: text }],
+    ['openai-responses', { status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output_text: text }],
+    ['gemini', { candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }] }],
+    ['anthropic', { stop_reason: 'end_turn', content: [{ type: 'text', text }] }]
+  ]) {
+    const { result, body } = await enhanceWithResponse(provider, payload, { reasoningEffort: 'medium' });
+    assert.equal(result.ok, true, provider);
+    assert.equal(result.enhanced, text, provider);
+    if (provider === 'gemini') assert.equal(body.generationConfig.maxOutputTokens, 8192);
+    if (provider === 'anthropic') assert.equal(body.max_tokens, body.thinking.budget_tokens + 4096);
+  }
+});
+
+test('buildEnhancementMessages preserves long Chinese history, keeps the tail on UTF-8 byte overflow, honors options, and falls back on nullish limits', () => {
+  const longChinese = '请帮我排查登录重定向死循环并补充完整的单元测试覆盖。'.repeat(180);
+  assert.ok(longChinese.length >= 4000);
+  assert.ok(Buffer.byteLength(longChinese) >= 12000);
+  const zhRes = buildEnhancementMessages({
+    draft: '继续优化',
+    includeHistory: true,
+    recentTurns: [{ user: '上次问题', assistant: longChinese }]
+  });
+  assert.ok(JSON.parse(zhRes.prompt).recent_conversation.includes(longChinese));
+
+  // HTML-escaped '<' characters expand to 6 UTF-8 bytes each (\u003c), pushing serialized input past MAX_ENHANCE_INPUT_BYTES
+  const overflowing = `OLD_HEAD_MARKER ${'<'.repeat(62000)} NEW_TAIL_MARKER`;
+  const overflowRes = buildEnhancementMessages({
+    draft: 'refine',
+    includeHistory: true,
+    historyMaxChars: 64000,
+    recentTurns: [{ user: 'hi', assistant: overflowing }]
+  });
+  assert.ok(Buffer.byteLength(overflowRes.system) + Buffer.byteLength(overflowRes.prompt) <= MAX_ENHANCE_INPUT_BYTES);
+  const recent = JSON.parse(overflowRes.prompt).recent_conversation;
+  assert.ok(recent.startsWith('...'));
+  assert.ok(recent.includes('NEW_TAIL_MARKER'));
+  assert.equal(recent.includes('OLD_HEAD_MARKER'), false);
+
+  // Explicit historyMaxTurns, historyMaxChars, includeCode: false
+  const turns = Array.from({ length: 6 }, (_, i) => ({
+    user: `Turn ${i + 1}`,
+    assistant: i === 5 ? `Reply ${i + 1}\n\`\`\`js\nconst secretFn_${i} = 1;\n\`\`\`\n${'x'.repeat(1500)} FINAL_END` : `Reply ${i + 1}`
+  }));
+  const restricted = JSON.parse(buildEnhancementMessages({
+    draft: 'next',
+    includeHistory: true,
+    historyMaxTurns: 2,
+    historyMaxChars: 1200,
+    includeCode: false,
+    recentTurns: turns
+  }).prompt).recent_conversation;
+  assert.equal(restricted.includes('Turn 4'), false);
+  assert.equal(restricted.includes('secretFn_5'), false);
+  assert.ok(restricted.includes('[code block]'));
+  assert.ok(restricted.includes('FINAL_END'));
+  assert.ok(restricted.length <= 1200);
+
+  // null/undefined numeric limits fall back to defaults rather than clamping to 1 / 1000
+  const mediumTurns = Array.from({ length: 6 }, (_, i) => ({
+    user: `U${i + 1}`,
+    assistant: `A${i + 1} ${'m'.repeat(300)}`
+  }));
+  for (const [historyMaxTurns, historyMaxChars] of [[null, null], [undefined, undefined]]) {
+    const conv = JSON.parse(buildEnhancementMessages({
+      draft: 'next',
+      includeHistory: true,
+      historyMaxTurns,
+      historyMaxChars,
+      recentTurns: mediumTurns
+    }).prompt).recent_conversation;
+    assert.ok(conv.includes('U1') && conv.includes('U6'));
+    assert.ok(conv.length > 1500);
+  }
+});
+
+test('redactSensitiveText redacts CLI passwords and createPromptEnhancer redacts custom provider apiKey across draft, history, and rules', async t => {
+  const cliLine = [
+    'PGPASSWORD=pgSecret99 psql -h db.local',
+    'curl -sS -u alice:wonderSecret https://api.example.com',
+    'curl --user=bob:bobPass https://api.example.com',
+    'mysql -u root -pMySqlPass42 appdb',
+    'sshpass -p SshSecret77 ssh deploy@host'
+  ].join('\n');
+  const redacted = redactSensitiveText(cliLine);
+  for (const leaked of ['pgSecret99', 'alice:wonderSecret', 'bob:bobPass', 'MySqlPass42', 'SshSecret77']) {
+    assert.equal(redacted.includes(leaked), false, `must redact ${leaked}`);
+  }
+  assert.ok(redacted.includes('PGPASSWORD=[REDACTED]'));
+  assert.ok(redacted.includes('curl -sS -u [REDACTED]'));
+  assert.ok(redacted.includes('curl --user=[REDACTED]'));
+  assert.ok(redacted.includes('mysql -u root -p[REDACTED] appdb'));
+  assert.ok(redacted.includes('sshpass -p [REDACTED] ssh deploy@host'));
+  // Interactive mysql -p without inline password must not redact database name
+  assert.equal(redactSensitiveText('mysql -u root -p appdb'), 'mysql -u root -p appdb');
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-enhance-secret-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const customApiKey = 'custom-relay-credential-884422';
+  writeFileSync(join(dir, 'AGENTS.md'), `Never commit ${customApiKey} to git.\n`);
+
+  const outbound = [];
+  const enhancer = createPromptEnhancer();
+  const res = await enhancer.enhance({
+    draft: `Debug relay using ${customApiKey}`,
+    workspacePath: dir,
+    includeContext: true,
+    includeHistory: true,
+    recentTurns: [{ user: `Key was ${customApiKey}`, assistant: `Seen ${customApiKey}` }],
+    aiConfig: { provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', apiKey: customApiKey },
+    execFileFn: (_cmd, _args, _opts, cb) => cb(null, '## main\0'),
+    fetcher: async (_url, init) => {
+      outbound.push(String(init.body));
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Debug the relay configuration.' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+  });
+  assert.equal(res.ok, true);
+  assert.equal(outbound.length, 1);
+  assert.equal(outbound[0].includes(customApiKey), false, 'custom provider apiKey must be redacted from outbound enhancement payload');
+  const sentFields = JSON.parse(JSON.parse(outbound[0]).messages[1].content);
+  assert.ok(sentFields.user_draft.includes('[REDACTED]'));
+  assert.ok(sentFields.recent_conversation.includes('[REDACTED]'));
+  assert.ok(sentFields.project_rules.includes('[REDACTED]'));
 });
 
 test('draft references are described to the model without accepting malformed tokens or leaking secrets', () => {

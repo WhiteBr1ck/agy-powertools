@@ -1,4 +1,4 @@
-import { canonicalToolName, normalizeWakeConversationId, recordOwnerClaim } from '../lib/external-wakeup.mjs';
+import { canonicalToolName, normalizeWakeConversationId, recordOwnerClaim, steeringClaimPrompt } from '../lib/external-wakeup.mjs';
 
 function parseArgsObject(raw) {
   if (typeof raw === 'string') {
@@ -33,13 +33,15 @@ function recordClaimFromPayload(payload) {
   const conversationId = normalizeWakeConversationId(owner ?? process.env.ANTIGRAVITY_CONVERSATION_ID);
   if (!conversationId) return;
   const { toolName, args } = matched;
+  const action = typeof args.action === 'string' ? args.action.trim() : '';
+  if (toolName === 'external_worktree_action' && !['merge', 'discard'].includes(action)) return;
   recordOwnerClaim({
     conversationId,
     toolCallId: payload.toolCall?.id ?? payload.tool_call?.id ?? payload.toolCallId ?? payload.tool_call_id,
     toolName,
-    prompt: args.prompt,
+    prompt: toolName === 'external_steer_worker' ? steeringClaimPrompt(args.message, args.replyTo) : args.prompt,
     cwd: args.cwd,
-    role: args.role,
+    role: toolName === 'external_worktree_action' ? action : args.role,
     sessionId: args.sessionId,
     memberSessionIds: Array.isArray(args.members) ? args.members.map(member => member?.sessionId) : [],
     batchId: args.batchId

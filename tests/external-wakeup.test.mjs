@@ -7,7 +7,11 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveRuntime, runtimeRecords } from '../lib/runtime-control.mjs';
 import {
+  armAndDispatchQuestionWake,
+  buildQuestionWakeupEnvelope,
   buildSafeWakeupEnvelope,
+  buildSafeWakeupTitle,
+  canonicalToolName,
   claimBatchForDispatch,
   consumeOwnerClaim,
   createOrUpdateBatch,
@@ -17,17 +21,66 @@ import {
   hashPrompt,
   isAgentApiWakeAvailable,
   probeWakeupCapability,
+  defaultDataDir,
   readBatch,
   reconcileDeadWorkerBatches,
   recordBatchMemberResult,
   recordOwnerClaim,
   resolveVerifiedWakeOwner,
-  sendAgentApiWakeMessage
+  sendAgentApiWakeMessage,
+  steeringClaimPrompt
 } from '../lib/external-wakeup.mjs';
 import { createExternalAgentMcpServer } from '../scripts/external-agent-mcp.mjs';
+import { startRemoteWakeupSidecar } from '../scripts/external-wakeup-sidecar.mjs';
 
 const HOOK_SCRIPT = fileURLToPath(new URL('../scripts/external-worker-hook.mjs', import.meta.url));
 const PLUGIN_ROOT = fileURLToPath(new URL('../', import.meta.url));
+
+test('steer hook claims are bound to the session, message, reply ID and supplied call ID', t => {
+  const { dir: dataDir, clean } = makeTempDir();
+  t.after(clean);
+  const toolName = 'external_steer_worker';
+  const args = { sessionId: 'ext_worker1', message: 'Proceed', replyTo: 'q_1' };
+  const claim = { sessionId: args.sessionId, prompt: steeringClaimPrompt(args.message, args.replyTo) };
+  const hook = runHookProcess({ conversationId: 'conv-owner', toolCall: { name: toolName, id: 'call-1', args } }, dataDir);
+  assert.equal(hook.status, 0, hook.stderr);
+  assert.equal(consumeOwnerClaim({ dataDir, toolName, ...claim, toolCallId: 'call-1', sessionId: 'ext_other' }).verified, false);
+  assert.equal(consumeOwnerClaim({ dataDir, toolName, ...claim, toolCallId: 'call-2' }).verified, false);
+  assert.equal(consumeOwnerClaim({ dataDir, toolName, ...claim, prompt: steeringClaimPrompt('Different message', args.replyTo) }).verified, false);
+  assert.equal(consumeOwnerClaim({ dataDir, toolName, ...claim, prompt: steeringClaimPrompt(args.message, 'q_2') }).verified, false);
+  assert.equal(consumeOwnerClaim({ dataDir, toolName, ...claim, toolCallId: 'call-1' }).conversationId, 'conv-owner');
+
+  // The canonicalizer must accept the bare and namespaced steer names only.
+  assert.equal(canonicalToolName('external_steer_worker'), 'external_steer_worker');
+  assert.equal(canonicalToolName('mcp__agy-powertools_external__external_steer_worker'), 'external_steer_worker');
+  assert.equal(canonicalToolName('external_steer_worker_backup'), '');
+});
+
+test('question envelope keeps worker text and redacted options in bounded JSON', () => {
+  const envelope = buildQuestionWakeupEnvelope({
+    batchId: 'b'.repeat(128), sessionId: 's'.repeat(128), runId: 'r'.repeat(128),
+    questionId: 'q'.repeat(64), role: '<worker>', question: '<context> '.repeat(120),
+    options: ['<first>'.repeat(20), '<second>'.repeat(20), '<third>'.repeat(20)]
+  });
+  assert.ok(envelope.length <= 1200);
+  assert.doesNotMatch(envelope, /<\/?SYSTEM_MESSAGE>/);
+  const metadata = envelope.split('\n')[2];
+  assert.doesNotMatch(metadata, /[<>]/);
+  assert.match(JSON.parse(metadata).question, /^<context>/);
+  const sensitive = buildQuestionWakeupEnvelope({ question: 'password=private', options: ['Bearer my-private-token'] });
+  assert.doesNotMatch(sensitive, /password=private|my-private-token/);
+});
+
+test('question wake honors settings and cannot inherit an owner from a different run', async t => {
+  const { dir: dataDir, clean } = makeTempDir();
+  t.after(clean);
+  const args = { dataDir, sessionId: 'ext_worker1', runId: 'run_current', questionId: 'q_1', question: 'Proceed?' };
+  createOrUpdateBatch({ dataDir, batchId: 'batch_old', members: [{ sessionId: args.sessionId, runId: 'run_old' }],
+    ownerConversationId: 'conv-old', ownerVerified: true, notifyOnComplete: true });
+  assert.equal((await armAndDispatchQuestionWake(args)).reason, 'owner-unverified');
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ externalNativeWakeup: false }));
+  assert.equal((await armAndDispatchQuestionWake({ ...args, ownerVerified: true, ownerConversationId: 'conv-owner' })).reason, 'setting-disabled');
+});
 
 function makeTempDir(prefix = 'agy-wakeup-test-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -36,6 +89,87 @@ function makeTempDir(prefix = 'agy-wakeup-test-') {
     clean: () => rmSync(dir, { recursive: true, force: true })
   };
 }
+
+test('remote wakeup Sidecar advertises native push, accepts wake requests, and stops with its runtime record removed', async t => {
+  const { dir: dataDir, clean } = makeTempDir('agy-remote-wakeup-sidecar-');
+  t.after(clean);
+  const injectedPluginData = join(dataDir, 'plugin_data', 'agy-powertools-wakeup');
+  const env = {
+    ANTIGRAVITY_AGENTAPI_EXE: '/mock/antigravity',
+    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41234',
+    PLUGIN_DATA: injectedPluginData,
+    AGY_POWERTOOLS_DATA_DIR: dataDir
+  };
+  const received = [];
+  const close = await startRemoteWakeupSidecar({
+    env,
+    version: 'test-version',
+    externalWakeFn: async args => { received.push(args); return { ok: true, dispatched: true }; },
+    serveRuntimeFn: options => serveRuntime({ ...options, exit: () => {} })
+  });
+  const records = runtimeRecords(join(dataDir, 'runtime'));
+  assert.equal(records.length, 1);
+  assert.equal(existsSync(join(injectedPluginData, 'runtime')), false);
+  const capability = await probeWakeupCapability({ dataDir, env, pluginRoot: PLUGIN_ROOT });
+  assert.deepEqual(capability, {
+    nativePushAvailable: true,
+    via: 'sidecar',
+    sidecarAvailable: true,
+    preToolHookConfigured: capability.preToolHookConfigured
+  });
+  const wakeResponse = await fetch(`http://127.0.0.1:${records[0].port}/external-worker/wake`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${records[0].token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ batchId: 'batch_sidecar', generation: 2, wakeToken: 'w'.repeat(32) })
+  });
+  assert.equal(wakeResponse.status, 200);
+  assert.deepEqual(await wakeResponse.json(), { ok: true, dispatched: true });
+  assert.deepEqual(received, [{ batchId: 'batch_sidecar', generation: 2, wakeToken: 'w'.repeat(32), dataDir, env }]);
+  const stopResponse = await fetch(`http://127.0.0.1:${records[0].port}/stop`, {
+    method: 'POST', headers: { authorization: `Bearer ${records[0].token}` }
+  });
+  assert.equal(stopResponse.status, 200);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(existsSync(records[0].file), false);
+  await close();
+});
+
+test('AGY_POWERTOOLS_DATA_DIR takes precedence over Antigravity PLUGIN_DATA', async () => {
+  const priorAgy = process.env.AGY_POWERTOOLS_DATA_DIR;
+  const priorPlugin = process.env.PLUGIN_DATA;
+  const expected = '/tmp/agy-preferred-data';
+  process.env.AGY_POWERTOOLS_DATA_DIR = expected;
+  process.env.PLUGIN_DATA = '/tmp/agy-injected-plugin-data';
+  try {
+    assert.equal(defaultDataDir(), expected);
+    const { resolveDataDir } = await import('../scripts/external-agent-mcp.mjs');
+    assert.equal(resolveDataDir(), expected);
+  } finally {
+    if (priorAgy === undefined) delete process.env.AGY_POWERTOOLS_DATA_DIR;
+    else process.env.AGY_POWERTOOLS_DATA_DIR = priorAgy;
+    if (priorPlugin === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = priorPlugin;
+  }
+});
+
+test('remote wakeup Sidecar watchdog reconciles enabled external workers and stops on close', async t => {
+  const { dir: dataDir, clean } = makeTempDir('agy-remote-wakeup-watchdog-');
+  t.after(clean);
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
+  let calls = 0;
+  let continueCheck;
+  const close = await startRemoteWakeupSidecar({
+    dataDir,
+    reconcileIntervalMs: 5,
+    reconcileFn: async args => { calls += 1; continueCheck = args.canContinue; },
+    serveRuntimeFn: options => serveRuntime({ ...options, exit: () => {} })
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(calls >= 1);
+  assert.equal(continueCheck(), true);
+  await close();
+  assert.equal(continueCheck(), false);
+});
 
 function runHookProcess(payload, dataDir) {
   return spawnSync(process.execPath, [HOOK_SCRIPT], {
@@ -79,10 +213,20 @@ test('Issue #479: PreToolUse allows tools and records owners for Antigravity MCP
     assert.ok(Array.isArray(wakeHook?.PreToolUse) && wakeHook.PreToolUse.length === 1);
     // Antigravity anchors the entire matcher expression.
     const matcherRe = new RegExp(`^(?:${wakeHook.PreToolUse[0].matcher})$`);
-    for (const name of ['call_mcp_tool', 'mcp_tool', 'mcp__agy-powertools_external__external_worker_run', 'mcp_agy-powertools_external_external_worker_run', 'external_wait_workers']) {
+    for (const name of [
+      'call_mcp_tool',
+      'mcp_tool',
+      'mcp__agy-powertools_external__external_worker_run',
+      'mcp_agy-powertools_external_external_worker_run',
+      'external_wait_workers',
+      'external_stop_worker',
+      'external_worktree_action',
+      'external_steer_worker',
+      'mcp__agy-powertools_external__external_steer_worker'
+    ]) {
       assert.match(name, matcherRe);
     }
-    for (const name of ['run_command', 'mcp__other__read_file', 'external_worker_run_backup']) {
+    for (const name of ['run_command', 'mcp__other__read_file', 'external_worker_run_backup', 'external_steer_worker_backup']) {
       assert.doesNotMatch(name, matcherRe);
     }
     assert.equal(wakeHook.PreToolUse[0].hooks[0].command, 'node ./scripts/external-worker-hook.mjs');
@@ -310,19 +454,18 @@ test('End-to-end single-worker reactive wakeup via Sidecar /external-worker/wake
     return { stdout: 'ok', stderr: '' };
   };
 
-  const closeRuntime = await serveRuntime({
-    directory: runtimeDir,
+  const closeRuntime = await startRemoteWakeupSidecar({
+    dataDir,
+    runtimeDir,
     version: '2.21.0',
-    stop: async () => {},
-    health: async () => ({ healthy: true, externalWakeCapable: isAgentApiWakeAvailable(sidecarEnv) }),
-    onExternalWake: ({ batchId, generation, wakeToken }) => handleSidecarExternalWake({
+    env: sidecarEnv,
+    externalWakeFn: args => handleSidecarExternalWake({
+      ...args,
       dataDir,
-      batchId,
-      generation,
-      wakeToken,
       env: sidecarEnv,
       execFileFn: mockExecFile
-    })
+    }),
+    serveRuntimeFn: options => serveRuntime({ ...options, exit: () => {} })
   });
   t.after(async () => { await closeRuntime(); });
 
@@ -616,6 +759,247 @@ test('Multi-worker batch external_wait_workers: until="all" merges 3 workers int
   pending.get(anyLaunched[1].sessionId)({ ok: true, status: 'completed', sessionId: anyLaunched[1].sessionId, text: 'runner-up' });
   await flushWakes(mcp);
   assert.equal(wakes.length, 2);
+});
+
+test('Issue #722: external_wait_workers re-checks completion after the wake probe so a lost wakeup does not deadlock', async t => {
+  const tmp = makeTempDir('agy-wakeup-issue722-all-');
+  t.after(() => tmp.clean());
+  const dataDir = join(tmp.dir, 'data');
+  const runtimeDir = join(dataDir, 'runtime');
+  mkdirSync(runtimeDir, { recursive: true });
+
+  const wakes = [];
+  const sidecarEnv = {
+    ANTIGRAVITY_AGENTAPI_EXE: '/mock/bin/antigravity',
+    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41722'
+  };
+  const closeRuntime = await serveRuntime({
+    directory: runtimeDir,
+    version: '2.21.0',
+    stop: async () => {},
+    health: async () => ({ healthy: true, externalWakeCapable: true }),
+    onExternalWake: ({ batchId, generation, wakeToken }) => handleSidecarExternalWake({
+      dataDir,
+      batchId,
+      generation,
+      wakeToken,
+      env: sidecarEnv,
+      execFileFn: async (_exe, args) => {
+        wakes.push({ recipientId: args[4], envelope: args[5] });
+        return { stdout: '', stderr: '' };
+      }
+    })
+  });
+  t.after(async () => { await closeRuntime(); });
+
+  const pending = new Map();
+  const launches = [];
+  let healthIntercepted = false;
+  const fetchFn = async (url, options) => {
+    if (!healthIntercepted && String(url).endsWith('/health') && launches.length === 2) {
+      healthIntercepted = true;
+      for (const launch of launches) {
+        pending.get(launch.sessionId)({
+          ok: true,
+          status: 'completed',
+          sessionId: launch.sessionId,
+          text: `finished ${launch.sessionId}`
+        });
+      }
+      // Prove scheduleWakeEvaluation runs to completion while the coalesced batch is still absent.
+      await Promise.resolve();
+      await Promise.allSettled([...mcp.inFlightWakes]);
+      assert.equal(mcp.inFlightWakes.size, 0);
+      createOrUpdateBatch({
+        dataDir,
+        batchId: 'batch_issue722_auto',
+        members: [{ sessionId: launches[0].sessionId, runId: launches[0].runId }],
+        until: 'all',
+        ownerConversationId: 'conv-issue722',
+        ownerVerified: true,
+        notifyOnComplete: true,
+        autoSingleWorker: true
+      });
+    }
+    return fetch(url, options);
+  };
+  const mcp = createExternalAgentMcpServer({
+    dataDir,
+    runtimeDir,
+    env: { ANTIGRAVITY_CONVERSATION_ID: 'conv-issue722' },
+    pluginRoot: PLUGIN_ROOT,
+    fetchFn,
+    service: {
+      runWorker({ initialSessionId }) {
+        return new Promise(resolveJob => pending.set(initialSessionId, resolveJob));
+      }
+    }
+  });
+
+  for (const idx of [1, 2]) {
+    const launched = await callMcpTool(mcp, 'external_worker_run', {
+      prompt: `Issue 722 worker ${idx}`,
+      cwd: tmp.dir,
+      role: `Worker ${idx}`,
+      async: true,
+      notifyOnComplete: false
+    });
+    assert.equal(launched.payload.ok, true);
+    assert.equal(launched.payload.wakeArmed, false);
+    launches.push(launched.payload);
+  }
+  assert.equal(readBatch({ dataDir, batchId: 'batch_issue722_auto' }), null);
+
+  const waited = await callMcpTool(mcp, 'external_wait_workers', {
+    members: launches.map(launch => ({ sessionId: launch.sessionId, runId: launch.runId })),
+    until: 'all',
+    waitMs: 0
+  });
+  assert.equal(waited.isError, false);
+  assert.equal(waited.payload.ok, true);
+  assert.equal(waited.payload.ready, true);
+  assert.equal(waited.payload.wakeArmed, false);
+  assert.equal(waited.payload.wakeMode, 'completed');
+  assert.equal(waited.payload.wakeFallbackReason, '');
+  assert.equal(waited.payload.completedCount, 2);
+  assert.equal(waited.payload.pendingCount, 0);
+  assert.deepEqual(waited.payload.results.map(result => result.text).sort(), launches.map(launch => `finished ${launch.sessionId}`).sort());
+
+  const savedBatch = readBatch({ dataDir, batchId: waited.payload.batchId });
+  assert.equal(savedBatch.state, 'acked');
+  assert.notEqual(readBatch({ dataDir, batchId: 'batch_issue722_auto' }).state, 'armed');
+  await flushWakes(mcp);
+  assert.equal(wakes.length, 0);
+});
+
+test('Issue #722: pendingQuestion raised during the wake probe is surfaced for both pending and completed batches', async t => {
+  const tmp = makeTempDir('agy-wakeup-issue722-question-');
+  t.after(() => tmp.clean());
+  const dataDir = join(tmp.dir, 'data');
+  const runtimeDir = join(dataDir, 'runtime');
+  mkdirSync(runtimeDir, { recursive: true });
+
+  const sidecarEnv = {
+    ANTIGRAVITY_AGENTAPI_EXE: '/mock/bin/antigravity',
+    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41723'
+  };
+  const closeRuntime = await serveRuntime({
+    directory: runtimeDir,
+    version: '2.21.0',
+    stop: async () => {},
+    health: async () => ({ healthy: true, externalWakeCapable: true }),
+    onExternalWake: ({ batchId, generation, wakeToken }) => handleSidecarExternalWake({
+      dataDir,
+      batchId,
+      generation,
+      wakeToken,
+      env: sidecarEnv,
+      execFileFn: async () => ({ stdout: '', stderr: '' })
+    })
+  });
+  t.after(async () => { await closeRuntime(); });
+
+  const owner = { ANTIGRAVITY_CONVERSATION_ID: 'conv-issue722-question' };
+  const pending = new Map();
+  const liveWorkers = new Map();
+  const launches = [];
+  let onHealthProbe = null;
+  const fetchFn = async (url, options) => {
+    if (onHealthProbe && String(url).endsWith('/health')) {
+      const probe = onHealthProbe;
+      onHealthProbe = null;
+      await probe();
+    }
+    return fetch(url, options);
+  };
+  const mcp = createExternalAgentMcpServer({
+    dataDir,
+    runtimeDir,
+    env: owner,
+    pluginRoot: PLUGIN_ROOT,
+    fetchFn,
+    service: {
+      runWorker({ initialSessionId }) {
+        return new Promise(resolveJob => pending.set(initialSessionId, resolveJob));
+      },
+      getWorkerStatus({ sessionId }) {
+        const worker = liveWorkers.get(sessionId);
+        return worker ? { found: true, worker } : { found: false };
+      }
+    }
+  });
+
+  for (const idx of [1, 2]) {
+    const launched = await callMcpTool(mcp, 'external_worker_run', {
+      prompt: `Question worker ${idx}`,
+      cwd: tmp.dir,
+      role: `Worker ${idx}`,
+      async: true,
+      notifyOnComplete: true
+    });
+    assert.equal(launched.payload.ok, true);
+    assert.equal(launched.payload.wakeArmed, true);
+    launches.push(launched.payload);
+    liveWorkers.set(launched.payload.sessionId, {
+      sessionId: launched.payload.sessionId,
+      runId: launched.payload.runId,
+      parentConversationId: owner.ANTIGRAVITY_CONVERSATION_ID,
+      role: `Worker ${idx}`,
+      status: 'running',
+      phase: 'running',
+      pendingQuestion: null
+    });
+  }
+  const questionPrompt = 'A worker needs your input. Reply with external_steer_worker using its sessionId and the pending question ID as replyTo.';
+  const pendingQuestion = {
+    id: 'q_issue722',
+    question: 'Proceed with the migration?',
+    options: ['Yes', 'No'],
+    createdAt: 1_700_000_000_000
+  };
+
+  // 2a: until="all" with a worker still running and asking a question during the probe.
+  onHealthProbe = async () => {
+    liveWorkers.get(launches[0].sessionId).pendingQuestion = pendingQuestion;
+    await Promise.resolve();
+  };
+  const pendingWait = await callMcpTool(mcp, 'external_wait_workers', {
+    members: launches.map(launch => ({ sessionId: launch.sessionId, runId: launch.runId })),
+    until: 'all',
+    waitMs: 0
+  });
+  assert.equal(pendingWait.payload.ok, true);
+  assert.equal(pendingWait.payload.ready, false);
+  assert.equal(pendingWait.payload.pending[0].pendingQuestion?.id, pendingQuestion.id);
+  assert.ok(pendingWait.payload.message.includes(questionPrompt));
+  liveWorkers.get(launches[0].sessionId).pendingQuestion = null;
+
+  // 2b: until="any" where worker 1 completes and worker 2 asks a question during the probe.
+  onHealthProbe = async () => {
+    pending.get(launches[0].sessionId)({
+      ok: true,
+      status: 'completed',
+      sessionId: launches[0].sessionId,
+      text: 'first finished'
+    });
+    liveWorkers.get(launches[1].sessionId).pendingQuestion = pendingQuestion;
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const completedWait = await callMcpTool(mcp, 'external_wait_workers', {
+    members: launches.map(launch => ({ sessionId: launch.sessionId, runId: launch.runId })),
+    until: 'any',
+    waitMs: 0
+  });
+  assert.equal(completedWait.payload.ok, true);
+  assert.equal(completedWait.payload.ready, true);
+  assert.equal(completedWait.payload.wakeArmed, false);
+  assert.equal(completedWait.payload.wakeMode, 'completed');
+  assert.equal(completedWait.payload.completedCount, 1);
+  assert.equal(completedWait.payload.pendingCount, 1);
+  assert.equal(completedWait.payload.pending[0].pendingQuestion?.id, pendingQuestion.id);
+  assert.ok(completedWait.payload.message.includes(questionPrompt));
+  assert.equal(readBatch({ dataDir, batchId: completedWait.payload.batchId }).state, 'acked');
 });
 
 test('Anti-duplicate guard: parent collecting result via waitOnly: true before wake marks batch acked with zero redundant push', async t => {
@@ -1143,7 +1527,7 @@ test('reconcileDeadWorkerBatches records a dead host as stale and fires exactly 
   assert.equal(armed.state, 'armed');
 
   const wakes = [];
-  const env = { ANTIGRAVITY_AGENTAPI_EXE: process.execPath, ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41500' };
+  const env = { ANTIGRAVITY_AGENTAPI_EXE: '/mock/bin/antigravity', ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41500' };
   const execFileFn = async (_exe, args) => {
     wakes.push({ recipientId: args[4], title: args[3], envelope: args[5] });
     return { stdout: '', stderr: '' };
@@ -1165,10 +1549,10 @@ test('reconcileDeadWorkerBatches records a dead host as stale and fires exactly 
   assert.equal(readLiveStatusFixture(dataDir, sessionId).status, 'running');
   assert.equal(readSessionFixture(dataDir, sessionId).status, 'running');
 
-  // Exactly one wakeup carrying a `stale` ready entry.
+  // Exactly one wakeup carrying a `stale` ready entry plus a recovery hint.
   assert.equal(wakes.length, 1);
   assert.equal(wakes[0].recipientId, 'conv-dead-wake');
-  assert.equal(wakes[0].title, 'External Worker Ready');
+  assert.equal(wakes[0].title, 'External Worker Stale');
   const metadata = JSON.parse(wakes[0].envelope.split('\n').find(line => line.startsWith('{')));
   assert.equal(metadata.batchId, 'batch_dead_host');
   assert.equal(metadata.until, 'all');
@@ -1215,7 +1599,7 @@ test('reconcileDeadWorkerBatches skips live and unverifiable hosts', async t => 
   });
 
   const wakes = [];
-  const env = { ANTIGRAVITY_AGENTAPI_EXE: process.execPath, ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41501' };
+  const env = { ANTIGRAVITY_AGENTAPI_EXE: '/mock/bin/antigravity', ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41501' };
   const execFileFn = async (_exe, args) => { wakes.push(args); return { stdout: '', stderr: '' }; };
 
   // Every pid reports alive -> nothing reconciled, nothing dispatched.
@@ -1323,7 +1707,7 @@ test('reconcileDeadWorkerBatches does not treat a newer run as the pinned batch 
     ownerVerified: true,
     notifyOnComplete: true
   });
-  const env = { ANTIGRAVITY_AGENTAPI_EXE: process.execPath, ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41502' };
+  const env = { ANTIGRAVITY_AGENTAPI_EXE: '/mock/bin/antigravity', ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41502' };
   const wakes = [];
   const result = await reconcileDeadWorkerBatches({
     dataDir,
@@ -1384,7 +1768,7 @@ test('watchdog skips a replacement run and retries only a wake that could not st
   assert.equal(readBatch({ dataDir, batchId }).state, 'sent');
 });
 
-test('batch member results and dispatch claims preserve the stale status', t => {
+test('batch member results, dispatch claims, and stale wakeup titles stay explicit', t => {
   const tmp = makeTempDir('agy-wakeup-record-');
   t.after(() => tmp.clean());
   const dataDir = join(tmp.dir, 'data');
@@ -1435,7 +1819,17 @@ test('batch member results and dispatch claims preserve the stale status', t => 
     'batch-not-armed'
   );
 
-  assert.deepEqual(claim.ready.map(entry => [entry.sessionId, entry.status]), [['ext_record_1', 'stale']]);
+  assert.equal(buildSafeWakeupTitle({ ready: [{ sessionId: 'ext_record_1', status: 'stale' }], pendingCount: 0 }), 'External Worker Stale');
+  assert.equal(buildSafeWakeupTitle({ ready: [{ sessionId: 'a1', status: 'completed' }], pendingCount: 0 }), 'External Worker Ready');
+  assert.equal(buildSafeWakeupTitle({ ready: [{ sessionId: 'a1', status: 'stale' }, { sessionId: 'a2', status: 'completed' }], pendingCount: 0 }), 'External Workers Ready (2)');
+  assert.match(
+    buildSafeWakeupEnvelope({ batchId: 'batch_record', generation: 1, until: 'all', pendingCount: 0, ready: [{ sessionId: 'ext_record_1', status: 'stale' }] }),
+    /external_worker_run\(\{ sessionId: "ext_record_1"/
+  );
+  assert.doesNotMatch(
+    buildSafeWakeupEnvelope({ batchId: 'batch_record', generation: 1, until: 'all', pendingCount: 0, ready: [{ sessionId: 'a1', status: 'completed' }] }),
+    /stale worker host exited/i
+  );
 });
 
 test('the Sidecar watchdog wires a non-blocking 15s dead-worker batch sweep that stops on shutdown', () => {

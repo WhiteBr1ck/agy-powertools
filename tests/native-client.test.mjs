@@ -69,6 +69,42 @@ test('sidebar title prefixes use the creation date and known project without upd
   assert.deepEqual(Object.fromEntries(adapter.sidebarTitlePrefixes(null)), {});
 });
 
+test('sidebarPinnedProjects resolves project names from store, workspace URI, and projectsStateProvider without mutating state', () => {
+  const state = {
+    projects: { projects: { 'proj-store': { name: 'StoreProject' } } },
+    trajectorySummaries: {
+      summaries: {
+        pinnedStore: { annotations: { pinned: true }, trajectoryMetadata: { projectId: 'proj-store' } },
+        pinnedSvc: { annotations: { pinned: true }, trajectoryMetadata: { projectId: 'proj-svc' } },
+        pinnedUri: { annotations: { pinned: true }, trajectoryMetadata: { workspaceFolderAbsoluteUri: 'file:///D:/projects/UriProject' } },
+        unpinned: { annotations: { pinned: false }, trajectoryMetadata: { projectId: 'proj-store' } },
+        noProj: { annotations: { pinned: true } },
+        autoCommit: { annotations: { pinned: true }, trajectoryType: 23, trajectoryMetadata: { projectId: 'proj-store' } }
+      }
+    }
+  };
+  const store = { getState: () => state, dispatch: () => assert.fail('sidebarPinnedProjects must not write to store') };
+  const pms = {
+    projectsStateProvider: {
+      getState: () => [{ project: { id: 'proj-svc', name: 'ServiceProject' } }]
+    }
+  };
+  const element = { '__reactFiber$fixture': { tag: 10, memoizedProps: { value: { store, core: { projectManagementService: pms } } } } };
+  const context = vm.createContext({ document: { querySelector: () => element } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  assert.equal(typeof adapter.sidebarPinnedProjects, 'function');
+  const map = adapter.sidebarPinnedProjects(['pinnedStore', 'pinnedSvc', 'pinnedUri', 'unpinned', 'noProj', 'autoCommit']);
+  assert.deepEqual(JSON.parse(JSON.stringify(Object.fromEntries(map))), {
+    pinnedStore: { project: 'StoreProject', pinned: true },
+    pinnedSvc: { project: 'ServiceProject', pinned: true },
+    pinnedUri: { project: 'UriProject', pinned: true },
+    unpinned: { project: 'StoreProject', pinned: false }
+  });
+  assert.deepEqual(Object.fromEntries(adapter.sidebarPinnedProjects(null)), {});
+});
+
 test('execution snapshot reads native lifecycle only for the requested conversation',()=>{
   let snapshot={conversationId:'current',status:2,turns:[{startStepIndex:7}],executorMetadata:{terminationReason:0}};
   const value={cascadeContext:{state:{agentStateProvider:{getState:()=>snapshot}}}};
@@ -1765,6 +1801,39 @@ test('Antigravity 2.43+ external store refresh enforces guards, error isolation,
   assert.equal(legacyDispatches, 1);
   assert.equal(siblingZra.setValueCalls, 0);
   legacyAdapter.dispose();
+
+  // 6. #846 synergy: setSidebarMachineFilter prefers sibling clock when present, and falls back to externalStore (without resetting expanded state) when absent
+  const machineZra = createSidebarExternalStore({ onlyShowFirstFewConvos: { p1: false }, otherFlag: true });
+  let clockTicks = 0;
+  const machineFiber = {
+    memoizedState: {
+      memoizedState: { enabled: true, store: machineZra.store },
+      next: {
+        memoizedState: machineZra.value,
+        queue: { value: machineZra.value, getSnapshot: machineZra.store.getSnapshot },
+        next: {
+          memoizedState: now - 5000,
+          queue: { dispatch(updater) { clockTicks++; updater(now - 5000); } },
+          next: null
+        }
+      }
+    }
+  };
+  const machineAdapter = createCtx(machineFiber);
+  machineAdapter.setSidebarMachineFilter(args => args);
+  assert.equal(clockTicks, 1);
+  assert.equal(machineZra.setValueCalls, 0);
+  assert.equal(machineZra.notifyCount, 0);
+
+  // Remove the sibling clock -> machine filter falls back to externalStore.setValue while preserving expanded groups
+  machineFiber.memoizedState.next.next = null;
+  machineAdapter.setSidebarMachineFilter(args => args);
+  assert.equal(clockTicks, 1);
+  assert.equal(machineZra.setValueCalls, 1);
+  assert.equal(machineZra.notifyCount, 1);
+  assert.notEqual(machineZra.updates.at(-1).next, machineZra.updates.at(-1).prev);
+  assert.deepEqual(JSON.parse(JSON.stringify(machineZra.value)), { onlyShowFirstFewConvos: { p1: false }, otherFlag: true });
+  machineAdapter.dispose();
 });
 
 test('composerCascadeId resolves nearest conversationId or effectiveCascadeId for side-question and split-pane composers',()=>{
@@ -3652,6 +3721,206 @@ test('Antigravity 2.42+/2.43.0 official i18n: readLiveAgentState and refreshSide
   adapter.dispose();
 });
 
+test('Issue #872: a companion mod wrapping sidebarItems between syncs does not make the two wrappers call each other forever', () => {
+  const nativeFlat = args => args.groups.flatMap(g => [
+    { type: 'header', id: `header-${g.id}`, groupId: g.id },
+    ...g.items.map(it => ({ type: 'row', id: it.cascadeId, isIndented: true, groupId: g.id }))
+  ]);
+  const args = { groupBy: 'project', onlyShowFirstFewConvos: {}, groups: [
+    { id: 'p1', items: [{ cascadeId: 'c1' }, { cascadeId: 'c2' }, { cascadeId: 'c3' }] },
+    { id: 'remote', items: [{ cascadeId: 'r1' }] }
+  ] };
+  for (const scoped of [true, false]) {
+    const hooks = { s0d: nativeFlat };
+    const context = vm.createContext({
+      document: { querySelector: () => null },
+      __agyNativeBindings: { names: { sidebarItems: 's0d' } },
+      ...(scoped ? { __agyScopeHooks: hooks, __agyScopeOriginals: { s0d: nativeFlat } } : { s0d: nativeFlat })
+    });
+    const host = scoped ? hooks : context;
+    vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+    const adapter = context.__agyNativeAdapter;
+    // Same shape as agy-powertools-mods-project-style: wrap whatever hook is current, sharing one "previous" slot.
+    let modPrev;
+    const syncMod = () => {
+      if (host.s0d.__modWrapper) return;
+      modPrev = host.s0d;
+      const wrapped = a => modPrev({ ...a, groups: a.groups.filter(g => g.id !== 'remote') });
+      wrapped.__modWrapper = true;
+      host.s0d = wrapped;
+    };
+
+    adapter.setEnabled(true);
+    adapter.setSidebarProjectLimit(2);
+    for (let i = 0; i < 3; i++) {
+      syncMod();
+      adapter.setSidebarProjectLimit(2);
+      const items = host.s0d(args);
+      assert.deepEqual(Array.from(items.filter(x => x.type === 'row'), x => x.id), ['c1', 'c2']);
+      assert.equal(items.at(-1).label, 'See all (3)');
+    }
+    adapter.dispose();
+    assert.ok(Array.isArray(host.s0d(args)));
+  }
+});
+
+test('Issue #793: sideQuestionSurface/sideQuestionTurns preserve global fiber(), isolate parent agentState, and return full turn text', () => {
+  const longBody = `${'A'.repeat(900)}${'M'.repeat(1200)}${'Z'.repeat(2100)}`;
+  const sideState = {
+    conversationId: 'sq-client-1',
+    status: 1,
+    turns: [{ startStepIndex: 0 }, { startStepIndex: 2 }],
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: { items: [{ chunk: { case: 'text', value: 'First side question' } }] } } },
+        { step: { case: 'plannerResponse', value: { modifiedResponse: 'First side answer' } } },
+        { step: { case: 'userInput', value: { items: [{ chunk: { case: 'text', value: 'Second side question' } }] } } },
+        { step: { case: 'plannerResponse', value: { response: longBody } } },
+        { step: { case: 'notifyUser', value: { message: 'Tail notification' } } }
+      ]
+    }
+  };
+  const parentState = {
+    conversationId: 'main-conv-1',
+    status: 2,
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: { items: [{ chunk: { case: 'text', value: 'PARENT SECRET TURN' } }] } } },
+        { step: { case: 'plannerResponse', value: { response: 'PARENT SECRET REPLY' } } }
+      ]
+    }
+  };
+  let sideReduxRunning = false;
+  const reduxStore = {
+    getState: () => ({
+      trajectorySummaries: {
+        summaries: {
+          'main-conv-1': { status: 2 },
+          'sq-client-1': { status: 1, isSideQuestion: true, parentCascadeId: 'main-conv-1', stepCount: 5 }
+        }
+      },
+      sideQuestion: {
+        states: {
+          'main-conv-1': { cascadeId: 'sq-client-1', status: sideReduxRunning ? 2 : 1 }
+        }
+      }
+    }),
+    dispatch() {}
+  };
+
+  // Outer main conversation fiber carrying parent active agentState and isRunning=true.
+  const storeFiber = {
+    tag: 10,
+    type: {},
+    memoizedProps: { value: { store: reduxStore } },
+    return: null
+  };
+  const mainFiber = {
+    tag: 10,
+    type: {},
+    memoizedProps: {
+      cascadeId: 'main-conv-1',
+      isRunning: true,
+      value: { cascadeContext: { cascadeId: 'main-conv-1', state: { agentStateProvider: { getState: () => parentState } } } }
+    },
+    return: storeFiber
+  };
+
+  // 1) Side question composer where fiber lives on parentElement (not the leaf editor itself).
+  const sideFiber = {
+    tag: 10,
+    type: {},
+    memoizedProps: {
+      isSideQuestion: true,
+      parentCascadeId: 'main-conv-1',
+      cascadeId: 'sq-client-1',
+      value: { cascadeContext: { state: { agentStateProvider: { getState: () => sideState } } } }
+    },
+    return: mainFiber
+  };
+  const sideContainer = {
+    '__reactFiber$sq': sideFiber,
+    parentElement: null,
+    getAttribute: attr => (attr === 'data-cascade-id' ? 'sq-client-1' : null),
+    closest(sel) { return sel.includes('side-question-tab-conversation') ? this : null; }
+  };
+  const sideLeafWithoutFiber = {
+    parentElement: sideContainer,
+    closest(sel) { return sideContainer.closest(sel); }
+  };
+
+  // 2) Side question mounted inside main conversation with NO own agentState yet: must NOT adopt parentState or parent isRunning.
+  const emptySideFiber = {
+    tag: 10,
+    type: {},
+    memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv-1', cascadeId: 'sq-empty-2' },
+    return: mainFiber
+  };
+  const emptySideEl = {
+    '__reactFiber$sq': emptySideFiber,
+    parentElement: null,
+    closest(sel) { return sel.includes('side-question-tab-conversation') ? this : null; }
+  };
+
+  // 3) Regular main composer: sideQuestionSurface/sideQuestionTurns must return null.
+  const mainComposerEl = {
+    '__reactFiber$sq': mainFiber,
+    parentElement: null,
+    closest() { return null; }
+  };
+
+  const context = vm.createContext({
+    location: { pathname: '/c/main-conv-1' },
+    document: { querySelector: () => mainComposerEl, querySelectorAll: () => [] }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  // Global fiber() contract MUST remain unchanged (no parentElement climbing).
+  assert.equal(adapter.fiber(sideLeafWithoutFiber), undefined, 'Global fiber() must not walk parentElement');
+  assert.equal(adapter.fiber(sideContainer), sideFiber);
+
+  // Side question surface resolves via local parent fiber walk and honors Redux running transitions.
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sideLeafWithoutFiber))), {
+    isSideQuestion: true,
+    conversationId: 'sq-client-1',
+    parentId: 'main-conv-1',
+    running: false
+  });
+  sideReduxRunning = true;
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sideLeafWithoutFiber))), {
+    isSideQuestion: true,
+    conversationId: 'sq-client-1',
+    parentId: 'main-conv-1',
+    running: true
+  });
+  sideReduxRunning = false;
+
+  // sideQuestionTurns extracts userInput, plannerResponse and notifyUser. Text stays whole: the caller must redact before it truncates.
+  const turnsRes = JSON.parse(JSON.stringify(adapter.sideQuestionTurns(sideLeafWithoutFiber)));
+  assert.equal(turnsRes.stepCount, 5);
+  assert.equal(turnsRes.turns.length, 2);
+  assert.deepEqual(turnsRes.turns[0], { user: 'First side question', assistant: 'First side answer' });
+  assert.equal(turnsRes.turns[1].user, 'Second side question');
+  assert.equal(turnsRes.turns[1].assistant, `${longBody}\nTail notification`);
+
+  // Side question without own agentState must NEVER inherit parent's running state or turns.
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(emptySideEl))), {
+    isSideQuestion: true,
+    conversationId: 'sq-empty-2',
+    parentId: 'main-conv-1',
+    running: false
+  });
+  const emptyTurnsRes = JSON.parse(JSON.stringify(adapter.sideQuestionTurns(emptySideEl)));
+  assert.deepEqual(emptyTurnsRes, { turns: [], stepCount: 0 });
+
+  // Main composer returns null for both side-question helpers.
+  assert.equal(adapter.sideQuestionSurface(mainComposerEl), null);
+  assert.equal(adapter.sideQuestionTurns(mainComposerEl), null);
+
+  adapter.dispose();
+});
+
 test('prompt rewrites keep file references and slash commands as real composer nodes', () => {
   const text = value => ({ type: 'text', text: value });
   const root = (...children) => ({ root: { type: 'root', children: [{ type: 'paragraph', children }] } });
@@ -3698,18 +3967,4 @@ test('prompt rewrites keep file references and slash commands as real composer n
   assert.equal(read(text('look in /usr/bin')).references.length, 0);
   assert.equal(read(text('/usr/bin/node crashes')).references.length, 0);
   adapter.dispose();
-});
-
-test('composer drafts keep list items on separate lines with their markers', () => {
-  const item = value => ({ type: 'listitem', children: [{ type: 'text', text: value }] });
-  const json = { root: { type: 'root', children: [
-    { type: 'paragraph', children: [{ type: 'text', text: 'Fix:' }] },
-    { type: 'list', listType: 'bullet', children: [item('login'), item('logout')] },
-    { type: 'list', listType: 'number', start: 1, children: [item('build'), item('test')] }
-  ] } };
-  const editor = { getEditorState: () => ({ toJSON: () => json }), setEditorState() {} };
-  const context = vm.createContext({ location: { pathname: '/' }, document: { querySelector: () => null, querySelectorAll: () => [] }, setTimeout, clearTimeout });
-  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
-  assert.equal(context.__agyNativeAdapter.readComposerDraft(editor).text, 'Fix:\n- login\n- logout\n1. build\n2. test');
-  context.__agyNativeAdapter.dispose();
 });

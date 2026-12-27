@@ -883,7 +883,7 @@ test('Issue #845: native-ui skips rc~ pointerdown/navigation prefetch and fetche
   assert.equal(fetchCalls.includes(otherRc), false);
 });
 
-test('Issue #845: scrolling back in a remote conversation releases the plugin read', async () => {
+test('Issue #845: scrolling back in a remote conversation releases the plugin read, and the setting turns it off', async () => {
   const streams = [], handlers = {};
   const nativeState = {
     conversationId: RC_ID, status: 2,
@@ -932,6 +932,11 @@ test('Issue #845: scrolling back in a remote conversation releases the plugin re
   adapter.ensureRemoteTrajectory(RC_ID);
   assert.equal(streams.length, 2);
 
+  adapter.setRemoteConversationStats(false);
+  assert.equal(streams[1].disposed, true);
+  assert.equal(adapter.ensureRemoteTrajectory(RC_ID), null);
+  assert.equal(await adapter.fetchRemoteTrajectory(RC_SUB_ID), null);
+  assert.equal(streams.length, 2);
   adapter.dispose();
   assert.equal(handlers.scroll, undefined);
 });

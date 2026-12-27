@@ -1,10 +1,19 @@
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createExternalAgentService } from '../lib/external-agent.mjs';
-import { estimateContextTokens, isContextOverflow } from '../lib/external-compaction.mjs';
+import {
+  createContextProjection,
+  estimateContextTokens,
+  estimateMessageTokens,
+  IMAGE_TOKEN_ESTIMATE,
+  isContextOverflow,
+  pruneImageAttachments,
+  stripImageData
+} from '../lib/external-compaction.mjs';
 
 const id = 'ext_compactiontest1234';
 const target = 'fixture::gpt-6-test';
@@ -392,11 +401,17 @@ test('OpenAI compaction retries an unsupported output field once on the wire', a
   assert.equal(result.ok, true, result.error);
   assert.ok(summaryRequests.length >= 2);
   assert.equal(summaryRequests.length % 2, 0);
-  for (let i = 0; i < summaryRequests.length; i += 2) {
-    const { max_completion_tokens: cap, ...original } = summaryRequests[i];
-    assert.ok(cap > 0);
-    assert.deepEqual(summaryRequests[i + 1], { ...original, max_tokens: cap });
+  // Concurrent chunks can interleave. Match each fallback to one earlier probe.
+  const pending = [];
+  for (const { max_completion_tokens: cap, ...request } of summaryRequests) {
+    if (cap > 0) pending.push({ ...request, max_tokens: cap });
+    else {
+      const index = pending.findIndex(original => isDeepStrictEqual(original, request));
+      assert.ok(index >= 0);
+      pending.splice(index, 1);
+    }
   }
+  assert.deepEqual(pending, []);
 });
 
 test('compaction merge clips at complete UTF-8 code points', async t => {
@@ -603,8 +618,84 @@ test('compaction remembers expanded budget across chunks and packs consecutive s
   assert.ok(uniqueRanges.has('Messages [1,15)'), `Expected packed small groups [1,15), got: ${[...uniqueRanges].join(', ')}`);
 });
 
+test('image attachments are charged a fixed multimodal budget and never leak base64 into estimates, hashes or summarization prompts', async t => {
+  // A 1MB base64 blob would otherwise be counted as ~200k text tokens.
+  const base64 = Buffer.alloc(768 * 1024, 0x41).toString('base64');
+  assert.ok(base64.length > 1_000_000, 'fixture must be large enough to prove base64 is excluded');
+
+  const imageMsg = {
+    role: 'tool',
+    name: 'read_file',
+    toolCallId: 'call_img',
+    content: JSON.stringify({ ok: true, path: 'shot.png', isImage: true, mimeType: 'image/png', bytes: 42 }),
+    images: [{ mimeType: 'image/png', data: base64, path: 'shot.png', bytes: 42 }]
+  };
+  const textOnlyMsg = { ...imageMsg };
+  delete textOnlyMsg.images;
+
+  const textEstimate = estimateMessageTokens(textOnlyMsg);
+  const imageEstimate = estimateMessageTokens(imageMsg);
+  assert.equal(imageEstimate, textEstimate + IMAGE_TOKEN_ESTIMATE);
+  assert.ok(imageEstimate < 2_000, `image message must stay cheap, got ${imageEstimate}`);
+
+  // Metadata-only attachments (already pruned) pay no image budget, only their tiny labels.
+  const metadataOnly = { ...imageMsg, images: [{ mimeType: 'image/png', path: 'shot.png', bytes: 42 }] };
+  const metadataEstimate = estimateMessageTokens(metadataOnly);
+  assert.ok(metadataEstimate < textEstimate + 100, `pruned metadata must stay near text cost, got ${metadataEstimate}`);
+  assert.ok(imageEstimate - metadataEstimate > IMAGE_TOKEN_ESTIMATE * 0.9);
+
+  // stripImageData keeps metadata and drops payload; pruneImageAttachments bounds growth.
+  const stripped = stripImageData([imageMsg]);
+  assert.deepEqual(stripped[0].images, [{ mimeType: 'image/png', path: 'shot.png', bytes: 42 }]);
+  assert.doesNotMatch(JSON.stringify(stripped), new RegExp(base64.slice(0, 32)));
+
+  const many = Array.from({ length: 6 }, (_, i) => ({
+    role: 'tool',
+    name: 'read_file',
+    toolCallId: `call_${i}`,
+    content: JSON.stringify({ ok: true, path: `shot-${i}.png`, isImage: true }),
+    images: [{ mimeType: 'image/png', data: `data-${i}`, path: `shot-${i}.png`, bytes: 10 }]
+  }));
+  assert.equal(pruneImageAttachments(many, 2), 4);
+  assert.deepEqual(many.map(m => (m.images?.[0]?.data ? 'live' : 'meta')), ['meta', 'meta', 'meta', 'meta', 'live', 'live']);
+
+  // End-to-end: compaction summary prompts never contain the raw base64 payload.
+  // The image group is one of the last two groups, so it stays pinned/live while
+  // the older text groups are eligible for compaction summarization.
+  const messages = [
+    user('First task'),
+    ...group([call('old-large', 'old')], 'x'.repeat(40_000)),
+    ...group([call('recent-1', 'r1')], 'Recent evidence'),
+    { role: 'assistant', content: '', toolCalls: [call('call_img', 'shot.png')] },
+    imageMsg,
+    ...group([call('recent-2', 'r2')], 'More recent evidence')
+  ];
+  const summaryPrompts = [];
+  let wireBodies = [];
+  const f = fixture(t, {
+    messages,
+    summarizeFn: async req => {
+      summaryPrompts.push(req.prompt);
+      return { text: 'Goal: reviewed screenshots. Next: verify.', usage: { inputTokens: 40, outputTokens: 10 } };
+    },
+    fetcher: async (_url, init) => {
+      wireBodies.push(init.body);
+      return Response.json(answer('openai'));
+    }
+  });
+  const result = await f.run({ contextWindow: 6_000, maxSteps: 1 });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(summaryPrompts.length > 0, 'compaction must have summarized history');
+  const needle = base64.slice(0, 32);
+  for (const prompt of summaryPrompts) {
+    assert.equal(prompt.includes(needle), false, 'summarization prompt must not contain raw base64');
+  }
+  // The live main request still carries the image as an image_url block.
+  assert.ok(wireBodies.length > 0);
+  assert.match(wireBodies[wireBodies.length - 1], /data:image\/png;base64,/);
+});
+
 test('estimate-only window falls back cleanly on non-cancellation proactive compaction failure while still propagating cancellation', async () => {
-  const { createContextProjection } = await import('../lib/external-compaction.mjs');
   const messages = [
     user('First task'),
     ...group([call('old-1', 'old')], 'x'.repeat(280_000)),
@@ -665,6 +756,7 @@ test('compaction chunk retries transient HTTP 503 and socket hang up, then keeps
     ...group([call('old-b', 'b')], 'B'.repeat(9000)),
     ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2'),
     { role: 'assistant', content: 'Wrap up' }];
+  const progress = [];
   let summaryRequests = 0;
   let transientResponses = 0;
   const f = fixture(t, { messages, fetcher: async (_url, init) => {
@@ -685,12 +777,13 @@ test('compaction chunk retries transient HTTP 503 and socket hang up, then keeps
     const note = prompt.includes('A'.repeat(50)) ? 'note-alpha' : 'note-beta';
     return Response.json({ choices: [{ message: { content: note } }] });
   } });
-  const result = await f.run({ contextWindow: 4000, maxSteps: 1 });
+  const result = await f.run({ contextWindow: 4000, maxSteps: 1, onProgress: p => progress.push(p) });
   assert.equal(result.ok, true, result.error);
   assert.equal(transientResponses, 2);
   // Both chunks still reach the summary, so the retried request replaced no prior notes.
   assert.match(f.read().workingContext.summary, /note-alpha/);
   assert.match(f.read().workingContext.summary, /note-beta/);
+  assert.ok(progress.some(p => p.phase === 'compacting' && /transient error, retrying \(2\/3\)/.test(p.detail || '')));
 });
 
 test('compaction summarizes with a lighter reasoning effort while the main turn keeps the requested one', async t => {
@@ -837,7 +930,6 @@ test('compaction uses a separate first-byte and idle timeout so a stalled attemp
 });
 
 test('non-estimate window falls back on proactive compaction failure only until the input budget is reached', async () => {
-  const { createContextProjection } = await import('../lib/external-compaction.mjs');
   const groupAt = (name, len) => group([call(`${name}-old`, 'old')], 'x'.repeat(len));
   const messages = [user('First task'), ...groupAt('first', 78_000),
     ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2'),
@@ -988,4 +1080,144 @@ test('heuristic compaction fallback restores thinking before a non-streaming tur
   const result = await f.run({ maxSteps: 1, onProgress: p => phases.push(p.phase) });
   assert.equal(result.ok, true, result.error);
   assert.deepEqual(f.read().compactions, []);
+});
+
+function projectionOptions(overrides = {}) {
+  return {
+    model: 'large', protocol: 'openai', repair() {}, estimate: estimateContextTokens,
+    getWindow: () => ({ maxTokens: 10_000 }), now: Date.now, onStart() {}, onCommit() {},
+    messages: [user('first'), ...group([call('old', 'old')], 'x'.repeat(24_000)),
+      { role: 'assistant', content: 'recent' }, { role: 'assistant', content: 'latest' }, user('measure')],
+    summarize: async () => 'notes', ...overrides
+  };
+}
+
+test('measurement requires a matching model, protocol, revision and unmodified prefix and metadata', async () => {
+  const options = projectionOptions();
+  const original = createContextProjection(options);
+  original.measure(estimateContextTokens(options.messages), 5600);
+  const contextMeasurement = original.contextMeasurement;
+  const session = { contextMeasurement, contextWindow: { usageSource: 'measured', usedTokens: 5600 } };
+  const messages = [...options.messages, { role: 'assistant', content: 'reply' }, user('more')];
+  const restored = overrides => createContextProjection({ ...options, messages, resumeSession: session, ...overrides });
+  const valid = restored();
+  await valid.prepare(1);
+  assert.equal(valid.workingContext, null);
+  for (const overrides of [
+    { model: 'other' }, { protocol: 'anthropic' }, { messages: [user('edited'), ...messages.slice(1)] },
+    { resumeSession: { ...session, compactions: [{ revision: 1 }] } },
+    { resumeSession: { contextWindow: session.contextWindow } },
+    ...[{ raw: 99_999 }, { tokens: 1 }, { prefixHash: 'bad' }, { count: -1 }, { count: messages.length }]
+      .map(change => ({ resumeSession: { ...session, contextMeasurement: { ...contextMeasurement, ...change } } }))
+  ]) {
+    const projection = restored(overrides);
+    assert.equal(projection.contextMeasurement, null);
+    await projection.prepare(1);
+    assert.equal(projection.workingContext.revision, overrides.resumeSession?.compactions ? 2 : 1);
+  }
+  const withTools = restored({ messages: [...options.messages, ...group([call('new', 'file')], 'y'.repeat(8000)), user('continue')] });
+  await withTools.prepare(1);
+  assert.equal(withTools.workingContext.revision, 1);
+  assert.equal(withTools.contextMeasurement, null);
+  const { raw } = await withTools.prepare(2);
+  withTools.measure(raw, 3200);
+  const compacted = { workingContext: withTools.workingContext, contextMeasurement: withTools.contextMeasurement };
+  const next = [...options.messages, ...group([call('new', 'file')], 'y'.repeat(8000)), user('continue'), user('resume')];
+  assert.deepEqual(restored({ messages: next, resumeSession: compacted }).contextMeasurement, compacted.contextMeasurement);
+  const damaged = { ...compacted, workingContext: { ...compacted.workingContext, summary: 'changed' } };
+  assert.equal(restored({ messages: next, resumeSession: damaged }).contextMeasurement, null);
+});
+
+test('bounded parallel layers preserve source order even when the first leaf finishes last', async () => {
+  let active = 0, peak = 0, leaves = 0;
+  const finished = [];
+  const projection = createContextProjection(projectionOptions({
+    async summarize({ prompt }) {
+      if (!prompt.startsWith('Messages')) return prompt.replaceAll('\n---\n', ',');
+      const index = leaves++;
+      peak = Math.max(peak, ++active);
+      if (index === 0) await new Promise(resolve => setImmediate(resolve));
+      active--;
+      finished.push(index);
+      return String(index);
+    }
+  }));
+  await projection.prepare(1);
+  assert.ok(peak > 1 && peak <= 4);
+  assert.equal(finished.at(-1), 0);
+  assert.equal(projection.workingContext.summary, Array.from({ length: leaves }, (_, i) => i).join(','));
+});
+
+for (const mode of ['abort', 'timeout', 'empty']) {
+  test(`a parallel ${mode} stops queued work and leaves the projection unchanged`, async () => {
+    const controller = new AbortController();
+    const signals = [];
+    const projection = createContextProjection(projectionOptions({
+      signal: controller.signal, getRemainingMs: () => mode === 'timeout' ? 100 : 10_000,
+      onCommit: () => assert.fail('Unexpected commit'),
+      async summarize({ signal }) {
+        signals.push(signal);
+        if (signals.length === 4) {
+          if (mode === 'abort') controller.abort();
+          if (mode === 'empty') return ' ';
+        }
+        return new Promise(() => {});
+      }
+    }));
+    await assert.rejects(projection.prepare(1, true), mode === 'timeout' ? { code: 'TIMEOUT' }
+      : mode === 'abort' ? { name: 'AbortError' } : /no text/);
+    assert.equal(signals.length, 4);
+    assert.ok(signals.every(s => s.aborted));
+    assert.equal(projection.workingContext, null);
+  });
+}
+
+test('429 delays new chunks, empty reasoning retries count each reported usage exactly once', async t => {
+  const { messages } = projectionOptions();
+  let attempts = 0, billed = 0, resumeAt = 0;
+  const f = fixture(t, { messages, fetcher: async () => Response.json(answer('openai')),
+    summarizeFn: async () => {
+      attempts++;
+      if (attempts === 4) {
+        resumeAt = Date.now() + 30;
+        return { ok: false, status: 429, retryAfterMs: 30, error: 'Rate limited' };
+      }
+      if (attempts > 7) assert.ok(Date.now() >= resumeAt);
+      billed++;
+      const usage = { inputTokens: 31, outputTokens: 7 };
+      return billed <= 2 ? { text: '', finishReason: 'length', usage } : { text: 'summary', usage };
+    }
+  });
+  const result = await f.run({ contextWindow: 10_000 });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(billed > 3);
+  assert.equal(result.compactionUsage.inputTokens, billed * 31);
+  assert.equal(f.read().compactionUsage.outputTokens, billed * 7);
+});
+
+test('summary attempt budget bounds excessive small-window history without partial commits', async t => {
+  const { messages } = projectionOptions();
+  messages[2].content = 'x'.repeat(400_000);
+  let attempts = 0;
+  const f = fixture(t, { messages, summarizeFn: async () => { attempts++; return 'note'; } });
+  const result = await f.run({ contextWindow: 10_000 });
+  assert.equal(result.code, 'CONTEXT_COMPACTION_FAILED');
+  assert.equal(attempts, 128);
+  assert.equal(f.read().workingContext, null);
+});
+
+test('a blank summary retries just that chunk once and accounts for both responses', async t => {
+  const { messages } = projectionOptions();
+  const prompts = [];
+  const f = fixture(t, { messages, fetcher: async () => Response.json(answer('openai')),
+    summarizeFn: async ({ prompt }) => {
+      prompts.push(prompt);
+      return { text: prompts.length === 1 ? ' ' : 'note', usage: { inputTokens: 11 } };
+    }
+  });
+  const result = await f.run({ contextWindow: 10_000 });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(prompts[0], prompts[1]);
+  assert.equal(prompts.filter(p => p === prompts[0]).length, 2);
+  assert.equal(result.compactionUsage.inputTokens, 11 * prompts.length);
 });

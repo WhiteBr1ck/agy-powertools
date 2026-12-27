@@ -250,6 +250,8 @@ test('native-ui tracks full Remote Control currentId across literal ~, %7E, and 
       children: [],
       isConnected: true,
       firstChild: null,
+      closest: () => null,
+      querySelector: sel => sel.includes('data-lexical-editor') ? editor : null,
       getBoundingClientRect() { return { width: 640, height: 104 }; },
       insertBefore(el, before) {
         const idx = this.children.indexOf(el);
@@ -285,7 +287,7 @@ test('native-ui tracks full Remote Control currentId across literal ~, %7E, and 
         if (!callbacks.has(event)) callbacks.set(event, []);
         callbacks.get(event).push(cb);
       },
-      querySelectorAll: sel => sel === '[data-testid="model-selector-trigger"]' ? [model] : [],
+      querySelectorAll: sel => sel === '[data-testid="model-selector-trigger"]' ? [model] : sel === '.surface-composer-card' ? [card] : [],
       querySelector: sel => sel.includes('data-lexical-editor') ? editor : null
     };
 

@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { collectPackage, optionalComponentSetting, sha256, validatePackage, writePackage } from '../lib/package.mjs';
 import { atomicJson, installationPaths, installPlugin, resolveWindowsSidecarNodeCommand, updateInstalledComponentSettings } from '../lib/lifecycle.mjs';
 
@@ -33,9 +36,10 @@ test('Issue #138: repository sidecars/inspector/sidecar.json stays untouched wit
   assert.equal(repoSidecar.command, 'node');
 });
 
-test('collectPackage includes non-VBS Windows relaunch/launcher runtime files, custom-css-themes module, and zero .vbs scripts', () => {
+test('collectPackage includes non-VBS Windows relaunch/launcher runtime files, custom-css-themes module, ai-provider-detect module, and zero .vbs scripts', () => {
   const paths = new Set(bundle.files.map(f => f.path));
   assert.equal(paths.has('lib/custom-css-themes.mjs'), true);
+  assert.equal(paths.has('lib/ai-provider-detect.mjs'), true);
   assert.equal(paths.has('lib/relaunch-worker.mjs'), true);
   assert.equal(paths.has('scripts/relaunch-worker.mjs'), true);
   assert.equal(paths.has('scripts/relaunch-antigravity.cmd'), true);
@@ -43,6 +47,64 @@ test('collectPackage includes non-VBS Windows relaunch/launcher runtime files, c
   assert.equal(paths.has('scripts/relaunch-antigravity.vbs'), false);
   assert.equal([...paths].some(p => p.toLowerCase().endsWith('.vbs')), false);
   assert.equal(existsSync(join(repoRoot, 'scripts', 'relaunch-antigravity.vbs')), false);
+});
+
+test('release packages require both sidebar machine switcher modules', () => {
+  for (const path of ['lib/native-sidebar-machine.mjs', 'lib/locales/sidebar-machine-switcher.mjs']) {
+    assert.ok(bundle.files.some(file => file.path === path));
+    const files = bundle.files.filter(file => file.path !== path);
+    assert.throws(() => validatePackage({ ...bundle, files }), error => error.message.endsWith(path));
+  }
+});
+
+test('release packages require the dashboard and SQLite cache store', () => {
+  for (const path of ['lib/analytics.mjs', 'lib/analytics-cache-store.mjs']) {
+    const files = bundle.files.filter(file => file.path !== path);
+    assert.throws(() => validatePackage({ ...bundle, files }), error => error.message.includes(path));
+  }
+});
+
+test('installed sidecar migrates JSON on startup without a dashboard request or debug port', async t => {
+  const { home, paths, clean } = createSandbox();
+  t.after(clean);
+  const app = join(paths.root, 'antigravity');
+  const legacyDb = join(paths.data, 'db-events-cache.json');
+  const legacyArchive = join(paths.data, 'usage-history-cache.json');
+  const archive = join(paths.data, 'usage-history-cache.sqlite');
+  mkdirSync(paths.data, { recursive: true });
+  atomicJson(legacyDb, { version: 4, files: {} });
+  atomicJson(legacyArchive, [{ id: 'historic', conversationId: 'gone', timestampMs: Date.now(), retryErrors: [] }]);
+  createSettingsStore(paths.data).set({ macAutoRelaunch: false, autoCheckUpdates: false, includeCliUsage: false });
+  await installPlugin({ bundle, home, stop: noopStop });
+  assert.ok(existsSync(legacyDb) && existsSync(legacyArchive));
+  const child = spawn(process.execPath, [join(paths.installed, 'sidecars', 'inspector', 'main.mjs')], {
+    cwd: paths.installed,
+    env: {
+      ...process.env, HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData', 'Roaming'),
+      ANTIGRAVITY_APP_DATA_DIR: app, ANTIGRAVITY_USER_DATA_DIR: join(home, 'userdata'),
+      ANTIGRAVITY_CDP_PORT_FILE: join(home, 'no-debug-port'), ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
+      ANTIGRAVITY_VSCODE_HOST: '1'
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  let stderr = '';
+  child.stderr.on('data', data => { stderr += data; });
+  const closed = once(child, 'close');
+  try {
+    const deadline = Date.now() + 5000;
+    while ((existsSync(legacyDb) || existsSync(legacyArchive)) && child.exitCode == null && Date.now() < deadline) {
+      await delay(25);
+    }
+    assert.equal(existsSync(legacyDb) || existsSync(legacyArchive), false, 'startup migration failed: ' + stderr);
+    assert.ok(existsSync(join(paths.data, 'db-events-cache.sqlite')));
+    const db = new DatabaseSync(archive, { readOnly: true });
+    try {
+      assert.equal(db.prepare('SELECT id FROM archive_events').get().id, 'historic');
+    } finally { db.close(); }
+  } finally {
+    if (child.exitCode == null) child.kill();
+    await closed;
+  }
 });
 
 test('Issue #138: resolveWindowsSidecarNodeCommand is a no-op on non-win32 and on healthy ASCII Windows users', () => {
@@ -54,8 +116,8 @@ test('Issue #138: resolveWindowsSidecarNodeCommand is a no-op on non-win32 and o
   for (const platform of ['darwin', 'linux']) {
     const res = resolveWindowsSidecarNodeCommand({
       platform,
-      home: '/Users/张三',
-      env: { USERPROFILE: '/Users/张三', APPDATA: '/Users/张三/AppData' },
+      home: '/fixtures/张三',
+      env: { USERPROFILE: '/fixtures/张三', APPDATA: '/fixtures/张三/AppData' },
       execPath: '/usr/local/bin/node',
       probeNode,
       findNodeInPath
@@ -98,8 +160,8 @@ test('Issue #138: resolveWindowsSidecarNodeCommand checks ASCII execPath first, 
   // 1. Pure-ASCII execPath >= 22.13 wins immediately
   const direct = resolveWindowsSidecarNodeCommand({
     platform: 'win32',
-    home: 'C:\\Users\\张三',
-    env: { USERPROFILE: 'C:\\Users\\张三', APPDATA: 'C:\\Users\\张三\\AppData\\Roaming' },
+    home: 'C:\\fixtures\\张三',
+    env: { USERPROFILE: 'C:\\fixtures\\张三', APPDATA: 'C:\\fixtures\\张三\\AppData\\Roaming' },
     execPath: 'C:\\Program Files\\nodejs\\node.exe',
     probeNode: cmd => {
       probed.push(cmd);
@@ -115,8 +177,8 @@ test('Issue #138: resolveWindowsSidecarNodeCommand checks ASCII execPath first, 
   const probed2 = [];
   const fallback = resolveWindowsSidecarNodeCommand({
     platform: 'win32',
-    home: 'C:\\Users\\Alice',
-    env: { USERPROFILE: 'C:\\Users\\Alice', APPDATA: 'C:\\Users\\测试\\AppData\\Roaming' },
+    home: 'C:\\fixtures\\Alice',
+    env: { USERPROFILE: 'C:\\fixtures\\Alice', APPDATA: 'C:\\fixtures\\测试\\AppData\\Roaming' },
     execPath: 'C:\\Program Files\\Antigravity\\Antigravity.exe',
     probeNode: cmd => {
       probed2.push(cmd);
@@ -126,7 +188,7 @@ test('Issue #138: resolveWindowsSidecarNodeCommand checks ASCII execPath first, 
       return { exit: 1, version: '' };
     },
     findNodeInPath: () => [
-      'C:\\Users\\测试\\AppData\\Roaming\\nvm\\v22.14.0\\node.exe',
+      'C:\\fixtures\\测试\\AppData\\Roaming\\nvm\\v22.14.0\\node.exe',
       'C:\\Program Files\\Antigravity\\bin\\agy-node.cmd',
       'C:\\OldNode\\node.exe',
       'c:\\oldnode\\node.exe',
@@ -221,7 +283,7 @@ test('Issue #138: installPlugin patches sidecar.json to pure-ASCII node.exe for 
       stop: noopStop,
       platform: 'win32',
       env: { USERPROFILE: s.home, APPDATA: join(s.home, 'AppData', 'Roaming') },
-      execPath: 'C:\\Users\\用户目录\\AppData\\Local\\nvm\\v22.14.0\\node.exe',
+      execPath: 'C:\\fixtures\\用户目录\\AppData\\Local\\nvm\\v22.14.0\\node.exe',
       probeNode: cmd => cmd === asciiNode ? { exit: 0, version: 'v22.15.0\r\n' } : { exit: 1, version: '' },
       findNodeInPath: () => [asciiNode]
     });
@@ -300,9 +362,9 @@ test('Issue #138: installPlugin keeps command "node" and returns a clean Chinese
       stop: noopStop,
       platform: 'win32',
       env: { USERPROFILE: s.home, APPDATA: join(s.home, 'AppData', 'Roaming') },
-      execPath: 'C:\\Users\\非ASCII用户\\node\\node.exe',
+      execPath: 'C:\\fixtures\\非ASCII用户\\node\\node.exe',
       probeNode: () => ({ exit: 0, version: 'v20.18.0\r\n' }),
-      findNodeInPath: () => ['C:\\OldNode\\node.exe', 'C:\\Users\\非ASCII用户\\node\\node.exe']
+      findNodeInPath: () => ['C:\\OldNode\\node.exe', 'C:\\fixtures\\非ASCII用户\\node\\node.exe']
     });
 
     assert.equal(typeof result.sidecarNodeWarning, 'string');
@@ -352,6 +414,29 @@ test('Issue #138: scripts/install.mjs end-to-end CLI installs cleanly into a san
   }
 });
 
+test('package manifest includes and requires all Prompt Library files', () => {
+  const paths = new Set(bundle.files.map(file => file.path));
+  for (const path of ['lib/prompts-helpers.mjs', 'lib/prompts-store.mjs', 'lib/native-prompts.js', 'lib/composer-drafts-store.mjs']) {
+    assert.ok(paths.has(path), path);
+    const incomplete = { ...bundle, files: bundle.files.filter(file => file.path !== path) };
+    assert.throws(() => validatePackage(incomplete), error => error.message.endsWith(path));
+  }
+});
+
+test('quota cycle archive is required in the runtime package', () => {
+  const path = 'lib/quota-cycle-history.mjs';
+  assert.ok(bundle.files.some(file => file.path === path));
+  assert.throws(() => validatePackage({ ...bundle, files: bundle.files.filter(file => file.path !== path) }), /quota-cycle-history/);
+});
+
+test('quota history translations are required in both the package and updater bootstrap', () => {
+  const path = 'lib/locales/quota-cycles.mjs';
+  assert.ok(bundle.files.some(file => file.path === path));
+  assert.throws(() => validatePackage({ ...bundle, files: bundle.files.filter(file => file.path !== path) }), /quota-cycles/);
+  const bootstrap = readFileSync(join(repoRoot, 'lib', 'update-manager.mjs'), 'utf8');
+  assert.match(bootstrap, /'locales\/quota-cycles'/);
+});
+
 test('PR #196 package manifest includes lib/prompt-enhancer.mjs and validatePackage enforces it as required', () => {
   const paths = new Set(bundle.files.map(f => f.path));
   assert.equal(paths.has('lib/prompt-enhancer.mjs'), true);
@@ -383,9 +468,36 @@ test('PR #164 package manifest includes all 4 Office Preview modules and validat
 });
 
 
-test('WebDAV runtime and locale modules are required in release archives', () => {
+test('opt-in worktree isolation module ships in release archives and is enforced as required', () => {
+  const paths = new Set(bundle.files.map(f => f.path));
+  assert.equal(paths.has('lib/external-worktree.mjs'), true, 'bundle must include lib/external-worktree.mjs');
+  const withoutWorktree = {
+    ...bundle,
+    files: bundle.files.filter(f => f.path !== 'lib/external-worktree.mjs')
+  };
+  assert.throws(() => validatePackage(withoutWorktree), /lib\/external-worktree\.mjs/);
+});
+
+test('mid-flight steering module ships in release archives and is enforced as required', () => {
+  const paths = new Set(bundle.files.map(f => f.path));
+  assert.equal(paths.has('lib/external-steering.mjs'), true, 'bundle must include lib/external-steering.mjs');
+  const withoutSteering = {
+    ...bundle,
+    files: bundle.files.filter(f => f.path !== 'lib/external-steering.mjs')
+  };
+  assert.throws(() => validatePackage(withoutSteering), /lib\/external-steering\.mjs/);
+});
+
+test('remote wakeup Sidecar entrypoint ships in release archives and is required', () => {
+  const path = 'scripts/external-wakeup-sidecar.mjs';
+  assert.ok(bundle.files.some(file => file.path === path));
+  assert.throws(() => validatePackage({ ...bundle, files: bundle.files.filter(file => file.path !== path) }), /scripts\/external-wakeup-sidecar\.mjs/);
+});
+
+test('WebDAV and S3 runtime and locale modules are required in release archives', () => {
   const required = [
     'lib/locales/webdav.mjs',
+    'lib/s3-client.mjs',
     ...['client', 'keyring', 'local', 'snapshot', 'sync'].map(name => `lib/webdav-${name}.mjs`)
   ];
   for (const path of required) {
@@ -450,7 +562,6 @@ test('Issue #757: legacy receipts migrate hooks.json into optionalFiles and disa
   const sync = (update, opts) => updateInstalledComponentSettings({ home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data }, settings, update, opts);
   settings.set({ externalSubagents: true });
   await installPlugin({ bundle, home: s.home, stop: noopStop });
-  // Simulate a pre-#757 receipt that already tracked 3 optionalFiles while hooks.json remained in files.
   const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
   const hooksFile = receipt.files.find(file => file.path === 'hooks.json');
   assert.ok(hooksFile);
@@ -510,4 +621,31 @@ test('Wave 4 Claude bridge, companion mods registry/docs, and locale modules are
   }
   const updateMgrSrc = readFileSync(join(repoRoot, 'lib', 'update-manager.mjs'), 'utf8');
   assert.ok(updateMgrSrc.includes("'locales/wave4'"), 'update-manager.mjs must bootstrap locales/wave4');
+});
+
+test('custom provider header locale module is required in release archives and update bootstrap', () => {
+  const path = 'lib/locales/ai-provider-headers.mjs';
+  assert(bundle.files.some(file => file.path === path), `bundle must include ${path}`);
+  const files = bundle.files.filter(file => file.path !== path);
+  assert.throws(() => validatePackage({ ...bundle, files }), error => error.message.includes(path));
+  const updateMgrSrc = readFileSync(join(repoRoot, 'lib', 'update-manager.mjs'), 'utf8');
+  assert.ok(updateMgrSrc.includes("'locales/ai-provider-headers'"), 'update-manager.mjs must bootstrap locales/ai-provider-headers');
+});
+
+test('subagent image locale module is required in release archives and update bootstrap', () => {
+  const path = 'lib/locales/subagent-images.mjs';
+  assert(bundle.files.some(file => file.path === path), `bundle must include ${path}`);
+  const files = bundle.files.filter(file => file.path !== path);
+  assert.throws(() => validatePackage({ ...bundle, files }), error => error.message.includes(path));
+  const updateMgrSrc = readFileSync(join(repoRoot, 'lib', 'update-manager.mjs'), 'utf8');
+  assert.ok(updateMgrSrc.includes("'locales/subagent-images'"), 'update-manager.mjs must bootstrap locales/subagent-images');
+});
+
+test('lightweight locale metadata module is required in release archives and update bootstrap', () => {
+  const path = 'lib/locales/meta.mjs';
+  assert(bundle.files.some(file => file.path === path), `bundle must include ${path}`);
+  const files = bundle.files.filter(file => file.path !== path);
+  assert.throws(() => validatePackage({ ...bundle, files }), error => error.message.includes(path));
+  const updateMgrSrc = readFileSync(join(repoRoot, 'lib', 'update-manager.mjs'), 'utf8');
+  assert.ok(updateMgrSrc.includes("'locales/meta'"), 'update-manager.mjs must bootstrap locales/meta');
 });

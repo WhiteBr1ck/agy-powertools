@@ -48,3 +48,48 @@ test('WebDAV keyring uses the Windows Credential Manager backend in WSL', async 
   assert.match(writeCall.opts.env.WSLENV, /(?:^|:)AGY_CRED_OP(?::|$)/);
   assert.equal(writeCall.args.join(' ').includes('wsl-password'), false);
 });
+
+test('S3 credential scope is isolated from WebDAV password on the same origin', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-s3-keyring-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const stored = new Map();
+  const keyring = createWebdavKeyring(dataDir, {
+    platform: 'linux',
+    home: dataDir,
+    env: { WSL_DISTRO_NAME: 'Ubuntu-24.04' },
+    runSpawn(_command, _args, opts) {
+      const op = opts.env.AGY_CRED_OP;
+      if (op === 'write') {
+        stored.set(opts.env.AGY_CRED_DST, opts.input);
+        return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+      }
+      if (op === 'read') {
+        const value = stored.get(opts.env.AGY_CRED_SRC);
+        return { status: 0, stdout: JSON.stringify({ ok: true, exists: Boolean(value), data: value || '' }) + '\n', stderr: '' };
+      }
+      if (op === 'remove') {
+        stored.delete(opts.env.AGY_CRED_SRC);
+        return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected operation' };
+    }
+  });
+
+  const s3ScopeA = `s3|${origin}|bucket-a`;
+  const s3ScopeB = `s3|${origin}|bucket-b`;
+  const s3Secret = JSON.stringify({ accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'SECRETEXAMPLE' });
+
+  await keyring.write(origin, 'dav-pass');
+  await keyring.write(s3ScopeA, s3Secret);
+  assert.equal(await keyring.read(origin), 'dav-pass');
+  assert.equal(await keyring.read(s3ScopeA), s3Secret);
+  assert.equal(await keyring.present(s3ScopeB), false);
+
+  const keys = [...stored.keys()];
+  assert.equal(keys.length, 2);
+  assert.notEqual(keys[0], keys[1]);
+
+  await keyring.delete(s3ScopeA);
+  assert.equal(await keyring.present(s3ScopeA), false);
+  assert.equal(await keyring.read(origin), 'dav-pass');
+});

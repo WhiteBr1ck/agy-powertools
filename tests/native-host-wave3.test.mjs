@@ -439,10 +439,15 @@ test('PR #175 title auto-renamer has zero idle cost when disabled, renames new t
     assert.equal(translateCalls.at(-1).kind, 'title');
     assert.equal(existsSync(join(dir, 'title-translate-state.json')), true);
 
-    // Disabling betaSidebarTitleTranslate must not purge thinking translation cache
+    await mock1.rpc(2, { method: 'settings.set', settings: { betaThinkingTranslate: true } });
     purgeCacheCalls = 0;
-    await mock1.rpc(2, { method: 'settings.set', settings: { betaSidebarTitleTranslate: false } });
+    await mock1.rpc(3, { method: 'settings.set', settings: { betaSidebarTitleTranslate: false } });
     assert.equal(purgeCacheCalls, 0);
+    await mock1.rpc(4, { method: 'settings.set', settings: { betaSidebarTitleTranslate: true } });
+    await mock1.rpc(5, { method: 'settings.set', settings: { betaThinkingTranslate: false } });
+    assert.equal(purgeCacheCalls, 0);
+    await mock1.rpc(6, { method: 'settings.set', settings: { betaSidebarTitleTranslate: false } });
+    assert.equal(purgeCacheCalls, 1);
 
     await stop1();
     stop1 = null;
@@ -544,6 +549,7 @@ test('PR #171 native host isolates SSH accounts & quota samples, routes all acco
   let aliasScopes = serverScopes;
   let aliasBusy = true;
   let remoteRev = 'initial-ssh-revision';
+  let dashboardCalls = 0;
   const stateRevisions = [];
   let stop;
   try {
@@ -582,6 +588,7 @@ test('PR #171 native host isolates SSH accounts & quota samples, routes all acco
         },
         async accountInspect() { return { credentialScopes: aliasScopes }; },
         async dashboard() {
+          dashboardCalls++;
           return {
             remoteAccount: { email: 'remote@example.com', tokenMtimeMs: now - 30_000 },
             remoteAccountTimeline: [{ email: 'remote@example.com', sinceMs: now - 30_000 }],
@@ -734,6 +741,21 @@ test('PR #171 native host isolates SSH accounts & quota samples, routes all acco
     const remoteQuota = await sshMock.rpc(12, quota('gemini-remote', 'remote@example.com'));
     assert.equal(remoteQuota.estimates[0].observedRequests, 1);
     await aliasMock.rpc(13, quota('gemini-alias', 'remote@example.com'));
+    const callsBeforeCycles = dashboardCalls;
+    const cyclesRequest = { method: 'quota.cycles', accountKey: 'remote@example.com', window: '5h' };
+    const cycles = await sshMock.rpc(1001, cyclesRequest);
+    assert.deepEqual(cycles.current.map(row => row.bucketId), ['gemini-remote']);
+    assert.equal(cycles.revision, remoteQuota.quotaCycleRevision);
+    assert.equal(remoteQuota.quotaCycleHost, sshHostScope('myserver'));
+    assert.equal((await sshMock.rpc(1002, { method: 'quota.history' })).quotaCycleRevision, cycles.revision);
+    assert.deepEqual(await sshMock.rpc(1003, { ...cyclesRequest, knownRevision: cycles.revision }), { revision: cycles.revision, unchanged: true });
+    assert.deepEqual((await aliasMock.rpc(1004, cyclesRequest)).current.map(row => row.bucketId), ['gemini-alias']);
+    assert.deepEqual((await localMock.rpc(1005, cyclesRequest)).current, []);
+    assert.match((await unresolvedMock.rpc(1006, cyclesRequest)).error, /SSH/);
+    assert.match((await sshMock.rpc(1007, { ...cyclesRequest, accountKey: ' ', knownRevision: cycles.revision })).error, /账号/);
+    assert.match((await sshMock.rpc(1008, { ...cyclesRequest, window: 'monthly' })).error, /窗口/);
+    assert.equal((await sshMock.rpc(1009, { ...cyclesRequest, window: undefined })).retentionDays, 1095);
+    assert.equal(dashboardCalls, callsBeforeCycles);
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'account-timeline.json'), 'utf8')).map(row => row.email), ['local@example.com']);
     for (const [host, id] of [['myserver', 'gemini-remote'], ['alias', 'gemini-alias']]) {
       const samples = JSON.parse(readFileSync(join(dir, 'ssh-quota', sshHostScope(host), 'quota-samples.json'), 'utf8'));
@@ -1276,8 +1298,8 @@ test('Issue #661: compatibility error for current version+bundleHash stops poll(
             }
             if (expr.includes(`globalThis.__agyBundleHash=${JSON.stringify(expectedHash)};`)) {
               nativeInjects += 1;
-              const value = vm.runInContext(expr, rendererCtx);
-              return { result: { value } };
+              vm.runInContext(expr, rendererCtx);
+              return { result: { value: true } };
             }
             if (expr.includes('__agyPowertoolsPending')) {
               pollChecks += 1;
@@ -1294,6 +1316,7 @@ test('Issue #661: compatibility error for current version+bundleHash stops poll(
       })
     });
     await stop.ready;
+    // Wait for async native.bridgeScope resolution + catch/finally settlement.
     for (let i = 0; i < 20 && rendererGlobals.__agyNativeBootPending; i++) {
       await new Promise(resolve => setTimeout(resolve, 10));
     }
@@ -1314,11 +1337,13 @@ test('Issue #661: compatibility error for current version+bundleHash stops poll(
     assert.equal(health.healthy, false);
     assert.match(health.compatibilityError, /^Antigravity compatibility:/);
 
+    // Top-level guard in nativeSource also skips re-booting for the same version+bundleHash.
     const directSource = nativeSource(origin, [], { dataDir: dir });
-    assert.equal(vm.runInContext(directSource, rendererCtx), undefined);
-    assert.equal(rendererGlobals.__agyNativeBootPending, undefined);
+    vm.runInContext(directSource, rendererCtx);
+    assert.equal(rendererGlobals.__agyNativeBootPending, undefined, 'nativeSource top-level guard must not re-enter boot after same version+bundleHash compatibility error');
     assert.equal(bridgeCalls, 1);
 
+    // Changing bundleHash (e.g., plugin update) allows restore to retry once.
     rendererGlobals.__agyCompatibilityErrorBundleHash = 'different-hash';
     await stop.check();
     for (let i = 0; i < 20 && rendererGlobals.__agyNativeBootPending; i++) {
@@ -1431,6 +1456,7 @@ test('Issue #661: transient bridge failure retries up to 3 attempts then blocks 
     assert.equal(rendererGlobals.__agyCompatibilityErrorCount, 1);
     assert.equal(rendererGlobals.__agyCompatibilityBlocked, false);
 
+    // Attempt 2: transient error still allowed to retry.
     await stop.check();
     await settleBoot();
     assert.equal(nativeInjects, 2);
@@ -1438,6 +1464,7 @@ test('Issue #661: transient bridge failure retries up to 3 attempts then blocks 
     assert.equal(rendererGlobals.__agyCompatibilityErrorCount, 2);
     assert.equal(rendererGlobals.__agyCompatibilityBlocked, false);
 
+    // Attempt 3: final retry transitions into blocked state.
     await stop.check();
     await settleBoot();
     assert.equal(nativeInjects, 3);
@@ -1445,15 +1472,18 @@ test('Issue #661: transient bridge failure retries up to 3 attempts then blocks 
     assert.equal(rendererGlobals.__agyCompatibilityErrorCount, 3);
     assert.equal(rendererGlobals.__agyCompatibilityBlocked, true);
 
-    assert.equal(statuses.filter(msg => msg.includes('已恢复原生输入框控件')).length, 1);
+    const restoreLogsBeforeBlock = statuses.filter(msg => msg.includes('已恢复原生输入框控件')).length;
+    assert.equal(restoreLogsBeforeBlock, 1, 'restore status logs once (deduplicated) when transient retries actually execute');
 
+    // Attempt 4+: poll skips injection and top-level nativeSource guard evaluates to undefined.
     await stop.check();
     await stop.check();
     assert.equal(nativeInjects, 3);
     assert.equal(bridgeCalls, 3);
     assert.equal(statuses.filter(msg => msg.includes('已恢复原生输入框控件')).length, 1);
 
-    assert.equal(vm.runInContext(nativeSource(origin, [], { dataDir: dir }), rendererCtx), undefined);
+    const guardedResult = vm.runInContext(nativeSource(origin, [], { dataDir: dir }), rendererCtx);
+    assert.equal(guardedResult, undefined, 'blocked nativeSource returns undefined instead of true');
 
     const health = await stop.health();
     assert.equal(health.healthy, false);

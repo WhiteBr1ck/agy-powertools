@@ -9,9 +9,9 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { createNativeDeclarationCache } from '../lib/native-cache.mjs';
-import { CDP_REPLY_CHUNK_CHARS, NATIVE_BUNDLE_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, connectCdp, detectLeakedEnvProxyConfig, fetchBundleFromPage, pricedSession, sanitizePollError, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
+import { CDP_REPLY_CHUNK_CHARS, NATIVE_BUNDLE_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, connectCdp, detectLeakedEnvProxyConfig, fetchBundleFromPage, nativeSource, pricedSession, sanitizePollError, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
-import { DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
+import { createSettingsStore, DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
 
 const origin = 'https://127.0.0.1:54999';
 const fileMethods = ['open', 'openWithList', 'openWith', 'reveal', 'copy', 'path', 'attach'];
@@ -192,6 +192,30 @@ test('General and Motion settings written through RPC survive a native host rest
   });
 });
 
+test('Cloud usage RPC updates the dashboard and ignores a replayed request', async t => {
+  const appDataDir = mkdtempSync(join(tmpdir(), 'agy-host-cloud-'));
+  t.after(() => rmSync(appDataDir, { recursive: true, force: true }));
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    env: { ANTIGRAVITY_APP_DATA_DIR: appDataDir }
+  });
+  const empty = await rpc('dashboard');
+  assert.deepEqual(empty.requests, []);
+  const batch = {
+    conversationId: 'cloud-conversation', accountEmail: 'alice@example.com', projectName: 'Test project',
+    rows: [{ timestampMs: Date.now() - 2000, modelEnum: 1535, stepIndex: 1, providerRequestId: 'request-1', inputTokens: 18, outputTokens: 5 }]
+  };
+  assert.equal((await rpc('usage.recordCloud', undefined, { batch })).added, 1);
+  const captured = await rpc('dashboard', undefined, { knownDataVersion: empty.dataVersion });
+  assert.equal(captured.requests.length, 1);
+  assert.equal(captured.requests[0].source, 'cloud');
+  assert.equal(captured.requests[0].accountEmail, batch.accountEmail);
+  assert.equal(captured.days[0].tokens, 23);
+  assert.equal((await rpc('usage.recordCloud', undefined, { batch })).added, 0);
+  const unchanged = await rpc('dashboard');
+  assert.equal(unchanged.dataVersion, captured.dataVersion);
+});
+
 test('Thinking RPC forwards the cache opt-out and native shutdown flushes the translator', async t => {
   const options = [];
   let flushes = 0;
@@ -244,22 +268,25 @@ test('local state revises cached pricing at UTC midnight and sends settings chan
     }
   });
   const state = knownRev => rpc('state', undefined, { conversationId, knownRev });
+  writeFileSync(join(dataDir, 'pricing.json'), JSON.stringify({
+    rates: [{ model: 'gemini-4-argon', input: 2, cache: 0.1, output: 10, until: '2026-12-01', next: { input: 4, cache: 0.2, output: 20 } }]
+  }));
   const first = await state();
-  assert.equal(first.costUsd, 4);
+  assert.equal(first.costUsd, 8);
   assert.equal(parses, 1);
   assert.equal((await state(first.stateRev)).unchanged, true);
 
   settings = { ...settings, language: 'zh-CN' };
   const updated = await state(first.stateRev);
   assert.equal(updated.settings.language, 'zh-CN');
-  assert.equal(updated.costUsd, 4);
+  assert.equal(updated.costUsd, 8);
   assert.notEqual(updated.stateRev, first.stateRev);
   assert.equal(parses, 1);
   assert.equal((await state(updated.stateRev)).unchanged, true);
 
   t.mock.timers.tick(1000);
   const nextDay = await state(updated.stateRev);
-  assert.equal(nextDay.costUsd, 6);
+  assert.equal(nextDay.costUsd, 8);
   assert.notEqual(nextDay.stateRev, updated.stateRev);
   assert.equal(parses, 2);
 
@@ -1205,6 +1232,43 @@ test('previous account RPC permits only explicit recovery from a signed-out auth
   assert.deepEqual(restored, [account.id]);
 });
 
+test('Account transfer RPCs are local to native Windows and sanitize errors', async t => {
+  const input = '1//FAKE-host-rpc-test-only-1234';
+  const imports = [];
+  const exports = [];
+  const accountsStore = {
+    importAccounts(input, selectedEmails) {
+      imports.push([input, selectedEmails]);
+      throw new Error(input);
+    },
+    exportAccounts(accountIds) {
+      exports.push(accountIds);
+      if (accountIds) throw new Error(input);
+      return { filename: 'fixture.json', content: '{"version":1}' };
+    }
+  };
+  for (const { platform, wsl, remote, multiAccount = true } of [
+    { platform: 'win32' }, { platform: 'win32', remote: true }, { platform: 'win32', wsl: true },
+    { platform: 'darwin' }, { platform: 'win32', multiAccount: false }
+  ]) {
+    const { rpc } = await startHost(t, {
+      platform,
+      evaluateProbe: () => ({ result: { value: { isHub: true, ...(remote ? { sshKind: 'ssh', sshHost: 'fixture-host' } : {}) } } }),
+      settings: { multiAccount },
+      options: { accountsStore, wsl: wsl === true }
+    });
+    const local = !wsl && !remote && platform === 'win32' && multiAccount;
+    assert.deepEqual(await rpc('accounts.importAccounts', undefined, { input }), { importError: local ? 'save-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.importAccounts', undefined, { input, selectedEmails: ['beta@example.test'] }),
+      { importError: local ? 'save-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.exportAccounts', undefined, { accountIds: ['acct-a'] }), { exportError: local ? 'export-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.exportAccounts'), local
+      ? { filename: 'fixture.json', content: '{"version":1}' } : { exportError: 'unavailable' });
+  }
+  assert.deepEqual(imports, [[input, undefined], [input, ['beta@example.test']]]);
+  assert.deepEqual(exports, [['acct-a'], undefined]);
+});
+
 test('sendHostReply keeps small replies inline, splits large replies on surrogate boundaries, and handles abort/errors', async () => {
   assert.equal(CDP_REPLY_CHUNK_CHARS, 4 * 1024 * 1024);
 
@@ -1336,6 +1400,8 @@ test('dashboard RPC skips retransmitting row arrays when knownDataVersion matche
 
   const second = await rpc('dashboard', undefined, { force: false, knownDataVersion: first.dataVersion });
   assert.equal(second.unchanged, true);
+  assert.ok(first.quotaCycleRevision);
+  assert.equal(second.quotaCycleRevision, first.quotaCycleRevision);
   assert.equal(second.dataVersion, first.dataVersion);
   assert.equal(second.totalRequests, first.totalRequests);
   assert.equal(second.totalErrors, first.totalErrors);
@@ -1701,6 +1767,370 @@ test('Issue #470: settings.set/reset/import broadcasts syncSettings to all Hub w
   assert.ok(swarmRemovedScripts.includes(beforeImportSwarmId));
 });
 
+test('Issue #672: settings.set and settings.reset restart SSH sessions only when sshBin changes', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-sshbin-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const store = createSettingsStore(dataDir);
+  let resetCalls = 0;
+  const remote = {
+    resetSessions: async () => { resetCalls += 1; },
+    async close() {}
+  };
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: { dataDir, settings: store, remoteTelemetry: remote }
+  });
+
+  const initial = await rpc('settings.set', undefined, { settings: { compact: false } });
+  assert.equal(initial.sshBin, '');
+  assert.equal(resetCalls, 0);
+
+  const updated = await rpc('settings.set', undefined, { settings: { sshBin: '  /usr/bin/ssh  ' } });
+  assert.equal(updated.sshBin, '/usr/bin/ssh');
+  assert.equal(resetCalls, 1);
+
+  await rpc('settings.set', undefined, { settings: { sshBin: '/usr/bin/ssh' } });
+  assert.equal(resetCalls, 1, 'unchanged sshBin must not reset SSH sessions');
+  await rpc('settings.set', undefined, { settings: { compact: true } });
+  assert.equal(resetCalls, 1, 'other settings must not reset SSH sessions');
+
+  const reset = await rpc('settings.reset');
+  assert.equal(reset.sshBin, '');
+  assert.equal(resetCalls, 2);
+  await rpc('settings.reset');
+  assert.equal(resetCalls, 2, 'reset when sshBin is already empty must not reset SSH sessions');
+
+  const invalid = await rpc('settings.set', undefined, { settings: { sshBin: '-oProxyCommand=calc' } });
+  assert.ok(invalid.error);
+  assert.equal(resetCalls, 2);
+});
+
+test('Issue #672: nativeSource emits WSL/SSH env override flags and attach forwards them', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-native-sshbin-flags-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const bundle = {
+    dashboard: '',
+    cache: '',
+    accountHelpers: '',
+    zhTw: '',
+    promptEnhanceHotkey: '',
+    bindings: '',
+    scripts: '',
+    bundleHash: 'stub-sshbin'
+  };
+  const base = {
+    dataDir,
+    settingsObj: { ...DEFAULT_SETTINGS },
+    fxRate: 7.2,
+    fxRates: { CNY: 7.2, EUR: 0.9, JPY: 150, GBP: 0.8, KRW: 1350, TWD: 32, HKD: 7.8 },
+    pricingRates: [],
+    customCss: '',
+    prompts: [],
+    composerDrafts: { drafts: {}, tombstones: {} },
+    bundle
+  };
+  const plain = nativeSource(origin, [], base);
+  assert.match(plain, /globalThis\.__agyWslEnvironment=false;/);
+  assert.match(plain, /globalThis\.__agySshBinEnvOverride=false;/);
+  const flagged = nativeSource(origin, [], { ...base, wslEnvironment: true, sshBinEnvOverride: true });
+  assert.match(flagged, /globalThis\.__agyWslEnvironment=true;/);
+  assert.match(flagged, /globalThis\.__agySshBinEnvOverride=true;/);
+
+  const host = await startHost(t, {
+    env: { ANTIGRAVITY_SSH_BIN: '/usr/bin/ssh' },
+    evaluateProbe: () => ({ result: { value: { isHub: true } } })
+  });
+  const attachScript = host.calls.find(call => call.method === 'Page.addScriptToEvaluateOnNewDocument');
+  assert.ok(attachScript, 'attach must inject nativeSource');
+  assert.match(attachScript.params.source, /globalThis\.__agyWslEnvironment=false;/);
+  assert.match(attachScript.params.source, /globalThis\.__agySshBinEnvOverride=true;/);
+});
+
+test('nativeSource closed-scope boot uses cached fast bridge when valid and falls back cleanly on stale hints', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-native-boot-hints-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const stubBundle = {
+    dashboard: 'const modelIdentity=0,modelDisplayName=0,timestampToMs=0,resolveWeeklyQuotaWindow=0,dateRange=0,summarizeRequests=0,overviewSummaryRangeKey=0,subscriptionIdentity=0,cacheObservation=0,distributionModels=0,summarizeDevices=0,distributionDevices=0,projectIdentity=0,summarizeProjects=0,distributionProjects=0,annotateCacheAnomalies=0,isBufferedTailFlush=0,resolveRequestSpeed=0,robustPeakTps=0,classifyModelRouting=0,extractAccountSwitchTimestamps=0,annotateModelRoutingSwitches=0,summarizeResponseModels=0,summarizeModelVariants=0,encodeCompactRows=0,decodeCompactRows=0;',
+    cache: '',
+    accountHelpers: 'const resolveCurrentAccount=0,quotaGroupMeta=0,resolveModelQuotaGroup=0,accountBucketStatus=0,summarizeAccountQuota=0,formatRelativeTime=0,formatResetCountdown=0,formatCompactCountdown=0,accountInitials=0,selectAutoSwitchCandidate=0,weeklyPaceSummary=0,buildBurnCurveSparkline=0,formatBurnSpan=0,buildQuotaCapacityChart=()=>({});',
+    zhTw: 'const toZhTw=0;',
+    promptEnhanceHotkey: 'const DEFAULT_PROMPT_ENHANCE_HOTKEY=0,validatePromptEnhanceHotkey=0,normalizePromptEnhanceHotkey=0,isValidPromptEnhanceHotkey=0,parsePromptEnhanceHotkey=0,formatPromptEnhanceHotkey=0,capturePromptEnhanceHotkeyEvent=0,matchPromptEnhanceHotkey=0;',
+    bindings: 'globalThis.__agyResolveNativeBindings = (...args) => globalThis.__testResolve(...args);',
+    scripts: 'globalThis.__agyMounted = { names: globalThis.__agyNativeBindingNames, failure: globalThis.__agyScopeHookFailure };',
+    bundleHash: 'stub-hash-1'
+  };
+
+  const runBoot = async ({ bindingHints, resolveImpl, hostImpl, lexicalSetup = '' }) => {
+    const src = nativeSource(origin, ['d1', 'd2'], {
+      dataDir,
+      settingsObj: { ...DEFAULT_SETTINGS, customCssEnabled: false },
+      fxRate: 7.2,
+      fxRates: { CNY: 7.2, EUR: 0.9, JPY: 150, GBP: 0.8, KRW: 1350, TWD: 32, HKD: 7.8 },
+      pricingRates: [],
+      customCss: '',
+      bundle: stubBundle,
+      readBindingHints: true
+    });
+    const hostCalls = [];
+    const resolveCalls = [];
+    const ctx = {
+      location: { origin },
+      document: { head: {}, body: {} },
+      ReactDOM: { createRoot: () => {} },
+      createFileRoute: () => {},
+      console: { error() {}, warn() {}, log() {} },
+      setTimeout,
+      clearTimeout,
+      __testResolve(declared, opts) {
+        resolveCalls.push({ declared, opts });
+        return resolveImpl(declared, opts, ctx);
+      },
+      __agyPowertoolsHost(raw) {
+        const req = JSON.parse(raw);
+        hostCalls.push(req);
+        queueMicrotask(() => {
+          const res = req.method === 'native.getBindingHints' ? { hints: bindingHints } : hostImpl(req);
+          ctx.__agyPowertoolsReceive?.(req.id, res);
+        });
+      }
+    };
+    ctx.window = ctx;
+    ctx.top = ctx;
+    ctx.globalThis = ctx;
+    runInNewContext(`${lexicalSetup}\n${src}`, ctx);
+    assert.equal(typeof ctx.__agyAccounts.buildQuotaCapacityChart, 'function');
+    for (let i = 0; i < 40 && !ctx.__agyMounted && !ctx.__agyCompatibilityError; i += 1) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    return { ctx, hostCalls, resolveCalls };
+  };
+
+  // 1. Warm hit: uses debugger-free candidate bridgeScope, mounts UI BEFORE deferred installScopeHooks finishes, and skips installScopeHooks on hot-reload
+  const optionalNames = { sidebarItems: 'fnSidebar', nativeContextMenu: 'fnContextMenu' };
+  const knownHooks = ['fnResolve', 'fnSeg', 'fnMenu', ...Object.values(optionalNames)];
+  const knownSymbols = ['symA', ...knownHooks];
+  let releaseHooks;
+  let hookCallsInWarm = 0;
+  const hooksGate = new Promise(resolve => { releaseHooks = resolve; });
+  const warmSrc = nativeSource(origin, ['d1', 'd2'], {
+    dataDir,
+    settingsObj: { ...DEFAULT_SETTINGS, customCssEnabled: false },
+    fxRate: 7.2,
+    fxRates: { CNY: 7.2, EUR: 0.9, JPY: 150, GBP: 0.8, KRW: 1350, TWD: 32, HKD: 7.8 },
+    pricingRates: [],
+    customCss: '',
+    bundle: {
+      ...stubBundle,
+      scripts: 'globalThis.__agyMounted = { names: globalThis.__agyNativeBindingNames, failure: globalThis.__agyScopeHookFailure }; globalThis.__agyPowertools = { setScopeHookStatus(f) { globalThis.__agyMounted.failure = f; globalThis.__agyHookStatusSynced = true; }, dispose() {} };'
+    },
+    readBindingHints: true
+  });
+  const warmHostCalls = [];
+  const warmResolveCalls = [];
+  const warmCtx = {
+    location: { origin },
+    document: { head: {}, body: {} },
+    ReactDOM: { createRoot: () => {} },
+    createFileRoute: () => {},
+    console: { error() {}, warn() {}, log() {} },
+    setTimeout,
+    clearTimeout,
+    __testResolve(declared, opts) {
+      warmResolveCalls.push({ declared, opts });
+      return {
+        bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+        names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...optionalNames }
+      };
+    },
+    __agyPowertoolsHost(raw) {
+      const req = JSON.parse(raw);
+      warmHostCalls.push(req);
+      if (req.method === 'native.getBindingHints') {
+        queueMicrotask(() => warmCtx.__agyPowertoolsReceive?.(req.id, { hints: { closedScope: true, resolvedNames: knownSymbols, hookNames: knownHooks } }));
+      } else if (req.method === 'native.bridgeScope') {
+        queueMicrotask(() => warmCtx.__agyPowertoolsReceive?.(req.id, { ok: true, exported: knownSymbols.length, mode: 'scopes', filtered: true }));
+      } else if (req.method === 'native.installScopeHooks') {
+        hookCallsInWarm += 1;
+        void hooksGate.then(() => {
+          warmCtx.__agyPowertoolsReceive?.(req.id, { ok: true, hooked: req.names, reused: [], failed: [] });
+        });
+      } else {
+        queueMicrotask(() => warmCtx.__agyPowertoolsReceive?.(req.id, { ok: true }));
+      }
+    }
+  };
+  warmCtx.window = warmCtx;
+  warmCtx.top = warmCtx;
+  warmCtx.globalThis = warmCtx;
+  runInNewContext(warmSrc, warmCtx);
+  for (let i = 0; i < 40 && !warmCtx.__agyMounted; i += 1) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.ok(warmCtx.__agyMounted, 'Warm fast-path must mount UI before deferred installScopeHooks settles');
+  assert.equal(warmCtx.__agyHookStatusSynced, undefined, 'Hooks should still be pending when UI mounts');
+  assert.equal(warmCtx.__agyNativeBootPending, undefined);
+  assert.equal(hookCallsInWarm, 1);
+  assert.deepEqual(warmHostCalls.map(c => c.method), ['native.getBindingHints', 'native.bridgeScope', 'native.installScopeHooks']);
+  assert.deepEqual(warmHostCalls[1].candidateNames, knownSymbols);
+  assert.equal(warmHostCalls[2].preserveExistingHooks, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(warmResolveCalls[0].opts)), { candidateNames: knownSymbols, skipGlobalEval: true });
+  releaseHooks();
+  for (let i = 0; i < 40 && !warmCtx.__agyHookStatusSynced; i += 1) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.equal(warmCtx.__agyHookStatusSynced, true);
+  assert.equal(warmCtx.__agyMounted.failure, undefined);
+
+  // 1b. Hot-reload on same window with committed trampolines skips native.installScopeHooks completely
+  const hotReload = await runBoot({
+    bindingHints: { closedScope: true, resolvedNames: knownSymbols, hookNames: knownHooks },
+    lexicalSetup: `
+      globalThis.__agyScopeOriginals = Object.fromEntries(${JSON.stringify(knownHooks)}.map(n => [n, () => n]));
+      globalThis.__agyScopeTrampolines = Object.fromEntries(${JSON.stringify(knownHooks)}.map(n => [n, () => n]));
+      globalThis.__agyScopeCommitted = Object.fromEntries(${JSON.stringify(knownHooks)}.map(n => [n, true]));
+    `,
+    resolveImpl: () => ({
+      bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+      names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...optionalNames }
+    }),
+    hostImpl: req => {
+      if (req.method === 'native.bridgeScope') return { ok: true, exported: knownSymbols.length, mode: 'scopes', filtered: true };
+      return { ok: true };
+    }
+  });
+  assert.ok(hotReload.ctx.__agyMounted);
+  assert.deepEqual(hotReload.hostCalls.map(c => c.method), ['native.getBindingHints', 'native.bridgeScope']);
+
+  // 2. Stale hints: clears hints, falls back to full bridgeScope + installScopeHooks, and saves fresh hints
+  const stale = await runBoot({
+    bindingHints: { closedScope: true, resolvedNames: ['oldA'], hookNames: ['oldResolve'] },
+    lexicalSetup: 'const d2 = "newA"; globalThis.readLexical = name => (0, eval)(name);',
+    resolveImpl: (declared, opts, ctx) => {
+      const component = !opts?.candidateNames && !opts?.skipGlobalEval && declared.includes('d2') && ctx.readLexical('d2');
+      if (!component) throw new Error('Antigravity compatibility: missing HC');
+      return {
+        bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+        names: { HC: component, resolve: 'newResolve', segment: 'newSeg', menu: 'newMenu' }
+      };
+    },
+    hostImpl: req => {
+      if (req.method === 'native.bridgeScope') {
+        return req.candidateNames ? { ok: true, exported: 1, mode: 'scopes', filtered: true } : { ok: true, exported: 19500, mode: 'scopes' };
+      }
+      if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names, reused: [], failed: [] };
+      return { ok: true };
+    }
+  });
+  for (let i = 0; i < 40 && !stale.hostCalls.some(c => c.method === 'native.saveBindingHints'); i += 1) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.ok(stale.ctx.__agyMounted, 'Stale hint fallback must still mount cleanly');
+  assert.equal(stale.ctx.__agyMounted.names.HC, 'newA');
+  assert.equal(stale.ctx.__agyMounted.failure, undefined);
+  assert.equal(stale.ctx.__agyNativeBootPending, undefined);
+  const methods = stale.hostCalls.map(c => c.method);
+  assert.ok(stale.hostCalls.some(c => c.method === 'native.bridgeScope' && Array.isArray(c.candidateNames)));
+  assert.ok(methods.includes('native.clearBindingHints'));
+  assert.ok(stale.hostCalls.some(c => c.method === 'native.bridgeScope' && !c.candidateNames));
+  assert.ok(methods.includes('native.installScopeHooks'));
+  const saveCall = stale.hostCalls.find(c => c.method === 'native.saveBindingHints');
+  assert.ok(saveCall, 'Fallback recovery must persist refreshed binding hints');
+  assert.equal(saveCall.closedScope, true);
+  assert.deepEqual(saveCall.hookNames, ['newResolve', 'newSeg', 'newMenu']);
+
+  for (const closedScope of [true, false]) {
+    const incomplete = await runBoot({
+      bindingHints: { closedScope, resolvedNames: ['symA', 'fnResolve', 'fnSeg', 'fnMenu'], hookNames: ['fnResolve', 'fnSeg', 'fnMenu'] },
+      resolveImpl: (_declared, opts) => ({
+        bindings: {},
+        names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...(!opts?.candidateNames && optionalNames) }
+      }),
+      hostImpl: req => {
+        if (req.method === 'native.bridgeScope') return { ok: true, exported: 19500, mode: 'scopes' };
+        if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names };
+        return { ok: true };
+      }
+    });
+    for (let i = 0; i < 40 && !incomplete.hostCalls.some(c => c.method === 'native.saveBindingHints'); i += 1) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    assert.deepEqual(incomplete.ctx.__agyMounted?.names.sidebarItems, 'fnSidebar');
+    assert.deepEqual(incomplete.ctx.__agyMounted?.names.nativeContextMenu, 'fnContextMenu');
+    assert.deepEqual(incomplete.hostCalls.find(c => c.method === 'native.saveBindingHints')?.hookNames, knownHooks);
+    assert.equal(incomplete.hostCalls.some(c => c.method === 'native.bridgeScope'), closedScope);
+    if (closedScope) assert.deepEqual(incomplete.hostCalls.find(c => c.method === 'native.installScopeHooks')?.names, knownHooks);
+  }
+
+  // 3. Transient pause_timeout must NOT wipe cached hints while falling back to full bridgeScope
+  const transient = await runBoot({
+    bindingHints: { closedScope: true, resolvedNames: ['symA'], hookNames: ['fnResolve'] },
+    resolveImpl: () => ({
+      bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+      names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu' }
+    }),
+    hostImpl: req => {
+      if (req.method === 'native.bridgeScope' && req.candidateNames) return { ok: false, reason: 'pause_timeout' };
+      if (req.method === 'native.bridgeScope') return { ok: true, exported: 19500 };
+      if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names, reused: [], failed: [] };
+      return { ok: true };
+    }
+  });
+  assert.ok(transient.ctx.__agyMounted);
+  assert.equal(transient.hostCalls.some(c => c.method === 'native.clearBindingHints'), false);
+});
+
+test('startNativeIntegration uses adaptive cold-start polling (<2s attach) while throttling onMissingDebugPort to 4s', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-adaptive-poll-'));
+  const portFile = join(dataDir, 'DevToolsActivePort');
+  writeFileSync(portFile, '54998');
+  const target = { id: 'hub', type: 'page', url: origin, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54998/devtools/page/hub' };
+  let fetchCalls = 0;
+  let missingPortCalls = 0;
+  let attachedAt = 0;
+  const startedAt = Date.now();
+  t.mock.method(globalThis, 'fetch', async () => {
+    fetchCalls += 1;
+    if (fetchCalls < 3) throw new Error('ECONNREFUSED');
+    return { ok: true, json: async () => [target] };
+  });
+  const host = startNativeIntegration({
+    dataDir,
+    portFile,
+    wsl: false,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus() {},
+    onMissingDebugPort() { missingPortCalls += 1; },
+    discover: async () => [],
+    connect: async () => ({
+      socket: { addEventListener() {}, close() {} },
+      onEvent() {},
+      async send(method, params = {}) {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+        if (method === 'Runtime.evaluate' && params.expression?.includes('const isHub=')) {
+          return { result: { value: { ua: 'Antigravity/2.39.0', isHub: true, title: 'Antigravity', sshHost: '', sshKind: '' } } };
+        }
+        if (method === 'Runtime.evaluate' && !attachedAt) attachedAt = Date.now();
+        return { result: { value: true } };
+      }
+    })
+  });
+  t.after(async () => {
+    await host();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  await host.ready;
+  for (let i = 0; i < 60 && !attachedAt; i += 1) {
+    await new Promise(r => setTimeout(r, 40));
+  }
+  const elapsedMs = attachedAt - startedAt;
+  assert.ok(attachedAt > 0, 'Host must attach after debug port comes up');
+  assert.ok(elapsedMs < 2000, `Adaptive cold-start polling should attach in <2s instead of 4s+ (took ${elapsedMs}ms)`);
+  assert.equal(fetchCalls, 3);
+  assert.equal(missingPortCalls, 1, 'onMissingDebugPort must remain throttled to >=4s cadence');
+});
+
 test('WSL revealUri validates before requesting host fallback and keeps SSH blocked', async t => {
   const options = { wsl: true };
   const { rpc, localFile } = await startHost(t, {
@@ -1959,6 +2389,355 @@ test('Issue #649: leaked NODE_OPTIONS=--use-env-proxy / NODE_USE_ENV_PROXY=1 emi
   assert.equal(health.lastPollError, null);
 });
 
+test('PR #738: native-host enriches local snapshots read-only from accounts.json without touching vault and exposes beta.detectLocalProviders', async t => {
+  let vaultAccessed = 0;
+  let detectCalls = 0;
+  const fakeVault = {
+    isSupported: () => true,
+    readActive() { vaultAccessed++; return { exists: false }; },
+    read() { vaultAccessed++; return null; },
+    write() { vaultAccessed++; },
+    writeActive() { vaultAccessed++; }
+  };
+  const { dataDir, rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    settings: { multiAccount: false, sidebarQuotaPanel: true },
+    options: {
+      accountsVault: fakeVault,
+      detectLocalAiProviders: async () => {
+        detectCalls++;
+        return {
+          ok: true,
+          providers: [{ id: 'magpie', name: 'Magpie', protocol: 'openai', baseUrl: 'http://127.0.0.1:3425/v1', models: ['auto/deepseek-v4.1-flash'], modelMeta: {}, needsAuth: false, latencyMs: 4 }]
+        };
+      }
+    }
+  });
+  writeFileSync(join(dataDir, 'accounts.json'), JSON.stringify({
+    version: 2,
+    accounts: [{
+      id: 'acct-1',
+      email: 'offline@example.com',
+      name: 'Offline Alice',
+      alias: '主力账号',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/offline-alice',
+      tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra', multiplier: 20 }
+    }]
+  }));
+  await rpc('quota.observe', undefined, {
+    accountKey: 'offline@example.com',
+    capturedAtMs: Date.now() - 60_000,
+    groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.7, resetTimeMs: Date.now() + 86_400_000 }] }]
+  });
+
+  const history = await rpc('quota.history', undefined, {});
+  assert.equal(history.snapshots['offline@example.com'].name, 'Offline Alice');
+  assert.equal(history.snapshots['offline@example.com'].alias, '主力账号');
+  assert.equal(history.snapshots['offline@example.com'].avatarUrl, 'https://lh3.googleusercontent.com/a/offline-alice');
+  assert.deepEqual(history.snapshots['offline@example.com'].tier, { id: 'g1-ultra-tier', name: 'Google AI Ultra', multiplier: 20 });
+
+  const observeReply = await rpc('quota.observe', undefined, {
+    accountKey: 'live@example.com',
+    capturedAtMs: Date.now(),
+    groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.9, resetTimeMs: Date.now() + 86_400_000 }] }],
+    profile: {
+      name: 'Live Bob',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/live-bob',
+      tier: { id: 'g1-pro-tier', name: 'Google AI Pro' }
+    }
+  });
+  assert.equal(observeReply.snapshots['live@example.com'].name, 'Live Bob');
+  assert.equal(observeReply.snapshots['live@example.com'].avatarUrl, 'https://lh3.googleusercontent.com/a/live-bob');
+  assert.equal(observeReply.snapshots['offline@example.com'].alias, '主力账号');
+  assert.equal(vaultAccessed, 0, 'Read-only quota snapshot enrichment must never touch credential vault');
+
+  const afterRemove = await rpc('quota.removeSnapshot', undefined, { accountKey: 'offline@example.com' });
+  assert.equal(afterRemove.removed, true);
+  assert.deepEqual(Object.keys(afterRemove.snapshots), ['live@example.com']);
+  assert.deepEqual(Object.keys((await rpc('quota.history', undefined, {})).snapshots), ['live@example.com']);
+  assert.equal(JSON.parse(readFileSync(join(dataDir, 'accounts.json'), 'utf8')).accounts.length, 1, 'Saved accounts stay untouched');
+
+  const detected = await rpc('beta.detectLocalProviders', undefined, {});
+  assert.equal(detectCalls, 1);
+  assert.equal(detected.ok, true);
+  assert.equal(detected.providers[0].id, 'magpie');
+});
+
+test('SSH remote sidecar skips implicit DevToolsActivePort polling while honoring explicit portFile overrides', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-skip-cdp-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  const server = createServer((req, res) => {
+    if (req.url === '/json/list') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([]));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  writeFileSync(portFile, `${port}\n`);
+
+  const sshEnv = { ANTIGRAVITY_VSCODE_HOST: '1', SSH_CONNECTION: '10.0.0.1 1234 10.0.0.2 22' };
+  const skippedStatuses = [];
+  const skippedHost = startNativeIntegration({
+    dataDir: dir,
+    platform: 'linux',
+    wsl: false,
+    env: sshEnv,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus: msg => skippedStatuses.push(msg),
+    connect: () => { throw new Error('Should not connect CDP in SSH remote mode'); }
+  });
+  const overrideStatuses = [];
+  const overrideHost = startNativeIntegration({
+    dataDir: dir,
+    portFile,
+    platform: 'linux',
+    wsl: false,
+    env: sshEnv,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus: msg => overrideStatuses.push(msg),
+    discover: async () => []
+  });
+  t.after(async () => {
+    await skippedHost();
+    await overrideHost();
+    await new Promise(resolve => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const skippedHealth = await skippedHost.health();
+  assert.equal(skippedHealth.connected, false);
+  assert.equal(skippedHealth.debugPortReached, false);
+  assert.ok(skippedStatuses.includes('[native-ui] SSH 远端模式已就绪'));
+
+  const overrideHealth = await overrideHost.health();
+  assert.equal(overrideHealth.debugPortReached, true);
+});
+
+test('beta.detectLocalProviders returns SSH_UNSUPPORTED on SSH remote windows without probing localhost', async t => {
+  let detectCalls = 0;
+  const detectStub = async () => {
+    detectCalls++;
+    return {
+      ok: true,
+      providers: [{ id: 'magpie', name: 'Magpie', protocol: 'openai', baseUrl: 'http://127.0.0.1:3425/v1', models: ['m1'], modelMeta: {}, needsAuth: false, latencyMs: 3 }]
+    };
+  };
+
+  for (const [label, hostCfg] of [
+    ['ssh window probe', { evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh', sshHost: 'prod-box' } } }) }],
+    ['ssh remote env', { platform: 'linux', env: { SSH_CONNECTION: '10.0.0.1 5555 10.0.0.2 22' }, evaluateProbe: () => ({ result: { value: { isHub: true } } }), options: { wsl: false } }]
+  ]) {
+    await t.test(label, async sub => {
+      const { rpc } = await startHost(sub, {
+        ...hostCfg,
+        options: {
+          ...(hostCfg.options || {}),
+          detectLocalAiProviders: detectStub
+        }
+      });
+      const res = await rpc('beta.detectLocalProviders', undefined, {});
+      assert.deepEqual(res, { ok: false, code: 'SSH_UNSUPPORTED', providers: [] });
+      assert.equal(detectCalls, 0, `${label} must not invoke local provider detector`);
+    });
+  }
+});
+
+test('Issue #793: beta.predictIntent mode="side" skips completion cache and disk transcripts, isolates concurrent abortPredict, and writes nothing to disk', async t => {
+  const appDataDir = mkdtempSync(join(tmpdir(), 'agy-side-host-appdata-'));
+  t.after(() => rmSync(appDataDir, { recursive: true, force: true }));
+  // Seed a real transcript.jsonl at the exact path resolveIntentTurns reads.
+  const logsDir = join(appDataDir, 'brain', 'conv-main-disk', '.system_generated', 'logs');
+  mkdirSync(logsDir, { recursive: true });
+  writeFileSync(join(logsDir, 'transcript.jsonl'), [
+    { step_index: 1, type: 'USER_INPUT', content: 'DISK ONLY USER' },
+    { step_index: 2, type: 'PLANNER_RESPONSE', content: 'DISK ONLY ASSISTANT' }
+  ].map(record => JSON.stringify(record)).join('\n') + '\n');
+
+  const predictCalls = [];
+  let pendingMain = null;
+  let pendingSide = null;
+  const intentPredictor = {
+    async predict(params) {
+      predictCalls.push({
+        conversationId: params.conversationId,
+        turnId: params.turnId,
+        turns: params.turns,
+        signal: params.signal
+      });
+      if (!Array.isArray(params.turns) || !params.turns.length) {
+        return { ok: true, skipped: true, suggestion: '' };
+      }
+      if (params.turnId === 'hold-main') {
+        return new Promise(resolve => {
+          pendingMain = { params, resolve };
+          params.signal?.addEventListener('abort', () => resolve({ ok: false, aborted: true, suggestion: '' }), { once: true });
+        });
+      }
+      if (params.turnId === 'hold-side') {
+        return new Promise(resolve => {
+          pendingSide = { params, resolve };
+          params.signal?.addEventListener('abort', () => resolve({ ok: false, aborted: true, suggestion: '' }), { once: true });
+        });
+      }
+      const prefix = params.turns[0]?.user || 'reply';
+      return { ok: true, suggestion: `Next for ${prefix}`, suggestions: [`Next for ${prefix}`] };
+    },
+    clear() {}
+  };
+
+  const aiProvidersStore = {
+    resolveModel: () => ({
+      ok: true,
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      apiKey: '',
+      model: 'mock-predict-model',
+      provider: { id: 'mock' }
+    })
+  };
+
+  const { rpc, dataDir } = await startHost(t, {
+    env: { ANTIGRAVITY_APP_DATA_DIR: appDataDir },
+    settings: {
+      enabled: true,
+      betaComposerPredict: true,
+      betaAiPredictModel: 'mock::mock-predict-model'
+    },
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: { intentPredictor, aiProvidersStore }
+  });
+
+  const snapshotFiles = dir => readdirSync(dir, { recursive: true }).sort();
+  const initialDataFiles = snapshotFiles(dataDir);
+  const initialAppDataFiles = snapshotFiles(appDataDir);
+
+  // 1) Prove normal main mode genuinely reads the seeded disk transcript.jsonl when turns is empty.
+  const mainFromDisk = await rpc('beta.predictIntent', undefined, {
+    reqId: 'main-req-disk',
+    conversationId: 'conv-main-disk',
+    turnId: 'main-disk-t1',
+    turns: [],
+    forceRefresh: true,
+    language: 'en'
+  });
+  assert.equal(mainFromDisk.ok, true);
+  assert.equal(mainFromDisk.suggestion, 'Next for DISK ONLY USER');
+  assert.ok(
+    predictCalls.at(-1).turns.some(turn => turn.user === 'DISK ONLY USER' && turn.assistant === 'DISK ONLY ASSISTANT'),
+    'Normal main mode must load non-empty turns from transcript.jsonl on disk'
+  );
+
+  // 2) Populate main completedIntentPredictions queue for conv-main-disk.
+  const mainCompleted = await rpc('beta.predictIntent', undefined, {
+    conversationId: 'conv-main-disk',
+    completed: true,
+    turns: [{ user: 'Main completed Q', assistant: 'Main completed A' }],
+    language: 'en'
+  });
+  assert.equal(mainCompleted.ok, true);
+  assert.ok(mainCompleted.suggestion.startsWith('Next for '));
+
+  // 3) mode="side" with the same conversationId MUST skip completedIntentPredictions and use frontend turns directly.
+  const sideSameId = await rpc('beta.predictIntent', undefined, {
+    reqId: 'side-req-1',
+    mode: 'side',
+    conversationId: 'conv-main-disk',
+    turnId: 'side-t1',
+    turns: [{ user: 'Side DOM Q', assistant: 'Side DOM A' }],
+    language: 'en'
+  });
+  assert.equal(sideSameId.ok, true);
+  assert.equal(sideSameId.suggestion, 'Next for Side DOM Q');
+  assert.equal(sideSameId.cached, undefined);
+
+  // 4) mode="side" with the exact same conversationId and empty turns MUST skip disk transcript.jsonl and return skipped=true.
+  const sideEmpty = await rpc('beta.predictIntent', undefined, {
+    reqId: 'side-req-empty',
+    mode: 'side',
+    conversationId: 'conv-main-disk',
+    turnId: 'side-empty',
+    turns: [],
+    language: 'en'
+  });
+  assert.equal(sideEmpty.ok, true);
+  assert.equal(sideEmpty.skipped, true);
+  assert.equal(sideEmpty.suggestion, '');
+  assert.deepEqual(predictCalls.at(-1).turns, []);
+
+  // 4) Synthetic sq: and empty conversationIds + rc~ Remote Control main coexist safely.
+  const sideSynthetic = await rpc('beta.predictIntent', undefined, {
+    reqId: 'side-req-synth',
+    mode: 'side',
+    conversationId: 'sq:rc~agent1~conv9',
+    turnId: 'sq-t1',
+    turns: [{ user: 'Side synthetic Q', assistant: 'Side synthetic A' }],
+    language: 'en'
+  });
+  assert.equal(sideSynthetic.ok, true);
+  assert.equal(sideSynthetic.suggestion, 'Next for Side synthetic Q');
+
+  const sideBlankId = await rpc('beta.predictIntent', undefined, {
+    reqId: 'side-req-blank',
+    mode: 'side',
+    conversationId: '',
+    turnId: 'sq-blank',
+    turns: [{ user: 'Side blank id Q', assistant: 'Side blank id A' }],
+    language: 'en'
+  });
+  assert.equal(sideBlankId.ok, true);
+  assert.equal(sideBlankId.suggestion, 'Next for Side blank id Q');
+
+  const rcMain = await rpc('beta.predictIntent', undefined, {
+    reqId: 'main-req-rc',
+    conversationId: 'rc~agent1~conv9',
+    turnId: 'rc-t1',
+    turns: [{ user: 'RC main Q', assistant: 'RC main A' }],
+    language: 'en'
+  });
+  assert.equal(rcMain.ok, true);
+  assert.equal(rcMain.suggestion, 'Next for RC main Q');
+
+  // 5) Concurrent main + side predictions: aborting side reqId MUST NOT abort main reqId.
+  const mainPromise = rpc('beta.predictIntent', undefined, {
+    reqId: 'concurrent-main-1',
+    conversationId: 'rc~agent1~conv9',
+    turnId: 'hold-main',
+    turns: [{ user: 'Hold main', assistant: 'Main waiting' }],
+    language: 'en'
+  });
+  const sidePromise = rpc('beta.predictIntent', undefined, {
+    reqId: 'concurrent-side-1',
+    mode: 'side',
+    conversationId: 'sq:rc~agent1~conv9',
+    turnId: 'hold-side',
+    turns: [{ user: 'Hold side', assistant: 'Side waiting' }],
+    language: 'en'
+  });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.ok(pendingMain && pendingSide, 'Both concurrent requests should be in-flight');
+
+  const abortSideRes = await rpc('beta.abortPredict', undefined, { reqId: 'concurrent-side-1' });
+  assert.deepEqual(abortSideRes, { ok: true, aborted: true });
+  const sideResult = await sidePromise;
+  assert.equal(sideResult.aborted, true);
+  assert.equal(pendingMain.params.signal.aborted, false, 'Aborting side request must not abort main request');
+
+  pendingMain.resolve({ ok: true, suggestion: 'Main survived side abort', suggestions: ['Main survived side abort'] });
+  const mainResult = await mainPromise;
+  assert.equal(mainResult.ok, true);
+  assert.equal(mainResult.suggestion, 'Main survived side abort');
+
+  // 6) Verify 100% memory-only: zero new cache files written to dataDir or appDataDir.
+  assert.deepEqual(snapshotFiles(dataDir), initialDataFiles, 'No files may be written to host dataDir');
+  assert.deepEqual(snapshotFiles(appDataDir), initialAppDataFiles, 'No files may be written to appDataDir');
+});
+
 test('#835 native host attaches local externalRuntimeBusy to state replies and defers automatic update.install', async t => {
   const appDataDir = mkdtempSync(join(tmpdir(), 'agy-host-835-'));
   const previous = process.env.ANTIGRAVITY_APP_DATA_DIR;
@@ -2035,3 +2814,86 @@ test('#835 native host attaches local externalRuntimeBusy to state replies and d
   const idleState = await rpc('state', undefined, { conversationId, knownRev: busyState.stateRev });
   assert.equal(idleState.externalRuntimeBusy, undefined);
 });
+
+test('startNativeIntegration attaches multiple hub windows concurrently and pipelines discover with CDP setup', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-parallel-attach-'));
+  const portFile = join(dataDir, 'DevToolsActivePort');
+  writeFileSync(portFile, '54997');
+  const targets = [
+    { id: 'hub-1', type: 'page', url: `${origin}/c/one`, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54997/devtools/page/hub-1' },
+    { id: 'hub-2', type: 'page', url: `${origin}/c/two`, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54997/devtools/page/hub-2' }
+  ];
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => targets }));
+
+  let inFlightConnects = 0;
+  let maxConcurrentConnects = 0;
+  let bindingSeenBeforeDiscoverFinished = false;
+  let discoverInFlight = false;
+  const host = startNativeIntegration({
+    dataDir,
+    portFile,
+    wsl: false,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus() {},
+    discover: async () => {
+      discoverInFlight = true;
+      await new Promise(r => setTimeout(r, 40));
+      discoverInFlight = false;
+      return [];
+    },
+    connect: async () => {
+      inFlightConnects += 1;
+      if (inFlightConnects > maxConcurrentConnects) maxConcurrentConnects = inFlightConnects;
+      await new Promise(r => setTimeout(r, 40));
+      inFlightConnects -= 1;
+      return {
+        socket: { addEventListener() {}, close() {} },
+        onEvent() {},
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Runtime.addBinding') {
+            if (discoverInFlight) bindingSeenBeforeDiscoverFinished = true;
+            return {};
+          }
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (method === 'Runtime.evaluate' && params.expression?.includes('const isHub=')) {
+            return { result: { value: { ua: 'Antigravity/2.43.1', isHub: true, title: 'Antigravity', sshHost: '', sshKind: '' } } };
+          }
+          return { result: { value: true } };
+        }
+      };
+    }
+  });
+  t.after(async () => {
+    await host();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  await host.ready;
+  assert.equal(maxConcurrentConnects, 2, 'Multiple hub windows must attach concurrently');
+  assert.equal(bindingSeenBeforeDiscoverFinished, true, 'discover() must overlap with Runtime.addBinding/Page.enable');
+});
+
+test('calendar-vendor.js is lazy-loaded via calendar.ensureLoaded RPC instead of eagerly bundled in nativeSource', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-lazy-calendar-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const eagerSrc = nativeSource(origin, [], { dataDir });
+  assert.equal(eagerSrc.includes('globalThis.__agyLoadCalendar=()=>{'), false, 'nativeSource should not eagerly inline calendar-vendor.js');
+  assert.equal(eagerSrc.includes('useDayPicker()'), false, 'nativeSource should not eagerly inline react-day-picker');
+
+  const evaluated = [];
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    evaluate(params) {
+      if (params.expression.includes('globalThis.__agyLoadCalendar=()=>{')) {
+        evaluated.push(params.expression);
+        return true;
+      }
+    }
+  });
+  const res = await rpc('calendar.ensureLoaded');
+  assert.deepEqual(res, { ok: true });
+  assert.equal(evaluated.length, 1);
+  assert.match(evaluated[0], /globalThis\.__agyLoadCalendar=/);
+});
+

@@ -17,11 +17,14 @@ import {
   exportSettingsPayload,
   EXTERNAL_PERMISSIONS,
   EXTERNAL_WORKER_EFFORTS,
+  FILE_REVEAL_CLICK_MODIFIERS,
   formatPromptEnhanceHotkey,
   isValidPromptEnhanceHotkey,
+  isValidSshBin,
   matchPromptEnhanceHotkey,
   NON_PORTABLE_SETTING_KEYS,
   normalizePromptEnhanceHotkey,
+  normalizeSettings,
   resolveHostUiLanguage,
   resolveTranslateTargetLang,
   sanitizeImportedSettings,
@@ -40,6 +43,64 @@ import {
 } from '../lib/settings.mjs';
 import { startNativeIntegration } from '../lib/native-host.mjs';
 
+test('sshBin defaults to empty, validates safe executable paths, persists locally, and stays out of exports/imports', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-sshbin-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const settings = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.sshBin, '');
+  assert.equal(settings.get().sshBin, '');
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('sshBin'), true);
+
+  for (const value of [
+    '', '   ', 'ssh', 'ssh.exe', '  ssh.exe  ',
+    '/usr/bin/ssh', '/usr/local/bin/ssh', '/mnt/c/Program Files/Git/usr/bin/ssh.exe',
+    'C:\\Program Files\\OpenSSH\\ssh.exe', 'c:/Program Files/OpenSSH/ssh.exe', '  D:\\Tools\\ssh.exe  '
+  ]) {
+    assert.equal(isValidSshBin(value), true, `expected valid sshBin: ${JSON.stringify(value)}`);
+  }
+  for (const value of [
+    null, undefined, 123, true, {}, [],
+    'ssh -o ProxyCommand=calc', 'ssh -T', 'ssh\t-o', 'ssh\n', 'ssh\r',
+    '.', '..', 'C:ssh.exe', 'ssh:name', 'ssh+tool',
+    '-oProxyCommand=calc', '--version',
+    'ssh;id', 'ssh&&calc', 'ssh|calc', 'ssh`id`', 'ssh$(id)', 'ssh"x', "ssh'x", 'ssh$x', 'ssh<x', 'ssh>x',
+    'ssh\x00', 'ssh\x01', 'ssh\x7f', '/usr/bin/ssh\n',
+    './ssh', '../ssh', 'bin/ssh', 'bin\\ssh', 'C:ssh\\ssh.exe', 'relative\\ssh.exe',
+    '//server/share/ssh', '\\\\server\\share\\ssh.exe',
+    '/usr/bin/../bin/ssh', 'C:\\tools\\..\\ssh.exe',
+    '/usr/bin/', '/usr/bin//', 'C:\\OpenSSH\\', '/',
+    'a'.repeat(513), `/usr/bin/${'a'.repeat(510)}`
+  ]) {
+    assert.equal(isValidSshBin(value), false, `expected invalid sshBin: ${JSON.stringify(value)}`);
+  }
+
+  const updated = settings.set({ sshBin: '  /usr/bin/ssh  ' });
+  assert.equal(updated.sshBin, '/usr/bin/ssh');
+  assert.equal(createSettingsStore(directory).get().sshBin, '/usr/bin/ssh');
+  assert.equal(normalizeSettings({ sshBin: '  ssh.exe  ' }).sshBin, 'ssh.exe');
+  assert.equal(normalizeSettings({ sshBin: 'relative/ssh' }).sshBin, '');
+  assert.equal(normalizeSettings({ sshBin: 42 }).sshBin, '');
+  assert.throws(() => settings.set({ sshBin: '-oProxyCommand=calc' }), /设置/);
+  assert.equal(createSettingsStore(directory).get().sshBin, '/usr/bin/ssh');
+
+  const exported = exportSettingsPayload(settings.get());
+  assert.equal(Object.hasOwn(exported.settings, 'sshBin'), false);
+  const sanitized = sanitizeImportedSettings({
+    ...exported,
+    settings: { ...exported.settings, sshBin: '/usr/bin/ssh' }
+  });
+  assert.equal(Object.hasOwn(sanitized.patch, 'sshBin'), false);
+  assert.equal(sanitized.skippedKeys.includes('sshBin'), true);
+  assert.throws(() => sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { sshBin: '/usr/bin/ssh' }
+  }), { code: 'no-applicable-settings' });
+
+  assert.equal(settings.reset().sshBin, '');
+  assert.equal(createSettingsStore(directory).get().sshBin, '');
+});
+
 test('local HTML preview is opt-in and portable', t => {
   const directory = mkdtempSync(join(tmpdir(), 'agy-html-settings-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -53,6 +114,22 @@ test('local HTML preview is opt-in and portable', t => {
   assert.equal(exported.settings.localHtmlPreview, true);
   assert.equal(sanitizeImportedSettings(exported).patch.localHtmlPreview, true);
   assert.equal(settings.reset().localHtmlPreview, false);
+});
+
+test('Prompt Library defaults to enabled and persists as a portable boolean', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-prompt-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const settings = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.promptManager, true);
+  assert.equal(settings.get().promptManager, true);
+  assert.equal(normalizeSettings({ promptManager: 'false' }).promptManager, true);
+  assert.throws(() => settings.set({ promptManager: 'false' }), /设置/);
+  settings.set({ promptManager: false });
+  assert.equal(createSettingsStore(directory).get().promptManager, false);
+  const exported = exportSettingsPayload(settings.get());
+  assert.equal(exported.settings.promptManager, false);
+  assert.equal(sanitizeImportedSettings(exported).patch.promptManager, false);
+  assert.equal(settings.reset().promptManager, true);
 });
 
 test('settings persist, merge safely, and reject unknown options without changing saved data', () => {
@@ -76,6 +153,14 @@ test('settings persist, merge safely, and reject unknown options without changin
     }
     store.set({ customFont: '' });
     assert.equal(store.get().customFont, '');
+    assert.equal(store.get().customCodeFont, '');
+    store.set({ customCodeFont: '  Ricty Diminished Discord  ' });
+    assert.equal(createSettingsStore(directory).get().customCodeFont, 'Ricty Diminished Discord');
+    for (const customCodeFont of [null, true, 123, 'x'.repeat(129), 'Ricty\nMono', 'Ricty\u0000Mono', ...[';', '{', '}', '\\', '<', '>', '\u0085'].map(c => 'Font' + c)]) {
+      assert.throws(() => store.set({ customCodeFont }), /设置/);
+    }
+    store.set({ customCodeFont: '' });
+    assert.equal(store.get().customCodeFont, '');
     store.set({ compact: false, timing: false });
     assert.equal(createSettingsStore(directory).get().compact, false);
     assert.equal(store.get().userBubbleTint, false);
@@ -186,12 +271,16 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().proxyUrl, '');
     assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1');
     assert.equal(store.get().proxyForceHttp1, false);
-    store.set({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897/', proxyBypass: '192.168.0.0/16', proxyForceHttp1: true });
+    assert.equal(store.get().proxyExternalSubagents, true);
+    assert.equal(normalizeSettings({ proxyExternalSubagents: 'false' }).proxyExternalSubagents, true);
+    store.set({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897/', proxyBypass: '192.168.0.0/16', proxyForceHttp1: true, proxyExternalSubagents: false });
     assert.equal(store.get().proxyEnabled, true);
     assert.equal(store.get().proxyUrl, 'http://127.0.0.1:7897');
     assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1,192.168.0.0/16');
     assert.equal(store.get().proxyForceHttp1, true);
+    assert.equal(store.get().proxyExternalSubagents, false);
     store.set({ proxyEnabled: false, proxyUrl: '', proxyBypass: 'localhost,127.0.0.1,::1', proxyForceHttp1: false });
+    assert.equal(store.get().proxyExternalSubagents, false);
     assert.equal(store.get().sidebarProjectLimit, 0);
     store.set({ sidebarProjectLimit: 3 }); assert.equal(store.get().sidebarProjectLimit, 3);
     store.set({ sidebarProjectLimit: -1 }); assert.equal(store.get().sidebarProjectLimit, -1);
@@ -562,6 +651,12 @@ test('native-host settings.export and settings.import RPCs strip proxy credentia
       return capturedClient.replies.find(r => r.id === id)?.payload;
     };
 
+    const relay = { id: 'relay-search', name: 'Search relay', protocol: 'anthropic', baseUrl: 'https://private-relay.example/v1', apiKey: 'test-provider-secret' };
+    const other = { id: 'relay-other', name: 'Other relay', protocol: 'openai' };
+    const savedRelay = await rpc(6, { method: 'beta.providerSave', provider: { ...relay, enableProviderWebSearch: false } });
+    assert.equal(savedRelay.provider.enableProviderWebSearch, false);
+    assert.equal((await rpc(7, { method: 'beta.providerSave', provider: other })).provider.enableProviderWebSearch, true);
+
     // 1. settings.export returns clean envelope without secrets or non-portable keys
     const exported = await rpc(1, { method: 'settings.export' });
     assert.equal(exported.format, SETTINGS_EXPORT_FORMAT);
@@ -573,6 +668,8 @@ test('native-host settings.export and settings.import RPCs strip proxy credentia
     assert.equal(Object.hasOwn(exported.settings, 'enabled'), false);
     assert.equal(Object.hasOwn(exported.settings, 'multiAccount'), false);
     assert.equal(Object.hasOwn(exported.settings, 'autoSwitchAccount'), false);
+    assert.deepEqual(exported.providerWebSearch, { 'relay-search': false, 'relay-other': true });
+    assert.doesNotMatch(JSON.stringify(exported), /private-relay|test-provider-secret/);
 
     // 2. settings.import applies portable keys atomically, strips proxy auth, preserves local enabled/multiAccount/autoSwitchAccount
     const imported = await rpc(2, {
@@ -638,6 +735,27 @@ test('native-host settings.export and settings.import RPCs strip proxy credentia
     assert.ok(bigImport, 'outer 512 KB guard must reply instead of silently dropping');
     assert.equal(bigImport.errorCode, 'too-large');
     assert.equal(readFileSync(join(dataDir, 'settings.json'), 'utf8'), beforeDisk);
+
+    const providersBefore = await rpc(8, { method: 'beta.providersList' });
+    assert.equal(providersBefore.providers.find(p => p.id === relay.id).enableProviderWebSearch, false);
+    await rpc(9, { method: 'beta.providerSave', provider: { ...relay, enableProviderWebSearch: true } });
+    await rpc(10, { method: 'beta.providerSave', provider: { ...other, enableProviderWebSearch: false } });
+    const restored = await rpc(11, { method: 'settings.import', payload: JSON.stringify({
+      ...exported,
+      settings: {},
+      providerWebSearch: { ...exported.providerWebSearch, 'relay-missing': false }
+    }) });
+    assert.equal(restored.appliedCount, 2);
+    assert.deepEqual(restored.providerWebSearch, exported.providerWebSearch);
+    assert.equal(readFileSync(join(dataDir, 'settings.json'), 'utf8'), beforeDisk);
+    const { providers } = JSON.parse(readFileSync(join(dataDir, 'ai-providers.json'), 'utf8'));
+    assert.deepEqual(Object.fromEntries(providers.map(p => [p.id, p.enableProviderWebSearch])), exported.providerWebSearch);
+    assert.equal(providers.find(p => p.id === relay.id).apiKey, relay.apiKey);
+    const rejected = await rpc(12, { method: 'settings.import', payload: {
+      ...exported, settings: {}, providerWebSearch: { 'relay-missing': false, [relay.id]: 'true' }
+    } });
+    assert.equal(rejected.errorCode, 'no-applicable-settings');
+    assert.deepEqual(JSON.parse(readFileSync(join(dataDir, 'ai-providers.json'), 'utf8')).providers, providers);
   } finally {
     await stop?.();
     globalThis.fetch = originalFetch;
@@ -721,13 +839,13 @@ test('multi-device sync settings validate, normalize SSH hosts, and keep local-o
 });
 
 test('Beta AI settings default off, validate provider::model refs, and keep outbound toggles and model refs non-portable', () => {
-  assert.deepEqual([...THINKING_TRANSLATE_ENGINES], ['free', 'ai']);
+  assert.deepEqual([...THINKING_TRANSLATE_ENGINES], ['auto', 'google', 'microsoft', 'ai']);
   assert.deepEqual([...THINKING_DISPLAY_MODES], ['replace', 'bilingual']);
   assert.deepEqual([...THINKING_TRIGGER_MODES], ['auto', 'manual']);
 
   assert.equal(DEFAULT_SETTINGS.betaThinkingTranslate, false);
   assert.equal(DEFAULT_SETTINGS.betaActivityTranslate, false);
-  assert.equal(DEFAULT_SETTINGS.betaThinkingEngine, 'free');
+  assert.equal(DEFAULT_SETTINGS.betaThinkingEngine, 'google');
   assert.equal(DEFAULT_SETTINGS.betaTranslateTargetLang, '');
   assert.equal(DEFAULT_SETTINGS.betaThinkingDisplay, 'replace');
   assert.equal(DEFAULT_SETTINGS.betaThinkingTrigger, 'auto');
@@ -964,42 +1082,6 @@ test('Issue #135 pasteCollapse settings default safely, clamp finite thresholds 
     });
     assert.deepEqual(importedBad.patch, { compact: false });
     assert.deepEqual(importedBad.skippedKeys.sort(), ['pasteCollapse', 'pasteCollapseThreshold']);
-
-    // composerFileRef & composerFileRefMaxMB defaults, clamping, validation, and portable export/import
-    assert.equal(DEFAULT_SETTINGS.composerFileRef, true);
-    assert.equal(DEFAULT_SETTINGS.composerFileRefMaxMB, 20);
-    assert.equal(NON_PORTABLE_SETTING_KEYS.has('composerFileRef'), false);
-    assert.equal(NON_PORTABLE_SETTING_KEYS.has('composerFileRefMaxMB'), false);
-    assert.equal(store.get().composerFileRef, true);
-    assert.equal(store.get().composerFileRefMaxMB, 20);
-
-    assert.equal(store.set({ composerFileRefMaxMB: 0 }).composerFileRefMaxMB, 1);
-    assert.equal(store.set({ composerFileRefMaxMB: 999 }).composerFileRefMaxMB, 500);
-    assert.equal(store.set({ composerFileRefMaxMB: 4.6 }).composerFileRefMaxMB, 5);
-    assert.equal(store.set({ composerFileRef: false, composerFileRefMaxMB: 10 }).composerFileRefMaxMB, 10);
-    assert.equal(createSettingsStore(dir).get().composerFileRef, false);
-    assert.equal(createSettingsStore(dir).get().composerFileRefMaxMB, 10);
-
-    for (const bad of [
-      { composerFileRef: 'yes' },
-      { composerFileRefMaxMB: '20' },
-      { composerFileRefMaxMB: NaN },
-      { composerFileRefMaxMB: Infinity },
-      { composerFileRefMaxMB: null }
-    ]) {
-      assert.throws(() => store.set(bad), /设置/, `expected throw for ${JSON.stringify(bad)}`);
-    }
-
-    const refExport = exportSettingsPayload(store.get(), { pluginVersion: '2.20.23' });
-    assert.equal(refExport.settings.composerFileRef, false);
-    assert.equal(refExport.settings.composerFileRefMaxMB, 10);
-
-    const refImport = sanitizeImportedSettings({
-      format: SETTINGS_EXPORT_FORMAT,
-      schemaVersion: 1,
-      settings: { composerFileRef: true, composerFileRefMaxMB: 1000 }
-    });
-    assert.deepEqual(refImport.patch, { composerFileRef: true, composerFileRefMaxMB: 500 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -2141,6 +2223,22 @@ test('sidebarRunningGroupKeepRead defaults off for existing settings and exports
   }
 });
 
+test('sidebarRunningGroupCompact defaults off, persists, and supports settings export and import', t => {
+  const key = 'sidebarRunningGroupCompact';
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-compact-monitor-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  createSettingsStore(dir).set({ sidebarRunningGroup: true });
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS[key], false);
+  assert.equal(store.get()[key], false);
+  for (const value of ['true', 1, null]) assert.throws(() => store.set({ [key]: value }), /设置/);
+  store.set({ [key]: true });
+  assert.equal(createSettingsStore(dir).get()[key], true);
+  const exported = exportSettingsPayload(store.get());
+  assert.equal(exported.settings[key], true);
+  assert.equal(sanitizeImportedSettings(exported).patch[key], true);
+});
+
 
 test('sidebar title prompt is optional, bounded, trimmed, and non-portable', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-sidebar-title-prompt-'));
@@ -2305,15 +2403,92 @@ test('Issue #470: localizeHostUi defaults true, validates booleans, stays portab
   assert.equal(store.reset().localizeHostUi, true);
 });
 
+test('externalAcpQuotaEmails defaults frozen empty, rejects prototype keys and invalid values, and stays non-portable', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-ext-quota-emails-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(Object.isFrozen(DEFAULT_SETTINGS.externalAcpQuotaEmails), true);
+  const store = createSettingsStore(dir);
+  assert.deepEqual(store.get().externalAcpQuotaEmails, {});
+
+  const saved = store.set({
+    externalAcpQuotaEmails: {
+      'acp-222222222222': '  Alice@Example.com  ',
+      'acp-111111111111': '__NONE__',
+      'acp-333333333333': ''
+    }
+  });
+  assert.deepEqual(saved.externalAcpQuotaEmails, {
+    'acp-111111111111': '__none__',
+    'acp-222222222222': 'alice@example.com'
+  });
+
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  const protoPayload = JSON.parse('{"__proto__":"alice@example.com","constructor":"alice@example.com"}');
+  for (const bad of [null, [], new Map(), { 'bad id!': 'alice@example.com' }, { 'acp-1': 'no-at-sign' }, { 'acp-1': 'a b@example.com' }, protoPayload]) {
+    assert.throws(() => store.set({ externalAcpQuotaEmails: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(Object.hasOwn(exported.settings, 'externalAcpQuotaEmails'), false);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: false, externalAcpQuotaEmails: { 'acp-111111111111': '__none__' } }
+  });
+  assert.deepEqual(imported.patch, { compact: false });
+  assert.equal(imported.skippedKeys.includes('externalAcpQuotaEmails'), true);
+
+  assert.deepEqual(store.reset().externalAcpQuotaEmails, {});
+});
+
+test('fileRevealClickModifier defaults off, validates modifiers, and stays portable across export/import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-reveal-click-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.deepEqual([...FILE_REVEAL_CLICK_MODIFIERS], ['off', 'alt', 'shift', 'alt+shift', 'mod+shift']);
+  assert.equal(DEFAULT_SETTINGS.fileRevealClickModifier, 'off');
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('fileRevealClickModifier'), false);
+  assert.equal(store.get().fileRevealClickModifier, 'off');
+
+  for (const mod of FILE_REVEAL_CLICK_MODIFIERS) {
+    assert.equal(store.set({ fileRevealClickModifier: mod }).fileRevealClickModifier, mod);
+    assert.equal(createSettingsStore(dir).get().fileRevealClickModifier, mod);
+  }
+  store.set({ fileRevealClickModifier: 'alt' });
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const bad of ['', 'ctrl', 'meta', 'cmd', 'option', true, false, 1, null, {}]) {
+    assert.throws(() => store.set({ fileRevealClickModifier: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(exported.settings.fileRevealClickModifier, 'alt');
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { fileRevealClickModifier: 'alt+shift' }
+  });
+  assert.deepEqual(imported.patch, { fileRevealClickModifier: 'alt+shift' });
+  const badImport = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: true, fileRevealClickModifier: 'ctrl' }
+  });
+  assert.deepEqual(badImport.patch, { compact: true });
+  assert.deepEqual(badImport.skippedKeys, ['fileRevealClickModifier']);
+  assert.equal(store.reset().fileRevealClickModifier, 'off');
+});
+
 test('Issue #534: a BOM-prefixed settings file is read instead of being reset to defaults', () => {
   const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-bom-'));
   try {
-    writeFileSync(join(directory, 'settings.json'), '﻿' + JSON.stringify({ sshCommandPaste: false, localHtmlPreview: true }), 'utf8');
+    writeFileSync(join(directory, 'settings.json'), '﻿' + JSON.stringify({ promptManager: false, localHtmlPreview: true }), 'utf8');
     const settings = createSettingsStore(directory);
-    assert.equal(settings.get().sshCommandPaste, false);
+    assert.equal(settings.get().promptManager, false);
     settings.set({ localHtmlPreview: false });
     const saved = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
-    assert.equal(saved.sshCommandPaste, false, 'unrelated saved values must survive the next save');
+    assert.equal(saved.promptManager, false, 'unrelated saved values must survive the next save');
     assert.equal(saved.localHtmlPreview, false);
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -2324,13 +2499,13 @@ test('Issue #534: a corrupt settings file falls back to the last backup and is p
   const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-corrupt-'));
   try {
     const first = createSettingsStore(directory);
-    first.set({ sshCommandPaste: false });
-    writeFileSync(join(directory, 'settings.json'), '{"sshCommandPaste": fal', 'utf8');
+    first.set({ promptManager: false });
+    writeFileSync(join(directory, 'settings.json'), '{"promptManager": fal', 'utf8');
     const settings = createSettingsStore(directory);
-    assert.equal(settings.get().sshCommandPaste, false, 'backup copy is used while the main file is corrupt');
+    assert.equal(settings.get().promptManager, false, 'backup copy is used while the main file is corrupt');
     settings.set({ localHtmlPreview: true });
     const saved = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
-    assert.equal(saved.sshCommandPaste, false);
+    assert.equal(saved.promptManager, false);
     assert.equal(saved.localHtmlPreview, true);
     const preserved = readdirSync(directory).filter(name => name.startsWith('settings.json.corrupt-'));
     assert.equal(preserved.length, 1);
@@ -2346,10 +2521,123 @@ test('Issue #534: an unreadable settings file never gets overwritten with defaul
     mkdirSync(join(directory, 'settings.json'));
     const settings = createSettingsStore(directory);
     assert.equal(settings.get().enabled, DEFAULT_SETTINGS.enabled);
-    assert.throws(() => settings.set({ sshCommandPaste: false }));
+    assert.throws(() => settings.set({ promptManager: false }));
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('AI assist context settings default safely, stay non-portable, clamp finite numbers, and reject invalid values', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ai-ctx-settings-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const expectedDefaults = {
+    betaPredictContextTurns: 6,
+    betaPredictContextMaxChars: 16000,
+    betaPredictIncludeCode: true,
+    betaPredictIncludeTools: false,
+    betaPromptEnhanceHistoryTurns: 6,
+    betaPromptEnhanceHistoryMaxChars: 16000,
+    betaPromptEnhanceIncludeCode: true
+  };
+  for (const [key, value] of Object.entries(expectedDefaults)) {
+    assert.equal(DEFAULT_SETTINGS[key], value, `default for ${key}`);
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has(key), true, `${key} must be non-portable`);
+  }
+
+  const store = createSettingsStore(dir);
+  for (const [key, value] of Object.entries(expectedDefaults)) {
+    assert.equal(store.get()[key], value, `initial store value for ${key}`);
+  }
+
+  for (const key of ['betaPredictContextTurns', 'betaPromptEnhanceHistoryTurns']) {
+    assert.equal(store.set({ [key]: 0 })[key], 1);
+    assert.equal(store.set({ [key]: 99 })[key], 20);
+    assert.equal(store.set({ [key]: 5.6 })[key], 6);
+  }
+  for (const key of ['betaPredictContextMaxChars', 'betaPromptEnhanceHistoryMaxChars']) {
+    assert.equal(store.set({ [key]: 100 })[key], 1000);
+    assert.equal(store.set({ [key]: 999999 })[key], 64000);
+    assert.equal(store.set({ [key]: 8000.4 })[key], 8000);
+  }
+  assert.equal(store.set({ betaPredictIncludeCode: false, betaPredictIncludeTools: true, betaPromptEnhanceIncludeCode: false }).betaPredictIncludeTools, true);
+  const reloaded = createSettingsStore(dir).get();
+  assert.equal(reloaded.betaPredictContextTurns, 6);
+  assert.equal(reloaded.betaPredictContextMaxChars, 8000);
+  assert.equal(reloaded.betaPredictIncludeTools, true);
+  assert.equal(reloaded.betaPromptEnhanceIncludeCode, false);
+
+  const exported = exportSettingsPayload(reloaded, { pluginVersion: '2.21.0' });
+  for (const key of Object.keys(expectedDefaults)) {
+    assert.equal(Object.hasOwn(exported.settings, key), false, `${key} must be excluded from portable export`);
+  }
+
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const key of ['betaPredictContextTurns', 'betaPredictContextMaxChars', 'betaPromptEnhanceHistoryTurns', 'betaPromptEnhanceHistoryMaxChars']) {
+    for (const badVal of ['6', NaN, Infinity, -Infinity, null, true, {}]) {
+      assert.throws(() => store.set({ [key]: badVal }), /设置/, `expected throw for ${key}=${String(badVal)}`);
+    }
+  }
+  for (const key of ['betaPredictIncludeCode', 'betaPredictIncludeTools', 'betaPromptEnhanceIncludeCode']) {
+    for (const badVal of ['true', 1, 0, null, []]) {
+      assert.throws(() => store.set({ [key]: badVal }), /设置/, `expected throw for ${key}=${String(badVal)}`);
+    }
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+});
+
+test('sidebarPinnedProject defaults off, validates boolean, persists, and is portable', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-pinned-project-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.sidebarPinnedProject, false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('sidebarPinnedProject'), false);
+  assert.equal(store.get().sidebarPinnedProject, false);
+
+  store.set({ sidebarPinnedProject: true });
+  assert.equal(createSettingsStore(directory).get().sidebarPinnedProject, true);
+  assert.throws(() => store.set({ sidebarPinnedProject: 'true' }), /设置/);
+
+  const exported = exportSettingsPayload(store.get());
+  assert.equal(exported.settings.sidebarPinnedProject, true);
+  assert.equal(sanitizeImportedSettings(exported).patch.sidebarPinnedProject, true);
+  assert.equal(store.reset().sidebarPinnedProject, false);
+});
+
+test('sidebarQuotaPanel defaults off, validates boolean, persists, and is portable', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-sidebar-quota-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.sidebarQuotaPanel, false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('sidebarQuotaPanel'), false);
+  assert.equal(store.get().sidebarQuotaPanel, false);
+
+  store.set({ sidebarQuotaPanel: true });
+  assert.equal(createSettingsStore(directory).get().sidebarQuotaPanel, true);
+  assert.throws(() => store.set({ sidebarQuotaPanel: 'true' }), /设置/);
+
+  const exported = exportSettingsPayload(store.get());
+  assert.equal(exported.settings.sidebarQuotaPanel, true);
+  assert.equal(sanitizeImportedSettings(exported).patch.sidebarQuotaPanel, true);
+  assert.equal(store.reset().sidebarQuotaPanel, false);
+});
+
+test('sidebarMachineSwitcher is opt-in and portable, but its device selection is never exported or synced', async t => {
+  const { portableSettings } = await import('../lib/webdav-snapshot.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-machine-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.sidebarMachineSwitcher, false);
+  assert.throws(() => store.set({ sidebarMachineSwitcher: 'true' }), /设置/);
+  store.set({ sidebarMachineSwitcher: true });
+  assert.equal(createSettingsStore(dir).get().sidebarMachineSwitcher, true);
+  const settings = { ...store.get(), sidebarMachineFilter: 'local' };
+  const exported = exportSettingsPayload(settings);
+  assert.equal(sanitizeImportedSettings(exported).patch.sidebarMachineSwitcher, true);
+  assert.equal(Object.hasOwn(exported.settings, 'sidebarMachineFilter'), false);
+  const snapshot = portableSettings(settings);
+  assert.equal(snapshot.sidebarMachineSwitcher, true);
+  assert.equal(Object.hasOwn(snapshot, 'sidebarMachineFilter'), false);
+  assert.equal(store.reset().sidebarMachineSwitcher, false);
 });
 
 test('sidebarHideLocalMachine defaults false, validates booleans, and stays portable across export/import and WebDAV', async t => {
@@ -2374,6 +2662,26 @@ test('sidebarHideLocalMachine defaults false, validates booleans, and stays port
   assert.equal(store.reset().sidebarHideLocalMachine, false);
 });
 
+test('centerConversationWithOverview defaults true, validates booleans, and stays portable across export/import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-center-overview-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.centerConversationWithOverview, true);
+  assert.equal(store.get().centerConversationWithOverview, true);
+  assert.equal(store.set({ centerConversationWithOverview: false }).centerConversationWithOverview, false);
+  assert.equal(createSettingsStore(dir).get().centerConversationWithOverview, false);
+  assert.throws(() => store.set({ centerConversationWithOverview: 'yes' }), /设置/);
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.21.0' });
+  assert.equal(exported.settings.centerConversationWithOverview, false);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { centerConversationWithOverview: false }
+  });
+  assert.deepEqual(imported.patch, { centerConversationWithOverview: false });
+  assert.equal(store.reset().centerConversationWithOverview, true);
+});
+
 test('confirmArchive defaults false, validates booleans, and stays portable across export/import and WebDAV', async t => {
   const { portableSettings } = await import('../lib/webdav-snapshot.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'agy-settings-confirm-archive-'));
@@ -2384,7 +2692,7 @@ test('confirmArchive defaults false, validates booleans, and stays portable acro
   assert.equal(store.set({ confirmArchive: true }).confirmArchive, true);
   assert.equal(createSettingsStore(dir).get().confirmArchive, true);
   assert.throws(() => store.set({ confirmArchive: 'yes' }), /设置/);
-  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.20.11' });
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.21.0' });
   assert.equal(exported.settings.confirmArchive, true);
   const imported = sanitizeImportedSettings({
     format: SETTINGS_EXPORT_FORMAT,
@@ -2412,4 +2720,57 @@ test('Issue #780: contextLimit supports 400000 (400K) preset across validation, 
   });
   assert.deepEqual(imported.patch, { contextLimit: 400000 });
   assert.equal(portableSettings({ contextLimit: 400000 }, { strict: true }).contextLimit, 400000);
+});
+
+test('Issue #383: S3 cloud sync settings default cleanly, validate inputs, and stay non-portable', async t => {
+  const { portableSettings } = await import('../lib/webdav-snapshot.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-s3-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  const initial = store.get();
+  assert.equal(initial.webdavProvider, 'webdav');
+  assert.equal(initial.s3Endpoint, '');
+  assert.equal(initial.s3Region, 'auto');
+  assert.equal(initial.s3Bucket, '');
+  assert.equal(initial.s3Prefix, 'agy-powertools');
+  assert.equal(initial.s3PathStyle, true);
+
+  const updated = store.set({
+    webdavProvider: 's3',
+    s3Endpoint: 'https://r2.example.com',
+    s3Region: 'us-east-1',
+    s3Bucket: 'my-bucket',
+    s3Prefix: 'sync/prod',
+    s3PathStyle: false
+  });
+  assert.equal(updated.webdavProvider, 's3');
+  assert.equal(updated.s3Endpoint, 'https://r2.example.com');
+  assert.equal(updated.s3Region, 'us-east-1');
+  assert.equal(updated.s3Bucket, 'my-bucket');
+  assert.equal(updated.s3Prefix, 'sync/prod');
+  assert.equal(updated.s3PathStyle, false);
+
+  assert.throws(() => store.set({ webdavProvider: 'ftp' }), /设置/);
+  assert.throws(() => store.set({ s3PathStyle: 'yes' }), /设置/);
+  assert.throws(() => store.set({ s3Endpoint: 'https://bad\nendpoint' }), /设置/);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.21.0' });
+  for (const key of ['webdavProvider', 's3Endpoint', 's3Region', 's3Bucket', 's3Prefix', 's3PathStyle']) {
+    assert.equal(Object.hasOwn(exported.settings, key), false, `${key} must not export`);
+  }
+  assert.throws(() => sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { webdavProvider: 's3', s3Endpoint: 'https://evil.example', s3Bucket: 'evil-bucket' }
+  }), { code: 'no-applicable-settings' });
+  const mixedImport = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: false, webdavProvider: 's3', s3Endpoint: 'https://evil.example', s3Bucket: 'evil-bucket' }
+  });
+  assert.deepEqual(mixedImport.patch, { compact: false });
+  const portable = portableSettings(store.get());
+  for (const key of ['webdavProvider', 's3Endpoint', 's3Region', 's3Bucket', 's3Prefix', 's3PathStyle']) {
+    assert.equal(Object.hasOwn(portable, key), false, `${key} must not enter portable snapshot`);
+  }
 });

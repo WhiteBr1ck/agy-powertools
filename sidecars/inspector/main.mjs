@@ -2,7 +2,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAppDataDir, listRecentConversations, resolveConversationId, parseSessionData, exportTranscript } from '../../lib/session-parser.mjs';
-import { flushPendingAnalyticsWrites } from '../../lib/analytics.mjs';
+import { flushPendingAnalyticsWrites, warmAnalyticsCaches } from '../../lib/analytics.mjs';
 import { startNativeIntegration } from '../../lib/native-host.mjs';
 import { serveRuntime } from '../../lib/runtime-control.mjs';
 import { handleSidecarExternalWake, isAgentApiWakeAvailable, reconcileDeadWorkerBatches } from '../../lib/external-wakeup.mjs';
@@ -94,7 +94,6 @@ if (isDirectRun) {
       if (result.reason === 'busy' && attempts > 0) setTimeout(() => repairWakeup(attempts - 1), 5000).unref();
     } catch (error) { console.warn('[wakeup]', error.message); }
   };
-  repairWakeup(12);
   const settings = createSettingsStore(paths.data);
   const fxStore = createExchangeRateStore(paths.data, { home: paths.home, env: process.env });
   const initCurrency = settings.get().currency;
@@ -283,9 +282,8 @@ if (isDirectRun) {
       }
       const next = settings.set(nextPatch);
       if (!next.enabled || !next.localHtmlPreview) localHtmlPreview.clear();
-      if (prev.betaThinkingTranslate && !next.betaThinkingTranslate) stop.purgeTranslateCache?.();
+      stop.syncTranslationSettings(prev, next, nextPatch);
       if ((prev.officePreview && !next.officePreview) || (prev.enabled && !next.enabled)) stop.disposeOfficePreview?.();
-      stop.syncTitleRenamer?.();
       if (prev.enabled !== next.enabled || prev.language !== next.language || prev.updateChannel !== next.updateChannel) {
         void stop.syncCompatNotice?.().catch(() => {});
       }
@@ -304,6 +302,11 @@ if (isDirectRun) {
   }).catch(() => async () => {});
   sidecarOrigin = closeWebUi.origin || '';
   let shuttingDown = false;
+  let analyticsWarmTimer = null;
+  const wakeupRepairTimer = setTimeout(() => {
+    if (!shuttingDown) repairWakeup(12);
+  }, 0);
+  wakeupRepairTimer.unref?.();
   // Crash recovery: a worker host that died without reporting a result would leave an
   // armed completion batch pending forever, so the parent conversation would never be
   // woken again. This lightweight sweep reconciles dead hosts and fires the wake.
@@ -326,6 +329,8 @@ if (isDirectRun) {
   deadWorkerReconcileTimer?.unref?.();
   const stopWatchdog = () => {
     if (deadWorkerReconcileTimer) clearInterval(deadWorkerReconcileTimer);
+    if (analyticsWarmTimer) { clearTimeout(analyticsWarmTimer); analyticsWarmTimer = null; }
+    clearTimeout(wakeupRepairTimer);
   };
   const stopWithFlush = async opts => {
     // Stop new watchdog work while the Sidecar drains.
@@ -336,7 +341,7 @@ if (isDirectRun) {
       await stop(opts);
     } finally {
       destroyProxyPools();
-      await flushPendingAnalyticsWrites({ timeoutMs: 2000 });
+      await flushPendingAnalyticsWrites({ timeoutMs: 2000, flushDirty: true });
     }
   };
   const runtimeHealth = async () => ({
@@ -355,6 +360,17 @@ if (isDirectRun) {
       wakeToken,
       env: process.env
     })
+  });
+  // Wait until initial CDP discovery settles before running synchronous analytics cache migration.
+  void Promise.resolve(stop.ready).catch(() => {}).finally(() => {
+    if (shuttingDown) return;
+    analyticsWarmTimer = setTimeout(() => {
+      analyticsWarmTimer = null;
+      if (shuttingDown) return;
+      try { warmAnalyticsCaches(getAppDataDir(), settings.get()); }
+      catch (error) { console.warn('[analytics]', error.message); }
+    }, 1200);
+    analyticsWarmTimer.unref?.();
   });
   for (const event of ['SIGINT', 'SIGTERM']) {
     process.on(event, async () => {

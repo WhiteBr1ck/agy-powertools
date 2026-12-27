@@ -27,7 +27,7 @@ function picker(loadLocalFonts, fontError = '', language = 'zh-CN', initialOptio
   });
   vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), context);
   const panels = context.__agyPanels({
-    options: () => options, t: value => value, settingsError: () => '', customFontError: () => fontError, loadLocalFonts,
+    options: () => options, t: value => value, settingsError: () => '', customFontError: () => fontError, customCodeFontError: () => fontError, loadLocalFonts,
     fontInfo: name => name === 'Test Family' ? { cn: '测试字体', tw: '測試字體', weights: [400, 600, 700] }
       : name === 'Single Weight' ? { cn: '单字重字体', weights: [400] } : {},
     state: () => null,
@@ -54,7 +54,7 @@ function picker(loadLocalFonts, fontError = '', language = 'zh-CN', initialOptio
       children: Array.isArray(node.children) ? node.children.map(expand) : node.children
     };
   };
-  const component = all(panels.Settings(), node => node.type?.name === 'CustomFontSetting')[0].type;
+  const component = all(panels.Settings(), node => node.type?.name === componentName)[0].type;
   states = [];
   const render = () => { index = 0; effectIndex = 0; return expand(component()); };
   const byId = (tree, id) => all(tree, node => node.props?.['data-testid'] === id);
@@ -181,6 +181,34 @@ test('searches both scripts in all UI languages and saves the CSS family', async
   }
 });
 
+test('代码字体独立搜索、选择、重置与错误隔离，不改动字重', async () => {
+  const ui = picker(async () => ['Noto Sans JP', 'Ricty Diminished Discord'], '', 'zh-CN', { customFont: 'Noto Sans JP', customFontWeight: 500 }, 'CustomCodeFontSetting');
+  ui.open(ui.render());
+  await tick();
+  let tree = ui.render();
+  assert.equal(ui.byId(tree, 'agy-code-font-picker-option').length, 2);
+  assert.equal(ui.all(ui.byId(tree, 'agy-code-font-picker')[0], node => node.props['data-agy-powertools-root'] === 'font-picker').length, 1);
+  ui.byId(tree, 'agy-code-font-picker-search')[0].props.onChange({ target: { value: 'ricty' } });
+  tree = ui.render();
+  const matches = ui.byId(tree, 'agy-code-font-picker-option');
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].props['data-font-family'], 'Ricty Diminished Discord');
+  matches[0].props.onClick();
+  await tick();
+  assert.deepEqual(ui.calls, [{ customCodeFont: 'Ricty Diminished Discord' }]);
+  ui.open(ui.render());
+  await tick();
+  await ui.byId(ui.render(), 'agy-custom-code-font-reset')[0].props.onClick();
+  assert.deepEqual(ui.calls, [{ customCodeFont: 'Ricty Diminished Discord' }, { customCodeFont: '' }]);
+
+  const uiErr = picker(async () => { throw new Error('权限被拒绝'); }, '字体尚未安装', 'zh-CN', { customCodeFont: 'Missing' }, 'CustomCodeFontSetting');
+  uiErr.open(uiErr.render());
+  await tick();
+  tree = uiErr.render();
+  assert.equal(uiErr.byId(tree, 'agy-custom-code-font-error')[0].children[0], '字体尚未安装');
+  assert.equal(uiErr.byId(tree, 'agy-code-font-picker-error').length, 1);
+});
+
 test('Issue #838: 大字体库按虚拟窗口渲染并仅按需本地化可见字体，关闭时暂停并清空选项', async () => {
   const manyFonts = Array.from({ length: 300 }, (_, i) => `Font ${String(i).padStart(3, '0')}`);
   const loadArgs = [], localizeCalls = [];
@@ -238,7 +266,7 @@ test('Issue #838: 大字体库按虚拟窗口渲染并仅按需本地化可见�
 });
 
 test('Issue #838: 大字体库中的方向键、Home 与 End 按完整列表移动焦点', async () => {
-  for (const [componentName, prefix] of [['CustomFontSetting', 'agy-font-picker']]) {
+  for (const [componentName, prefix] of [['CustomFontSetting', 'agy-font-picker'], ['CustomCodeFontSetting', 'agy-code-font-picker']]) {
     const names = Array.from({ length: 200 }, (_, i) => `Font ${String(i).padStart(3, '0')}`);
     const ui = picker(async () => names, '', 'en', {}, componentName, { runEffects: true });
     ui.open(ui.render());

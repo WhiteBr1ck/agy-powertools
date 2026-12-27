@@ -1171,7 +1171,7 @@ test('sidebar monitor decorates running rows with flowing beam, hides only 4-dot
   assert.doesNotMatch(css, /\.pt-run-group\{[^}]*border-(?:top|bottom):/);
   assert.match(css, /\.pt-run-title\{[^}]*font-size:var\(--pt-run-title-size,13px\);/);
   assert.match(css, /\.pt-run-title\{[^}]*color:var\(--pt-run-title-color,var\(--secondary-foreground,var\(--foreground\)\)\);/);
-  assert.match(css, /\.pt-run-toggle\{[^}]*font-size:var\(--pt-run-head-size,12px\);/);
+  assert.match(css, /\.pt-run-toggle\{[^}]*color:var\(--pt-run-head-color,var\(--muted-foreground\)\);[^}]*font-size:var\(--pt-run-head-size,12px\);[^}]*font-weight:var\(--pt-run-head-weight,var\(--agy-fw-semibold,600\)\);/);
   for (const [part, size] of Object.entries({ meta: 12, count: 11, badge: 11 })) {
     assert.match(css, new RegExp(`\\.pt-run-${part}\\{[^}]*font-size:${size}px;`));
   }
@@ -1403,10 +1403,12 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   const hookStates = new Map();
   let currentComp = 'Settings';
   let hookIdx = 0;
+  const matchMedia = query => ({ matches: /prefers-reduced-motion:\s*reduce/.test(query) });
   const ctx = vm.createContext({
     document,
     URL,
-    window: { addEventListener() {}, removeEventListener() {} },
+    matchMedia,
+    window: { matchMedia, addEventListener() {}, removeEventListener() {} },
     location: { pathname: '/powertools' },
     React: {
       Fragment: Symbol('Fragment'),
@@ -1437,19 +1439,19 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
     XP: props => ({ type: 'switch', props, children: [] }),
     UP: props => ({ type: 'row', props, children: [props.rightElement, props.extraContent] }),
     TP: ({ children }) => ({ type: 'card', props: {}, children }),
-    VP: ({ children }) => ({ type: 'section', props: {}, children }),
+    VP: ({ children, headerRight }) => ({ type: 'section', props: {}, children: [headerRight, ...children] }),
     dq: props => ({ type: 'icon', props, children: [] }),
     Sy: ({ children }) => children,
     Wz: ({ children }) => children
   });
   vm.runInContext(panelsSrc, ctx);
   let panelQuotaTone = 'critical';
-  const renderWith = opts => {
+  const renderWith = (opts, extraEnv = {}) => {
     const panels = ctx.__agyPanels({
       adapter: { router: () => ({ navigate() {} }) },
       t: s => s,
       version: '2.16.3',
-      defaults: opts,
+      defaults: { ...opts, sidebarRunningGroupCompact: false },
       project: { name: 'Agy Powertools', githubUrl: 'https://github.com/whitzard0421/agy-powertools', subscriptionUrl: '' },
       options: () => opts,
       settingsError: () => '',
@@ -1473,7 +1475,8 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
       setSidebarBeamPreview: v => { previewOn = Boolean(v); },
       subscribe: () => () => {},
       revision: () => 0,
-      platform: 'win32'
+      platform: 'win32',
+      ...extraEnv
     });
     const expand = node => {
       if (!node || typeof node !== 'object') return node;
@@ -1566,21 +1569,61 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-outside')), '外光晕脉冲');
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-inner').props.onClick();
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-sweep').props.onClick();
-  // Composer working beam is a 360-degree WebGL perimeter orbit, so it MUST NOT render the inline bottom-sweep stage; keep Try preview button.
+  // Composer working beam renders a dedicated 360-degree live composer preview stage (not the bottom-sweep sidebar stage) alongside the Try preview button.
   assert.equal(onNodes.find(n => n.props?.['data-testid'] === 'agy-composer-beam-stage'), undefined);
+  const composerPreviewStage = onNodes.find(n => n.props?.['data-testid'] === 'agy-composer-beam-preview-stage');
+  assert.ok(composerPreviewStage);
+  assert.equal(composerPreviewStage.props['data-palette'], 'quota');
+  assert.equal(composerPreviewStage.props['data-quota-tone'], 'critical');
+  assert.equal(composerPreviewStage.props['data-speed'], '125');
+  assert.equal(composerPreviewStage.props['data-thickness'], '60');
+  const composerFallbackBeam = onNodes.find(n => n.props?.['data-testid'] === 'agy-composer-beam-preview-beam');
+  assert.ok(composerFallbackBeam);
+  assert.equal(composerFallbackBeam.type, 'svg');
+  assert.equal(composerFallbackBeam.props['data-active'], 'true');
+  assert.equal(composerFallbackBeam.props['data-thickness'], '60');
+  assert.equal(composerFallbackBeam.props.style['--agy-beam-speed'], '1.25');
+  const composerFallbackArc = collectNodes(composerFallbackBeam).find(n => n.type === 'path');
+  assert.equal(composerFallbackArc?.props?.strokeWidth, 1.2);
+  assert.match(composerFallbackArc.props.className, /\bpt-composer-beam-fallback-arc\b/);
+  let capturedWebglProps = null;
+  const webglTree = renderWith(
+    { enabled: true, language: 'zh-CN', composerWorkingBeam: true, composerWorkingBeamPalette: 'aurora', composerWorkingBeamSpeed: 150, composerWorkingBeamThickness: 45, sidebarRunningBeam: false, sidebarRunningGroup: false, sidebarProjectLimit: 0 },
+    {
+      ComposerWorkingBeam: props => {
+        capturedWebglProps = props;
+        return { type: 'canvas', props: { 'data-testid': props.testId, 'data-active': String(props.active) }, children: [] };
+      }
+    }
+  );
+  const webglNodes = collectNodes(webglTree);
+  assert.equal(webglNodes.find(n => n.props?.['data-testid'] === 'agy-composer-beam-preview-beam')?.type, 'canvas');
+  assert.equal(capturedWebglProps?.active, true);
+  assert.equal(capturedWebglProps?.paletteKey, 'aurora');
+  assert.equal(capturedWebglProps?.quotaTone, 'critical');
+  assert.equal(capturedWebglProps?.speedScale, 1.5);
+  assert.equal(capturedWebglProps?.thicknessScale, 0.45);
+  assert.equal(capturedWebglProps?.respectReducedMotion, undefined);
+  assert.equal(capturedWebglProps?.testId, 'agy-composer-beam-preview-beam');
   assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-preview-toggle'));
   assert.equal(onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-sync')?.props?.['aria-pressed'], true);
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-neon').props.onClick();
   composerSpeedSlider.props.onChange({ target: { value: '175' } });
   composerThicknessSlider.props.onChange({ target: { value: '50' } });
   sbSpeedSlider.props.onChange({ target: { value: '75' } });
+  const compactToggle = onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarRunningGroupCompact');
+  assert.equal(compactToggle?.props?.checked, false);
+  assert.equal(compactToggle.props['aria-label'], '监控列表单行显示');
+  assert.ok(onNodes.some(n => n.props?.id === compactToggle.props['aria-describedby']));
+  compactToggle.props.onCheckedChange(true);
   assert.deepEqual(JSON.parse(JSON.stringify(changes)), [
     { sidebarRunningBeamStyle: 'pulse-inner' },
     { sidebarRunningBeamStyle: 'sweep' },
     { sidebarRunningBeamPalette: 'neon' },
     { composerWorkingBeamSpeed: 175 },
     { composerWorkingBeamThickness: 50 },
-    { sidebarRunningBeamSpeed: 75 }
+    { sidebarRunningBeamSpeed: 75 },
+    { sidebarRunningGroupCompact: true }
   ]);
   const prevBtn = onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-preview-toggle');
   assert.ok(prevBtn);
@@ -1590,18 +1633,23 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
 
   const innerTree = renderWith({ enabled: true, language: 'en', sidebarRunningBeam: true, sidebarRunningBeamPalette: 'gemini', sidebarRunningBeamStyle: 'pulse-inner', sidebarHideNativeSpinner: true, sidebarRunningGroup: false, sidebarProjectLimit: 0 });
   const innerNodes = collectNodes(innerTree);
+  assert.equal(innerNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarRunningGroupCompact'), undefined);
   assert.equal(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-stage')?.props?.['data-style'], 'pulse-inner');
   assert.equal(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-inner')?.props?.selected, true);
   assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-inner')), 'Inner pulse');
   assert.equal(collectText(innerNodes.find(n => n.props?.['data-testid'] === 'agy-sb-style-select-pulse-outside')), 'Outer pulse');
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(collectText(innerTree)), false);
 
-  const offTree = renderWith({ enabled: true, language: 'zh-CN', sidebarRunningBeam: false, sidebarRunningBeamPalette: 'gemini', sidebarRunningBeamStyle: 'pulse-inner', sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarProjectLimit: 0 });
+  const offTree = renderWith({ enabled: true, language: 'zh-CN', composerWorkingBeam: false, sidebarRunningBeam: false, sidebarRunningBeamPalette: 'gemini', sidebarRunningBeamStyle: 'pulse-inner', sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarRunningGroupCompact: true, sidebarProjectLimit: 0 });
   const offNodes = collectNodes(offTree);
+  assert.equal(offNodes.find(n => n.props?.['data-testid'] === 'agy-composer-beam-preview-stage'), undefined);
   assert.equal(offNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-sidebarRunningBeamStyle'), undefined);
   assert.equal(offNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-sidebarRunningBeamPalette'), undefined);
   assert.equal(offNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarHideNativeSpinner'), undefined);
   assert.ok(offNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarRunningGroup'));
+  assert.equal(offNodes.find(n => n.props?.['data-testid'] === 'agy-setting-sidebarRunningGroupCompact')?.props?.checked, true);
+  offNodes.find(n => n.props?.['data-testid'] === 'agy-section-reset-beams-sidebar').props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(changes.at(-1))), { sidebarRunningGroupCompact: false });
 });
 
 test('sidebar monitor keeps unread chats in RunningGroup when sidebarRunningGroupKeepUnread is enabled, without beam decoration, and removes them once read', () => {
@@ -3086,6 +3134,39 @@ function createRetentionTestMonitor(overrides = {}) {
 
 const monitorClick = { button: 0, preventDefault() {} };
 
+test('compact monitor rows hide metadata for running, unread, and read conversations and restore it when switched off', t => {
+  const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true });
+  t.after(() => monitor.dispose());
+  state.running = [{ id: 'running', title: 'Running task', projectName: 'Alpha', stepCount: 4, status: 'running' }];
+  state.unread = [
+    { id: 'unread', title: 'Unread task', projectName: 'Beta', stepCount: 3, status: 'unread' },
+    { id: 'read', title: 'Read task', projectName: 'Gamma', stepCount: 2, status: 'unread' }
+  ];
+  const rows = () => nodes('agy-sidebar-running-item');
+  const metadata = row => collectNodes(row).find(node => node.props?.className === 'pt-run-meta');
+  monitor.sync();
+  rows().find(row => row.props['data-conversation-id'] === 'read').props.onClick(monitorClick);
+  monitor.sync();
+  const regularRows = rows();
+  assert.deepEqual(regularRows.map(row => row.props['data-status']).sort(), ['read', 'running', 'unread']);
+  assert.equal(nodes('agy-sidebar-running-group')[0].props['data-compact'], undefined);
+  assert.ok(regularRows.every(row => metadata(row)));
+
+  state.options.sidebarRunningGroupCompact = true;
+  monitor.sync();
+  assert.equal(nodes('agy-sidebar-running-group')[0].props['data-compact'], 'true');
+  assert.deepEqual(rows().map(row => row.props.href), regularRows.map(row => row.props.href));
+  assert.ok(rows().every(row => !metadata(row) && collectNodes(row).some(node => node.props?.className === 'pt-run-title')));
+  for (const id of ['agy-run-badge-unread', 'agy-run-indicator-running', 'agy-sidebar-running-dismiss-read']) {
+    assert.equal(nodes(id).length, 1);
+  }
+
+  state.options.sidebarRunningGroupCompact = false;
+  monitor.sync();
+  assert.equal(nodes('agy-sidebar-running-group')[0].props['data-compact'], undefined);
+  assert.deepEqual(rows().map(row => collectText(metadata(row))), regularRows.map(row => collectText(metadata(row))));
+});
+
 test('keep-read retains viewed chats past navigation and pointer leave, caps them at 20, and dismisses only read chats', () => {
   const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true });
   const unread = id => ({ id, title: id, status: 'unread' });
@@ -3194,93 +3275,404 @@ test('side question completion fades normally with both retention settings off',
   monitor.dispose();
 });
 
-test('Issue #416: RunningGroup places chevron after title and syncs native sidebar typography/padding via computed styles', () => {
-  const cssVars = new Map();
-  const titleSpan = {
-    tagName: 'SPAN',
-    className: 'truncate',
-    closest: () => null
-  };
-  const nativeRow = {
-    getAttribute: () => null,
-    querySelector: () => null,
-    querySelectorAll: sel => (sel === 'span.truncate' ? [titleSpan] : []),
-    contains: el => el === titleSpan
-  };
-  const navAnchor = { tagName: 'A' };
-  const sectionBtn = {
-    tagName: 'BUTTON',
-    textContent: '会话',
-    closest: () => null
-  };
-  const navRoot = {
-    querySelectorAll: sel => (sel === 'button[aria-expanded]' ? [sectionBtn] : [])
-  };
-  const styles = new Map([
-    [titleSpan, { fontSize: '13.5px', fontWeight: '400', lineHeight: '18px', color: 'rgb(161, 161, 170)' }],
-    [navAnchor, { paddingLeft: '10px' }],
-    [sectionBtn, { fontSize: '12px', fontWeight: '500', color: 'rgb(113, 113, 122)' }]
-  ]);
-  const doc = {
-    documentElement: {
-      setAttribute() {},
-      removeAttribute() {},
-      style: {
-        setProperty(k, v) { cssVars.set(k, v); },
-        removeProperty(k) { cssVars.delete(k); }
-      }
-    },
-    head: { append() {} },
-    body: { append() {} },
-    createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
-    querySelector: sel => {
-      if (sel.includes('sidebar-navigation-items')) return navAnchor;
-      if (sel.includes('aria-label="Sidebar"')) return navRoot;
-      return null;
-    },
-    querySelectorAll: sel => (sel === '[data-testid="conversation-row-sidebar"]' ? [nativeRow] : [])
-  };
+function createNativeGroupMetricsFixture(t) {
+  const { window } = new JSDOM(`
+    <nav aria-label="Sidebar" role="navigation">
+      <div data-testid="sidebar-navigation-items">
+        <a href="/customizations" style="padding-inline-start:10px">Plugins</a>
+      </div>
+      <button id="folder" aria-expanded="true" style="color:black;font-size:14px;font-weight:700;padding-inline-start:18px">
+        <svg class="lucide-folder" aria-hidden="true"></svg><span data-project-label>02显示器数据库</span>
+      </button>
+      <button id="heading" aria-expanded="true" style="padding-inline-start:12px">
+        <span class="text-muted-foreground">项目</span>
+      </button>
+      <div id="first" class="agy-sidebar-row" data-testid="conversation-row-sidebar">
+        <a href="/c/main"></a>
+        <span class="truncate" style="color:black;font-size:14px;font-weight:600;line-height:20px">Main</span>
+      </div>
+      <div id="inactive" class="agy-sidebar-row" data-testid="conversation-row-sidebar"
+           style="border-radius:6px;padding-top:5px;padding-bottom:5px;padding-inline-start:14px;padding-inline-end:8px">
+        <a href="/c/inactive"></a>
+        <span class="truncate" style="color:rgb(88, 88, 92);font-size:13.5px;font-weight:400;line-height:18px">HKC 天启27H180E</span>
+      </div>
+    </nav>
+  `);
+  const { document } = window;
+  const first = document.getElementById('first');
+  const inactive = document.getElementById('inactive');
+  first.getBoundingClientRect = () => ({ height: 34 });
+  const state = { activeId: 'other', height: 30, compact: true, group: true };
+  inactive.getBoundingClientRect = () => ({ height: state.height });
   const context = vm.createContext({
     React: {
       createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
       useState: init => [typeof init === 'function' ? init() : init, () => {}],
       useSyncExternalStore: (_, get) => get()
     },
-    console, setTimeout, clearTimeout,
-    window: { getComputedStyle: el => styles.get(el) || {} }
+    console, setTimeout, clearTimeout, window
   });
   vm.runInContext(monitorSrc, context);
   const monitor = context.__agySidebarMonitor({
-    document: doc,
-    window: context.window,
-    options: () => ({ enabled: true, sidebarRunningGroup: true, language: 'zh-CN' }),
+    document,
+    window,
+    options: () => ({ enabled: true, sidebarRunningGroup: state.group, sidebarRunningGroupCompact: state.compact, language: 'zh-CN' }),
     adapter: {
       runningConversations: () => [{ id: 'c-1', title: 'Alpha', status: 'running' }],
       unreadConversations: () => []
     },
-    currentId: () => 'other',
+    currentId: () => state.activeId,
     icon: (name, size, extra) => ({ type: 'icon', props: { name, size, ...(extra || {}) }, children: [] })
   });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+  const metric = name => document.documentElement.style.getPropertyValue(`--pt-run-${name}`);
+  return { document, first, inactive, state, monitor, metric };
+}
+
+test('native group metrics match native section heading typography and geometric left/right rails', t => {
+  const { document, state, monitor, metric } = createNativeGroupMetricsFixture(t);
+  const headingSpan = document.querySelector('#heading span');
+  headingSpan.style.fontSize = '12px';
+  headingSpan.style.fontWeight = '600';
+  headingSpan.style.color = 'rgb(110, 110, 116)';
+  headingSpan.style.lineHeight = '16px';
   monitor.sync(true);
-  assert.equal(cssVars.get('--pt-run-title-size'), '13.5px');
-  assert.equal(cssVars.get('--pt-run-title-weight'), '400');
-  assert.equal(cssVars.get('--pt-run-title-lh'), '18px');
-  assert.equal(cssVars.get('--pt-run-title-color'), 'rgb(161, 161, 170)');
-  assert.equal(cssVars.get('--pt-run-pad-x'), '10px');
-  assert.equal(cssVars.get('--pt-run-head-size'), '12px');
-  assert.equal(cssVars.get('--pt-run-head-weight'), '500');
-  assert.equal(cssVars.get('--pt-run-head-color'), 'rgb(113, 113, 122)');
+  assert.equal(metric('pad-x'), '10px');
+  assert.equal(metric('head-pad-start'), '12px');
+  assert.equal(metric('head-size'), '12px');
+  assert.equal(metric('head-weight'), '600');
+  assert.equal(metric('head-color'), 'rgb(110, 110, 116)');
 
-  const tree = monitor.RunningGroup();
-  const toggle = collectNodes(tree).find(n => n.props?.['data-testid'] === 'agy-sidebar-running-toggle');
+  // Geometric rail alignment when host container has different horizontal padding from native 项目 heading
+  const host = document.createElement('span');
+  host.dataset.agyPowertoolsRoot = 'sidebar-running-group';
+  host.getBoundingClientRect = () => ({ left: 16, right: 248, width: 232, height: 32 });
+  document.querySelector('[data-testid="sidebar-navigation-items"]').appendChild(host);
+  headingSpan.getBoundingClientRect = () => ({ left: 12, right: 36, width: 24, height: 16 });
+  const headingRow = document.createElement('div');
+  const filterBtn = document.createElement('button');
+  filterBtn.getBoundingClientRect = () => ({ left: 224, right: 244, width: 20, height: 20 });
+  const headingEl = document.getElementById('heading');
+  headingEl.parentElement.insertBefore(headingRow, headingEl);
+  headingRow.appendChild(headingEl);
+  headingRow.appendChild(filterBtn);
+  monitor.sync(true);
+  // host.left=16, heading.left=12 => deltaStart=-4 => offsetStart=-12px, headPadStart=8px (16 - 12 + 8 = 12px exact!)
+  assert.equal(metric('group-offset-start'), '-12px');
+  assert.equal(metric('head-pad-start'), '8px');
+  // host.right=248, filter.right=244 => deltaEnd=4 => offsetEnd=-4px, headPadEnd=8px (248 - (-4) - 8 = 244px exact!)
+  assert.equal(metric('group-offset-end'), '-4px');
+  assert.equal(metric('head-pad-end'), '8px');
+  host.remove();
+  headingRow.remove();
+
+  document.querySelector('[data-project-label]').className = 'text-muted-foreground';
+  monitor.sync(true);
+  assert.equal(metric('head-pad-start'), '', 'a project folder must not supply header padding');
+
+  const toggle = collectNodes(monitor.RunningGroup()).find(node => node.props?.['data-testid'] === 'agy-sidebar-running-toggle');
   assert.ok(toggle);
-  const children = toggle.children.filter(Boolean);
-  assert.equal(children[0].props.className, 'truncate', 'group title must precede chevron like native sidebar sections');
-  assert.equal(children[1].props.className, 'pt-run-chev', 'chevron must sit immediately to the right of the group title');
-  assert.equal(children[2].props.className, 'pt-run-count');
+  assert.deepEqual(toggle.children.filter(Boolean).map(node => node.props.className), ['truncate', 'pt-run-chev', 'pt-run-count']);
 
+  state.group = false;
+  monitor.sync(true);
+  assert.equal(document.documentElement.style.length, 0);
+});
+
+test('native group metrics blend ancestor heading opacity, lock section-slot rails without protrusion, and avoid resizable padding jump', t => {
+  const { document, monitor, metric } = createNativeGroupMetricsFixture(t);
+  const headingEl = document.getElementById('heading');
+  const headingSpan = document.querySelector('#heading span');
+  headingSpan.style.fontSize = '12px';
+  headingSpan.style.fontWeight = '700';
+  headingSpan.style.color = 'rgb(10, 10, 12)';
+  headingSpan.style.lineHeight = '16px';
+
+  // Mirror Antigravity 2.39: section-header > h2.opacity-50 > button > span, plus trailing customize button
+  const sectionHeader = document.createElement('div');
+  sectionHeader.setAttribute('data-testid', 'section-header');
+  const h2 = document.createElement('h2');
+  h2.style.opacity = '0.5';
+  const customizeBtn = document.createElement('button');
+  customizeBtn.getBoundingClientRect = () => ({ left: 224, right: 244, width: 20, height: 20 });
+  headingEl.parentElement.insertBefore(sectionHeader, headingEl);
+  h2.appendChild(headingEl);
+  sectionHeader.appendChild(h2);
+  sectionHeader.appendChild(customizeBtn);
+  headingSpan.getBoundingClientRect = () => ({ left: 16, right: 40, width: 24, height: 16 });
+
+  const convList = document.createElement('div');
+  convList.setAttribute('data-testid', 'conversation-list-sidebar');
+  convList.style.paddingLeft = '8px';
+  convList.style.paddingRight = '8px';
+  document.querySelector('[role="navigation"]').appendChild(convList);
+
+  const host = document.createElement('span');
+  host.dataset.agyPowertoolsRoot = 'sidebar-running-group';
+  host.dataset.agySidebarSectionSlot = 'true';
+  host.getBoundingClientRect = () => ({ left: 0, right: 256, width: 256, height: 24 });
+  document.querySelector('[role="navigation"]').appendChild(host);
+
+  monitor.sync(true);
+  assert.equal(metric('slot-pad-x'), '8px');
+  assert.equal(metric('head-color'), 'rgba(10, 10, 12, 0.5)');
+  assert.equal(metric('group-offset-start'), '0px');
+  assert.equal(metric('group-offset-end'), '0px');
+  assert.equal(metric('head-pad-start'), '8px');
+  assert.equal(metric('head-pad-end'), '4px');
+  assert.equal(metric('compact-pad-start'), '8px');
+  assert.equal(metric('compact-pad-end'), '8px');
+
+  const css = document.querySelector('[data-agy-sidebar-monitor-style]').textContent;
+  assert.doesNotMatch(css, /\.pt-run-group\[data-resizable="true"\]\{padding:2px 0 0\}/);
+  assert.match(css, /\[data-agy-sidebar-section-slot="true"\] \.pt-run-group\{[^}]*margin-top:0/);
+  assert.match(css, /\[data-agy-sidebar-section-slot="true"\] \.pt-run-resize\{[^}]*margin-bottom:-8px/);
+  assert.match(css, /\[data-agy-sidebar-section-slot="true"\] \.pt-run-count\{[^}]*min-width:20px/);
+});
+
+test('native group metrics skip each native indicator of an active conversation', async t => {
+  const indicators = {
+    'current route': ({ state }) => { state.activeId = 'main'; },
+    'aria-current on the link': ({ first }) => first.firstElementChild.setAttribute('aria-current', 'page'),
+    'aria-selected on the row': ({ first }) => first.setAttribute('aria-selected', 'true'),
+    'data-active on the row': ({ first }) => first.setAttribute('data-active', 'true'),
+    'data-selected on the row': ({ first }) => first.setAttribute('data-selected', 'true'),
+    'selected pill on the row': ({ first }) => { first.style.backgroundColor = 'rgb(238, 238, 238)'; },
+    'selected pill on the link': ({ first }) => { first.firstElementChild.style.backgroundColor = 'rgb(238, 238, 238)'; }
+  };
+  for (const [name, select] of Object.entries(indicators)) {
+    await t.test(name, subtest => {
+      const fixture = createNativeGroupMetricsFixture(subtest);
+      select(fixture);
+      const { monitor, metric } = fixture;
+      monitor.sync(true);
+      assert.equal(metric('title-size'), '13.5px');
+      assert.equal(metric('title-weight'), '400');
+      assert.equal(metric('title-lh'), '18px');
+      assert.equal(metric('title-color'), 'rgb(88, 88, 92)');
+      assert.equal(metric('row-height'), '30px');
+    });
+  }
+});
+
+test('compact group rows use the inactive native row geometry and clear it when unavailable', t => {
+  const { document, inactive, state, monitor, metric } = createNativeGroupMetricsFixture(t);
+  state.activeId = 'main';
+  monitor.sync(true);
+  assert.equal(metric('row-height'), '30px');
+  assert.equal(metric('row-radius'), '6px');
+  assert.equal(metric('compact-pad-top'), '5px');
+  assert.equal(metric('compact-pad-bottom'), '5px');
+  assert.equal(metric('compact-pad-start'), '14px');
+  assert.equal(metric('compact-pad-end'), '8px');
+  const css = document.querySelector('[data-agy-sidebar-monitor-style]').textContent;
+  assert.match(css, /\.pt-run-group\[data-compact="true"\] \.pt-run-item\{[^}]*min-block-size:var\(--pt-run-row-height,28px\);[^}]*border-radius:var\(--pt-run-row-radius,8px\);/);
+  assert.match(css, /\.pt-run-group\[data-compact="true"\] \.pt-run-row > \.pt-run-dismiss\{[^}]*inset-inline-end:var\(--pt-run-compact-trailing\);/);
+  assert.match(css, /\[data-agy-powertools-root="sidebar-running-group"\]:empty\{display:none\}/);
+  inactive.removeAttribute('data-testid');
+  inactive.style.paddingInlineStart = '30px';
+  monitor.sync(true);
+  assert.equal(metric('compact-pad-start'), '30px');
+  for (const [height, expected] of [[23, '28px'], [40, '34px']]) {
+    state.height = height;
+    monitor.sync(true);
+    assert.equal(metric('row-height'), expected);
+  }
+
+  state.compact = false;
+  monitor.sync(true);
+  assert.equal(metric('row-height'), '');
+  assert.equal(metric('row-radius'), '');
+  assert.equal(metric('compact-pad-end'), '');
+  assert.equal(metric('title-weight'), '400');
+
+  state.compact = true;
+  inactive.remove();
+  monitor.sync(true);
+  for (const name of ['row-height', 'row-radius']) {
+    assert.equal(metric(name), '', 'compact geometry stays cleared until an inactive row is sampled again');
+  }
+  assert.equal(metric('title-color'), 'rgb(88, 88, 92)', 'previously sampled inactive title color is retained when inactive rows unmount');
+  assert.equal(metric('title-weight'), '400', 'previously sampled inactive title weight is retained when inactive rows unmount');
   monitor.dispose();
-  assert.equal(cssVars.size, 0, 'dispose must clean up all synced --pt-run-* CSS variables');
+  assert.equal(document.documentElement.style.length, 0);
+
+  const activeOnly = createNativeGroupMetricsFixture(t);
+  activeOnly.state.activeId = 'main';
+  activeOnly.inactive.remove();
+  activeOnly.monitor.sync(true);
+  for (const name of ['row-height', 'row-radius', 'title-color', 'title-weight', 'title-size', 'title-lh']) {
+    assert.equal(activeOnly.metric(name), '', 'a fresh active-only sidebar must use fallback styling');
+  }
+});
+
+test('syncNativeGroupMetrics retains last-known metrics when virtualized native rows unmount and avoids height oscillation', t => {
+  const { window } = new JSDOM(`
+    <nav aria-label="Sidebar" role="navigation">
+      <div data-testid="sidebar-navigation-items">
+        <a id="nav-link" href="/customizations" style="padding-inline-start:10px">Plugins</a>
+      </div>
+      <button id="heading" aria-expanded="true" style="padding-inline-start:12px">
+        <span class="text-muted-foreground" style="font-size:12px;font-weight:500;line-height:16px;color:rgb(161, 161, 170)">项目</span>
+      </button>
+      <div id="inactive" class="agy-sidebar-row" data-testid="conversation-row-sidebar"
+           style="border-radius:6px;padding-top:5px;padding-bottom:5px;padding-inline-start:14px;padding-inline-end:8px">
+        <a href="/c/inactive"></a>
+        <span class="truncate" style="color:rgb(228, 228, 231);font-size:16px;font-weight:400;line-height:24px">Alpha</span>
+      </div>
+    </nav>
+  `);
+  const { document } = window;
+  document.documentElement.classList.add('dark');
+  const nav = document.querySelector('nav');
+  const navWrap = document.querySelector('[data-testid="sidebar-navigation-items"]');
+  const navLink = document.getElementById('nav-link');
+  const heading = document.getElementById('heading');
+  const headingSpan = heading.querySelector('span');
+  const inactive = document.getElementById('inactive');
+  const titleSpan = inactive.querySelector('span.truncate');
+  inactive.getBoundingClientRect = () => ({ height: 32 });
+  let opts = {
+    enabled: true,
+    sidebarRunningGroup: true,
+    sidebarRunningGroupCompact: false,
+    language: 'zh-CN',
+    customCssEnabled: false,
+    customCssTheme: 'default',
+    customFontWeight: 0
+  };
+  const context = vm.createContext({ console, setTimeout, clearTimeout, window });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window,
+    options: () => opts,
+    adapter: {
+      runningConversations: () => [{ id: 'c-1', title: 'Alpha', status: 'running' }],
+      unreadConversations: () => []
+    },
+    currentId: () => 'other'
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+  const metric = name => document.documentElement.style.getPropertyValue(`--pt-run-${name}`);
+
+  let layoutChanges = 0;
+  for (let tick = 0; tick < 6; tick++) {
+    monitor.sync();
+    const shouldMount = metric('title-size') !== '16px';
+    if (shouldMount !== inactive.isConnected) {
+      if (shouldMount) nav.appendChild(inactive);
+      else inactive.remove();
+      layoutChanges++;
+    } else {
+      break;
+    }
+  }
+  assert.equal(layoutChanges, 1, 'virtualized boundary row must converge in one step without oscillating');
+  assert.equal(metric('title-size'), '16px');
+  assert.equal(metric('title-lh'), '24px');
+  assert.equal(metric('title-weight'), '400');
+  assert.equal(metric('title-color'), 'rgb(228, 228, 231)');
+
+  nav.appendChild(inactive);
+  opts = { ...opts, sidebarRunningGroupCompact: true };
+  let compactChanges = 0;
+  for (let tick = 0; tick < 6; tick++) {
+    monitor.sync();
+    const shouldMount = metric('row-height') !== '32px';
+    if (shouldMount !== inactive.isConnected) {
+      if (shouldMount) nav.appendChild(inactive);
+      else inactive.remove();
+      compactChanges++;
+    } else {
+      break;
+    }
+  }
+  assert.equal(compactChanges, 1, 'compact virtualized boundary row must converge in one step without oscillating');
+  assert.equal(metric('row-height'), '32px');
+  assert.equal(metric('row-radius'), '6px');
+  assert.equal(metric('compact-pad-start'), '14px');
+
+  navLink.remove();
+  heading.remove();
+  monitor.sync();
+  assert.equal(metric('pad-x'), '10px', 'padding must stay cached when nav anchor is absent');
+  assert.equal(metric('head-size'), '12px', 'head size must stay cached when section header is absent');
+  assert.equal(metric('head-weight'), '500', 'head weight must stay cached when section header is absent');
+  assert.equal(metric('head-color'), 'rgb(161, 161, 170)');
+
+  document.documentElement.classList.remove('dark');
+  monitor.sync();
+  assert.equal(metric('title-color'), '', 'stale title color must clear on theme change');
+  assert.equal(metric('head-color'), '', 'stale head color must clear on theme change');
+  assert.equal(metric('title-size'), '16px', 'title size must stay stable across theme change');
+  assert.equal(metric('title-lh'), '24px', 'title line-height must stay stable across theme change');
+  assert.equal(metric('row-height'), '32px', 'compact row height must stay stable across theme change');
+
+  opts = { ...opts, customFontWeight: 500 };
+  monitor.sync();
+  assert.equal(metric('title-weight'), '', 'stale title weight must clear on customFontWeight change');
+  assert.equal(metric('head-weight'), '', 'stale head weight must clear on customFontWeight change');
+  assert.equal(metric('title-size'), '16px');
+
+  navWrap.appendChild(navLink);
+  nav.appendChild(heading);
+  nav.appendChild(inactive);
+  titleSpan.style.fontSize = '14px';
+  titleSpan.style.fontWeight = '500';
+  titleSpan.style.lineHeight = '20px';
+  titleSpan.style.color = 'rgb(39, 39, 42)';
+  headingSpan.style.color = 'rgb(82, 82, 91)';
+  context.__agyCustomCssAppliedActive = true;
+  context.__agyCustomCssAppliedTheme = 'ocean';
+  context.__agyCustomCssAppliedRev = 1;
+  monitor.sync();
+  assert.equal(metric('title-size'), '14px');
+  assert.equal(metric('title-weight'), '500');
+  assert.equal(metric('title-lh'), '20px');
+  assert.equal(metric('title-color'), 'rgb(39, 39, 42)');
+  assert.equal(metric('head-color'), 'rgb(82, 82, 91)');
+
+  inactive.remove();
+  heading.remove();
+  context.__agyCustomCssAppliedRev = 2;
+  monitor.sync();
+  assert.equal(metric('title-color'), '', 'same-theme custom CSS revision change must clear stale title color');
+  assert.equal(metric('head-color'), '', 'same-theme custom CSS revision change must clear stale head color');
+  assert.equal(metric('title-weight'), '', 'same-theme custom CSS revision change must clear stale title weight');
+  assert.equal(metric('head-weight'), '', 'same-theme custom CSS revision change must clear stale head weight');
+  assert.equal(metric('title-size'), '14px', 'custom CSS revision change must keep geometry stable while rows are absent');
+  assert.equal(metric('title-lh'), '20px');
+
+  nav.appendChild(heading);
+  nav.appendChild(inactive);
+  titleSpan.style.lineHeight = 'normal';
+  titleSpan.style.fontWeight = '450';
+  navLink.style.paddingInlineStart = '0px';
+  headingSpan.style.fontSize = '16px';
+  monitor.sync();
+  assert.equal(metric('title-lh'), '', 'live sample with line-height: normal must clear stale --pt-run-title-lh');
+  assert.equal(metric('title-weight'), '', 'live sample with out-of-set fontWeight must clear stale --pt-run-title-weight');
+  assert.equal(metric('pad-x'), '', 'live nav anchor with 0px padding must clear stale --pt-run-pad-x');
+  assert.equal(metric('head-size'), '', 'live section header with out-of-range fontSize must clear stale --pt-run-head-size');
+  assert.equal(metric('title-size'), '14px');
+
+  opts = { ...opts, sidebarRunningGroup: false };
+  monitor.sync();
+  assert.equal(document.documentElement.style.length, 0, 'disabling sidebarRunningGroup must clear all --pt-run-* variables');
+
+  inactive.remove();
+  navLink.remove();
+  heading.remove();
+  opts = { ...opts, sidebarRunningGroup: true };
+  monitor.sync();
+  assert.equal(document.documentElement.style.length, 0, 're-enabling with no mounted samples must not resurrect cleared cache');
 });
 
 test('PR #440 sibling: NativeConversationMenuItems resolves flat __agyNativeBindings.convActions and closure-scoped convActions', async () => {
@@ -4120,6 +4512,558 @@ test('ConversationContextMenu removes the clipboard fallback textarea when execC
 
   assert.deepEqual(copyAttempts, [{ command: 'copy', values: ['conv-uuid-42'] }]);
   assert.equal(menu.textareas.size, 0);
+});
+
+test('sidebarPinnedProject attaches data-agy-pinned-project only to unindented pinned host subtitles and cleans up when disabled or disposed', t => {
+  const { window } = new JSDOM('<!doctype html><html><body></body></html>');
+  const { document } = window;
+
+  const makeRow = (id, { indented = false, hostText = 'This computer', timeText = '2m' } = {}) => {
+    const row = document.createElement('div');
+    row.setAttribute('data-testid', 'conversation-row-sidebar');
+    row.setAttribute('data-cascade-id', id);
+    row.className = indented ? 'agy-sidebar-row pl-[30px]' : 'agy-sidebar-row px-2';
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'truncate';
+    titleSpan.textContent = `Title ${id}`;
+    titleSpan.getBoundingClientRect = () => ({ top: 10, bottom: 26, width: 140, height: 16 });
+    row.appendChild(titleSpan);
+
+    const timeSpan = document.createElement('span');
+    timeSpan.className = 'text-muted-foreground';
+    timeSpan.textContent = timeText;
+    timeSpan.getBoundingClientRect = () => ({ top: 10, bottom: 26, width: 20, height: 16 });
+    row.appendChild(timeSpan);
+
+    let hostLeaf = null;
+    if (hostText !== null) {
+      const hostWrap = document.createElement('div');
+      hostWrap.className = 'text-muted-foreground';
+      hostWrap.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 100, height: 14 });
+      const icon = document.createElement('svg');
+      hostLeaf = document.createElement('span');
+      hostLeaf.textContent = hostText;
+      hostLeaf.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 90, height: 14 });
+      hostWrap.appendChild(icon);
+      hostWrap.appendChild(hostLeaf);
+      row.appendChild(hostWrap);
+    }
+
+    document.body.appendChild(row);
+    return { row, timeSpan, hostLeaf };
+  };
+
+  const pinned = makeRow('c-pinned', { hostText: 'This computer', timeText: '2m' });
+  const unpinned = makeRow('c-unpinned', { hostText: 'This computer', timeText: '5m' });
+  const grouped = makeRow('c-grouped', { indented: true, hostText: 'This computer', timeText: '1h' });
+  const alreadyHasProj = makeRow('c-dup', { hostText: 'prompt_agent \u00b7 This computer', timeText: '3d' });
+  const cloud = makeRow('c-cloud', { hostText: null, timeText: '16d' });
+
+  let enabled = true;
+  let storeListener = null;
+  let unsubCount = 0;
+  const infoById = new Map([
+    ['c-pinned', { project: 'prompt_agent', pinned: true }],
+    ['c-unpinned', { project: 'prompt_agent', pinned: false }],
+    ['c-grouped', { project: 'prompt_agent', pinned: true }],
+    ['c-dup', { project: 'prompt_agent', pinned: true }],
+    ['c-cloud', { project: 'prompt_agent', pinned: true }]
+  ]);
+
+  const context = vm.createContext({ document, window, setTimeout, clearTimeout });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window,
+    options: () => ({ enabled: true, sidebarPinnedProject: enabled, sidebarTitleContext: false, sidebarRunningBeam: false, sidebarRunningGroup: false }),
+    adapter: {
+      subscribeStore: fn => {
+        storeListener = fn;
+        return () => { unsubCount += 1; storeListener = null; };
+      },
+      sidebarPinnedProjects: ids => new Map(ids.filter(id => infoById.has(id)).map(id => [id, infoById.get(id)]))
+    }
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+
+  monitor.sync();
+  assert.equal(typeof storeListener, 'function');
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), 'prompt_agent');
+  assert.equal(pinned.timeSpan.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(unpinned.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(grouped.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(alreadyHasProj.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(cloud.timeSpan.getAttribute('data-agy-pinned-project'), null);
+
+  enabled = false;
+  monitor.sync();
+  assert.equal(unsubCount, 1);
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+
+  enabled = true;
+  monitor.sync();
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), 'prompt_agent');
+  monitor.dispose();
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+});
+
+test('sidebarPinnedProject avoids layout reads on unpinned rows and skips DOM cleanup scan when default-off', t => {
+  const { window } = new JSDOM('<!doctype html><html><body></body></html>');
+  const { document } = window;
+
+  const rectCounts = new Map();
+  const trackRect = (id, el, rect) => {
+    el.getBoundingClientRect = () => {
+      rectCounts.set(id, (rectCounts.get(id) || 0) + 1);
+      return rect;
+    };
+  };
+
+  const makeRow = id => {
+    const row = document.createElement('div');
+    row.setAttribute('data-testid', 'conversation-row-sidebar');
+    row.setAttribute('data-cascade-id', id);
+    row.className = 'agy-sidebar-row px-2';
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'truncate';
+    titleSpan.textContent = `Title ${id}`;
+    trackRect(id, titleSpan, { top: 10, bottom: 26, width: 140, height: 16 });
+    row.appendChild(titleSpan);
+
+    const hostWrap = document.createElement('div');
+    hostWrap.className = 'text-muted-foreground';
+    trackRect(id, hostWrap, { top: 30, bottom: 44, width: 100, height: 14 });
+    const icon = document.createElement('svg');
+    const hostLeaf = document.createElement('span');
+    hostLeaf.textContent = 'This computer';
+    trackRect(id, hostLeaf, { top: 30, bottom: 44, width: 90, height: 14 });
+    hostWrap.appendChild(icon);
+    hostWrap.appendChild(hostLeaf);
+    row.appendChild(hostWrap);
+
+    document.body.appendChild(row);
+    return { row, hostLeaf };
+  };
+
+  const pinned = makeRow('c-pin-only');
+  makeRow('c-unpin-1');
+  makeRow('c-unpin-2');
+
+  const originalQsa = document.querySelectorAll.bind(document);
+  let pinnedAttrQueries = 0;
+  document.querySelectorAll = selector => {
+    if (selector === '[data-agy-pinned-project]') pinnedAttrQueries += 1;
+    return originalQsa(selector);
+  };
+
+  let enabled = false;
+  const infoById = new Map([
+    ['c-pin-only', { project: 'alpha', pinned: true }],
+    ['c-unpin-1', { project: 'beta', pinned: false }],
+    ['c-unpin-2', { project: 'gamma', pinned: false }]
+  ]);
+
+  const context = vm.createContext({ document, window, setTimeout, clearTimeout });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window,
+    options: () => ({ enabled: true, sidebarPinnedProject: enabled, sidebarTitleContext: false, sidebarRunningBeam: false, sidebarRunningGroup: false }),
+    adapter: {
+      sidebarPinnedProjects: ids => new Map(ids.filter(id => infoById.has(id)).map(id => [id, infoById.get(id)]))
+    }
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+
+  // Default-off must never scan the document for [data-agy-pinned-project] or call getBoundingClientRect
+  monitor.sync();
+  monitor.sync();
+  assert.equal(pinnedAttrQueries, 0);
+  assert.equal(rectCounts.size, 0);
+
+  // Enabling must measure ONLY the pinned row, never unpinned rows
+  enabled = true;
+  monitor.sync();
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), 'alpha');
+  assert.ok((rectCounts.get('c-pin-only') || 0) > 0);
+  assert.equal(rectCounts.get('c-unpin-1') || 0, 0);
+  assert.equal(rectCounts.get('c-unpin-2') || 0, 0);
+
+  // Disabling after attaching runs cleanup once, then subsequent disabled syncs skip the DOM scan
+  enabled = false;
+  monitor.sync();
+  assert.equal(pinned.hostLeaf.getAttribute('data-agy-pinned-project'), null);
+  const queriesAfterDisable = pinnedAttrQueries;
+  monitor.sync();
+  assert.equal(pinnedAttrQueries, queriesAfterDisable);
+});
+
+test('sidebarPinnedProject clamps long project names, protects bare-text icon containers, and skips localized relative timestamps across all 13 locales', t => {
+  const { window } = new JSDOM('<!doctype html><html><body></body></html>');
+  const { document } = window;
+
+  const makeRow = (id, { bareIconHost = false, multiSpanHost = false, hostText = 'This computer', subTimeText = null } = {}) => {
+    const row = document.createElement('div');
+    row.setAttribute('data-testid', 'conversation-row-sidebar');
+    row.setAttribute('data-cascade-id', id);
+    row.className = 'agy-sidebar-row px-2';
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'truncate';
+    titleSpan.textContent = `Title ${id}`;
+    titleSpan.getBoundingClientRect = () => ({ top: 10, bottom: 26, width: 140, height: 16 });
+    row.appendChild(titleSpan);
+
+    let subTimeEl = null;
+    if (subTimeText !== null) {
+      subTimeEl = document.createElement('span');
+      subTimeEl.className = 'text-muted-foreground';
+      subTimeEl.textContent = subTimeText;
+      subTimeEl.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 60, height: 14 });
+      row.appendChild(subTimeEl);
+    }
+
+    let hostWrap = null;
+    let hostLeaf = null;
+    if (hostText !== null) {
+      hostWrap = document.createElement('div');
+      hostWrap.className = 'flex items-center gap-1 text-muted-foreground';
+      hostWrap.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 120, height: 14 });
+      const icon = document.createElement('svg');
+      hostWrap.appendChild(icon);
+      if (bareIconHost) {
+        hostWrap.appendChild(document.createTextNode(hostText));
+      } else if (multiSpanHost) {
+        hostLeaf = document.createElement('span');
+        hostLeaf.textContent = hostText;
+        hostLeaf.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 70, height: 14 });
+        const badge = document.createElement('span');
+        badge.textContent = 'SSH';
+        hostWrap.appendChild(hostLeaf);
+        hostWrap.appendChild(badge);
+      } else {
+        hostLeaf = document.createElement('span');
+        hostLeaf.textContent = hostText;
+        hostLeaf.getBoundingClientRect = () => ({ top: 30, bottom: 44, width: 90, height: 14 });
+        hostWrap.appendChild(hostLeaf);
+      }
+      row.appendChild(hostWrap);
+    }
+
+    document.body.appendChild(row);
+    return { row, hostWrap, hostLeaf, subTimeEl };
+  };
+
+  const longProj = makeRow('c-long', { hostText: 'This computer' });
+  const bareIcon = makeRow('c-bare-icon', { bareIconHost: true, hostText: 'This computer' });
+  const multiSpan = makeRow('c-multi-span', { multiSpanHost: true, hostText: 'prod-server-1' });
+
+  const localeTimeSamples = [
+    '5m ago', 'just now',
+    '5 分钟前', '刚刚',
+    '5 分鐘前', '2 小時前', '1 週前', '3 個月前', '剛剛',
+    '5分前', '2時間前', '3日前', '1週間前', '2か月前', 'たった今',
+    '5분 전', '2시간 전', '3일 전', '1주 전', '2개월 전', '방금',
+    'vor 5 Min.', 'gerade eben',
+    'il y a 5 min', 'à l’instant',
+    'hace 5 min', 'ahora mismo',
+    '5 мин назад', 'только что',
+    '5 phút trước', 'vừa xong',
+    'há 5 min', 'agora mesmo',
+    '5 dk önce', 'az önce',
+    '5 นาทีที่แล้ว', 'เมื่อสักครู่'
+  ];
+  const timeRows = localeTimeSamples.map((sample, idx) =>
+    makeRow(`c-time-${idx}`, { hostText: null, subTimeText: sample })
+  );
+
+  const infoById = new Map([
+    ['c-long', { project: 'super-long-enterprise-workspace-repository', pinned: true }],
+    ['c-bare-icon', { project: 'prompt_agent', pinned: true }],
+    ['c-multi-span', { project: 'deploy_hub', pinned: true }],
+    ...timeRows.map((_, idx) => [`c-time-${idx}`, { project: 'locale_proj', pinned: true }])
+  ]);
+
+  const context = vm.createContext({ document, window, setTimeout, clearTimeout });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window,
+    options: () => ({ enabled: true, sidebarPinnedProject: true, sidebarTitleContext: false, sidebarRunningBeam: false, sidebarRunningGroup: false }),
+    adapter: {
+      sidebarPinnedProjects: ids => new Map(ids.filter(id => infoById.has(id)).map(id => [id, infoById.get(id)]))
+    }
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+
+  monitor.sync();
+
+  // Long project names are clamped cleanly with ellipsis and no middle dots
+  const clamped = longProj.hostLeaf.getAttribute('data-agy-pinned-project');
+  assert.equal(clamped, 'super-long-enterpris\u2026');
+  assert.doesNotMatch(clamped, /[\u00b7\u2022\u2027\u30fb]/u);
+
+  // Leading <svg> + bare text node must NOT receive ::before ahead of <svg> and must NOT mutate React text nodes
+  assert.equal(bareIcon.hostWrap.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(bareIcon.hostWrap.childNodes.length, 2);
+  assert.equal(bareIcon.hostWrap.childNodes[1].nodeValue, 'This computer');
+
+  // Leading <svg> + multiple text spans attaches cleanly to the first text span after <svg>
+  assert.equal(multiSpan.hostWrap.getAttribute('data-agy-pinned-project'), null);
+  assert.equal(multiSpan.hostLeaf.getAttribute('data-agy-pinned-project'), 'deploy_hub');
+
+  // Every relative timestamp across all 13 supported locales is skipped
+  for (let idx = 0; idx < timeRows.length; idx += 1) {
+    assert.equal(
+      timeRows[idx].subTimeEl.getAttribute('data-agy-pinned-project'),
+      null,
+      `relative time sample should be skipped: ${localeTimeSamples[idx]}`
+    );
+  }
+});
+
+test('Issue #627: sidebar rows show external worker badges cleanly and integrate with RunningGroup, beam, and hover preview', async t => {
+  const { window } = new JSDOM(`
+    <nav>
+      <div class="agy-sidebar-row flex items-center" data-testid="conversation-row-sidebar" data-cascade-id="conv-ext">
+        <a href="/c/conv-ext"><span class="truncate">External Task Chat</span></a>
+        <button type="button" aria-label="More options">...</button>
+      </div>
+      <div class="agy-sidebar-row flex items-center" data-testid="conversation-row-sidebar" data-cascade-id="conv-idle">
+        <a href="/c/conv-idle"><span class="truncate">Idle Chat</span></a>
+        <button type="button" aria-label="More options">...</button>
+      </div>
+    </nav>
+  `);
+  const { document } = window;
+
+  let opts = {
+    enabled: true,
+    externalSubagents: true,
+    sidebarRunningBeam: false,
+    sidebarRunningGroup: false,
+    language: 'en'
+  };
+  let extSnapshot = {
+    active: [
+      { sessionId: 's1', parentConversationId: 'conv-ext', status: 'running', role: 'Codex Reviewer', updatedAt: 4000 },
+      { sessionId: 's2', parentConversationId: 'conv-ext', status: 'running', role: 'Lint Worker', pendingQuestion: { id: 'pq1' }, updatedAt: 5000 }
+    ]
+  };
+  const React = {
+    createElement: (type, props, ...children) => {
+      const flat = children.flat(Infinity).filter(ch => ch !== null && ch !== undefined && ch !== false);
+      if (typeof type === 'function') return type({ ...(props || {}), children: flat });
+      return { type, props: props || {}, children: flat };
+    },
+    Fragment: ({ children }) => children,
+    useSyncExternalStore: (_, getSnap) => getSnap(),
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: () => {}
+  };
+  const hostSetTimeout = setTimeout;
+  const hostClearTimeout = clearTimeout;
+  const context = vm.createContext({
+    document,
+    window,
+    React,
+    setTimeout: (fn, ms) => (ms === 150 ? (fn(), 1) : hostSetTimeout(fn, ms)),
+    clearTimeout: hostClearTimeout
+  });
+  vm.runInContext(monitorSrc, context);
+  const { findNativeSpinners } = context.__agySidebarMonitorHelpers;
+
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window,
+    React,
+    options: () => opts,
+    externalWorkers: () => extSnapshot,
+    currentId: () => 'conv-idle',
+    adapter: {
+      runningConversations: () => [],
+      unreadConversations: () => [],
+      conversationDirectory: () => ({
+        byId: {
+          'conv-ext': { title: 'External Task Chat', projectName: 'agy-powertools', updatedAtMs: 4500 }
+        }
+      })
+    }
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+
+  monitor.sync();
+
+  const rowExt = document.querySelector('[data-cascade-id="conv-ext"]');
+  const origMatches = rowExt.matches.bind(rowExt);
+  rowExt.matches = sel => (sel === ':hover' ? true : origMatches(sel));
+  rowExt.getBoundingClientRect = () => ({ left: 8, right: 244, top: 40, bottom: 72, width: 236, height: 32 });
+  const rowIdle = document.querySelector('[data-cascade-id="conv-idle"]');
+  const actionBtn = rowExt.querySelector('button[aria-label="More options"]');
+  const badge = rowExt.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]');
+  assert.ok(badge);
+  assert.equal(badge.getAttribute('data-tone'), 'waiting');
+  assert.equal(badge.getAttribute('data-count'), '2');
+  assert.equal(rowExt.getAttribute('data-agy-sb-ext-running'), 'true');
+  assert.equal(rowIdle.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]'), null);
+  assert.ok([...rowExt.children].indexOf(badge) < [...rowExt.children].indexOf(actionBtn));
+  assert.equal(findNativeSpinners(rowExt).length, 0);
+
+  // Enable RunningGroup and beam without pendingQuestion
+  extSnapshot = {
+    active: [
+      { sessionId: 's1', parentConversationId: 'conv-ext', status: 'running', role: 'Codex Reviewer', updatedAt: 6000 }
+    ]
+  };
+  opts = {
+    ...opts,
+    sidebarRunningGroup: true,
+    sidebarRunningBeam: true
+  };
+  monitor.sync();
+
+  assert.equal(rowExt.getAttribute('data-agy-sb-running'), 'true');
+  assert.equal(rowExt.getAttribute('data-agy-sb-state'), 'external');
+  assert.equal(badge.getAttribute('data-tone'), 'running');
+
+  const groupTree = monitor.RunningGroup();
+  const findNodes = (node, pred, out = []) => {
+    if (!node) return out;
+    if (Array.isArray(node)) {
+      for (const item of node) findNodes(item, pred, out);
+      return out;
+    }
+    if (typeof node === 'object') {
+      if (pred(node)) out.push(node);
+      if (Array.isArray(node.children)) findNodes(node.children, pred, out);
+    }
+    return out;
+  };
+  const extBadges = findNodes(groupTree, n => n.props?.['data-testid'] === 'agy-run-badge-external');
+  assert.equal(extBadges.length, 1);
+  assert.equal(extBadges[0].children.join(''), 'External bg');
+  assert.equal(findNodes(groupTree, n => n.props?.['data-testid'] === 'agy-run-indicator-running').length, 0);
+
+  // Hovering native row opens hover card with background external subagent status
+  const link = rowExt.querySelector('a[href="/c/conv-ext"]');
+  link.dispatchEvent(new window.MouseEvent('pointerover', { bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const hoverCard = document.querySelector('[data-testid="agy-sidebar-hover-card"]');
+  assert.ok(hoverCard);
+  assert.equal(hoverCard.getAttribute('data-open'), 'true');
+  assert.ok(hoverCard.textContent.includes('External subagents running in background'));
+
+  // Clearing workers removes badge, beam, and restores clean row state
+  extSnapshot = { active: [] };
+  monitor.sync();
+  assert.equal(rowExt.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]'), null);
+  assert.equal(rowExt.getAttribute('data-agy-sb-ext-running'), null);
+  assert.equal(rowExt.getAttribute('data-agy-sb-running'), null);
+});
+
+test('PR #746: applyExternalRowBadge safely handles detached/re-rendered children, insertBefore mismatch, and forced dispose cleanup', t => {
+  const { window } = new JSDOM(`
+    <nav>
+      <div id="row-empty" class="agy-sidebar-row" data-testid="conversation-row-sidebar" data-cascade-id="conv-empty"></div>
+      <div id="row-stale-before" class="agy-sidebar-row" data-testid="conversation-row-sidebar" data-cascade-id="conv-stale">
+        <a href="/c/conv-stale"><span>Stale Child Row</span></a>
+      </div>
+      <div id="row-rerender" class="agy-sidebar-row" data-testid="conversation-row-sidebar" data-cascade-id="conv-rerender">
+        <a href="/c/conv-rerender"><span>Rerender Row</span></a>
+      </div>
+    </nav>
+  `);
+  const { document } = window;
+  const rowEmpty = document.getElementById('row-empty');
+  const rowStale = document.getElementById('row-stale-before');
+  const rowRerender = document.getElementById('row-rerender');
+
+  // Simulate a stale/detached button exposed via row.children where before.parentNode !== row
+  const detachedBtn = document.createElement('button');
+  detachedBtn.setAttribute('aria-label', 'More options');
+  const linkStale = rowStale.querySelector('a');
+  Object.defineProperty(rowStale, 'children', {
+    configurable: true,
+    get: () => [linkStale, detachedBtn]
+  });
+
+  let extSnapshot = {
+    active: [
+      { sessionId: 's1', parentConversationId: 'conv-empty', status: 'running', pendingQuestion: { prompt: 'Proceed?' } },
+      { sessionId: 's2', parentConversationId: 'conv-stale', status: 'running', role: 'Helper' },
+      { sessionId: 's3', parentConversationId: 'conv-rerender', status: 'running', role: 'Reviewer' }
+    ]
+  };
+  const opts = {
+    enabled: true,
+    externalSubagents: true,
+    sidebarRunningBeam: false,
+    sidebarRunningGroup: false,
+    language: 'en'
+  };
+  const context = vm.createContext({ document, window, setTimeout, clearTimeout });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window,
+    options: () => opts,
+    externalWorkers: () => extSnapshot,
+    currentId: () => 'conv-other',
+    adapter: {}
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+
+  // Must not throw even though rowStale has detachedBtn with parentNode !== rowStale
+  assert.doesNotThrow(() => monitor.sync());
+
+  // Empty row receives waiting badge (pendingQuestion without id)
+  const emptyBadge = rowEmpty.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]');
+  assert.ok(emptyBadge);
+  assert.equal(emptyBadge.getAttribute('data-tone'), 'waiting');
+  assert.equal(rowEmpty.getAttribute('data-agy-sb-ext-waiting'), 'true');
+
+  // Stale-before row fell back cleanly to appending badge without throwing NotFoundError
+  const staleBadge = rowStale.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]');
+  assert.ok(staleBadge);
+  assert.equal(staleBadge.parentNode, rowStale);
+
+  // Simulate React re-render adding an action button after the badge + a duplicate stale badge
+  const lateBtn = document.createElement('button');
+  lateBtn.setAttribute('aria-label', 'More options');
+  rowRerender.insertBefore(lateBtn, rowRerender.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]'));
+  const dupBadge = document.createElement('span');
+  dupBadge.setAttribute('data-agy-powertools-root', 'sidebar-ext-badge');
+  rowRerender.appendChild(dupBadge);
+  monitor.sync();
+  const rerenderBadges = rowRerender.querySelectorAll('[data-agy-powertools-root="sidebar-ext-badge"]');
+  assert.equal(rerenderBadges.length, 1);
+  assert.equal(rerenderBadges[0].nextSibling, lateBtn);
+
+  // Dispose cleans up all rows and attributes cleanly
+  monitor.dispose();
+  for (const row of [rowEmpty, rowStale, rowRerender]) {
+    assert.equal(row.querySelector('[data-agy-powertools-root="sidebar-ext-badge"]'), null);
+    assert.equal(row.getAttribute('data-agy-sb-ext-running'), null);
+    assert.equal(row.getAttribute('data-agy-sb-ext-waiting'), null);
+    assert.equal(row.getAttribute('data-agy-sb-ext-count'), null);
+  }
 });
 
 test('Issue #785: sidebarCacheState stays stable on /c/<id> routes across unrelated Redux slices and activeChildStatusMap resolves children in one pass', () => {
