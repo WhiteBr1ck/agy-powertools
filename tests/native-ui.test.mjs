@@ -25185,6 +25185,12 @@ test('pinOverview collapsing Overview via keyboard shortcut clears unfreeze befo
     assert.equal(sibEl.hasAttribute('data-agy-ov-unfreeze'), true);
     assert.equal(styleObservers.length, 1);
 
+    // Typing a letter with AltGr is not the shortcut.
+    for (const fn of p.callbacks.get('keydown') || []) {
+      fn({ key: 'ó', code: 'KeyO', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false, getModifierState: name => name === 'AltGraph' });
+    }
+    assert.equal(sibEl.hasAttribute('data-agy-ov-unfreeze'), true);
+
     // 1. Pressing Ctrl+Alt+O clears data-agy-ov-unfreeze in capture phase BEFORE React starts exit animation
     for (const fn of p.callbacks.get('keydown') || []) {
       fn({ key: 'o', code: 'KeyO', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false });
