@@ -307,6 +307,57 @@ export const TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: 'external_send_message',
+    description: 'Send a live mid-run message to an active Claude Code, OpenAI Codex, or Direct-API external subagent without waiting for it to exit or killing it. Supports mode "steer" (default, live mid-turn steering), "queue" (queue after the current turn), or "interrupt" (interrupt the current turn and redirect immediately with the new message). If the worker already finished, returns a clear structured status or resumes the session when cwd is provided.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'Worker sessionId returned by external_worker_run.'
+        },
+        message: {
+          type: 'string',
+          description: 'Message or steering instruction to deliver to the worker.'
+        },
+        mode: {
+          type: 'string',
+          enum: ['steer', 'queue', 'interrupt'],
+          description: 'Delivery mode: "steer" (default, live mid-turn steering), "queue" (queue follow-up after current turn), or "interrupt" (interrupt current turn and immediately start with this message).'
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional absolute workspace directory. If the worker session already finished, passing cwd resumes it with this message.'
+        },
+        waitMs: {
+          type: 'integer',
+          description: 'Optional wait in milliseconds after live delivery (default 0 returns immediately once delivered; positive values clamped to 50..150000 wait for completion or yield).'
+        }
+      },
+      required: ['sessionId', 'message'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'external_interrupt_worker',
+    description: 'Send a clean protocol-level interrupt to a running Claude Code, OpenAI Codex, or Direct-API external subagent (control_request interrupt for Claude, turn/interrupt for Codex, loop abort for Direct-API) instead of abruptly killing the process.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'Worker sessionId of the active external subagent to interrupt.'
+        },
+        reason: {
+          type: 'string',
+          description: 'Optional short reason recorded with the interrupt.'
+        }
+      },
+      required: ['sessionId'],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -1677,6 +1728,124 @@ export function createExternalAgentMcpServer({
     };
   }
 
+  async function handleExternalSendMessage(args, { signal, onProgress, meta = null }) {
+    const cleanSessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+    if (!cleanSessionId) {
+      return { ok: false, code: 'session-id-required', error: 'sessionId is required' };
+    }
+    const cleanMessage = typeof args.message === 'string' ? args.message.trim() : '';
+    if (!cleanMessage) {
+      return { ok: false, code: 'message-required', error: 'message must be a non-empty string' };
+    }
+    const rawMode = args.mode;
+    if (rawMode !== undefined && rawMode !== null && rawMode !== '' && !['steer', 'queue', 'interrupt'].includes(rawMode)) {
+      return { ok: false, code: 'invalid-mode', error: 'mode must be one of: steer, queue, interrupt' };
+    }
+    const mode = rawMode === 'queue' || rawMode === 'interrupt' ? rawMode : 'steer';
+    const cwd = typeof args.cwd === 'string' ? args.cwd.trim() : '';
+    const hasWaitMs = args.waitMs !== undefined && args.waitMs !== null && args.waitMs !== '';
+    const waitMs = hasWaitMs ? normalizeWaitMs(args.waitMs, false) : 0;
+
+    const sendFn = typeof service.sendMessage === 'function' ? service.sendMessage : null;
+    if (!sendFn) {
+      return { ok: false, code: 'live-messaging-unsupported', error: 'External worker service does not support sendMessage' };
+    }
+
+    const activeJob = backgroundJobs.get(cleanSessionId);
+    const liveAttempt = await sendFn({
+      sessionId: cleanSessionId,
+      message: cleanMessage,
+      mode,
+      allowResume: false
+    });
+
+    if (liveAttempt?.ok === true && liveAttempt.live) {
+      if (waitMs > 0 && activeJob && !activeJob.done) {
+        const waited = await waitOnBackgroundJob(activeJob, {
+          waitMs,
+          signal,
+          onProgress,
+          waitOnly: true
+        });
+        return {
+          ...waited,
+          messageDelivered: true,
+          deliveryMode: mode
+        };
+      }
+      return {
+        ...liveAttempt,
+        stillRunning: true,
+        message: `Live ${mode} message delivered to active ${liveAttempt.backend || 'external'} worker ${cleanSessionId}.`
+      };
+    }
+
+    if (liveAttempt?.code === 'worker-already-finished') {
+      if (cwd) {
+        const resumed = await handleExternalWorkerRun({
+          sessionId: cleanSessionId,
+          prompt: cleanMessage,
+          cwd,
+          ...(hasWaitMs ? { waitMs: args.waitMs } : {})
+        }, { signal, onProgress, meta });
+        return {
+          ...resumed,
+          resumed: true
+        };
+      }
+      const live = readLiveWorker(cleanSessionId);
+      const disk = readDiskDetail(cleanSessionId, live);
+      const normalized = (live || disk) ? normalizeDiskSessionResult(cleanSessionId, disk, live) : null;
+      const status = normalized?.status || liveAttempt.status || 'completed';
+      return {
+        ok: false,
+        code: 'worker-already-finished',
+        sessionId: cleanSessionId,
+        status,
+        ...(normalized?.text ? { text: normalized.text } : {}),
+        ...(normalized?.error ? { workerError: normalized.error } : {}),
+        error: `Worker session ${cleanSessionId} has already finished (status: ${status}). Provide cwd to external_send_message or call external_worker_run({ sessionId, prompt, cwd }) to start a follow-up turn.`
+      };
+    }
+
+    return liveAttempt;
+  }
+
+  async function handleExternalInterruptWorker(args) {
+    const cleanSessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+    if (!cleanSessionId) {
+      return { ok: false, code: 'session-id-required', error: 'sessionId is required' };
+    }
+    const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
+
+    if (typeof service.interruptWorker === 'function') {
+      const res = await service.interruptWorker({ sessionId: cleanSessionId, reason });
+      if (res?.ok) {
+        return {
+          ...res,
+          message: `Interrupt sent to worker ${cleanSessionId} via ${res.method || 'protocol'}.`
+        };
+      }
+      return res;
+    }
+
+    if (typeof service.abortWorker === 'function') {
+      const res = service.abortWorker({ sessionId: cleanSessionId });
+      if (res?.ok) {
+        return {
+          ...res,
+          interrupted: true,
+          method: 'abort',
+          ...(reason ? { reason } : {}),
+          message: `Interrupt sent to worker ${cleanSessionId}.`
+        };
+      }
+      return res;
+    }
+
+    return { ok: false, code: 'interrupt-unsupported', error: 'External worker service does not support interrupts' };
+  }
+
   async function handleToolCall(params, signal) {
     const name = typeof params?.name === 'string' ? params.name : '';
     const args = (params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments))
@@ -1729,6 +1898,14 @@ export function createExternalAgentMcpServer({
         });
       } else if (name === 'external_wait_workers') {
         payload = await handleExternalWaitWorkers(args, { signal });
+      } else if (name === 'external_send_message') {
+        payload = await handleExternalSendMessage(args, {
+          signal,
+          meta: (params?._meta && typeof params._meta === 'object') ? params._meta : null,
+          onProgress: (progressToken !== undefined && progressToken !== null) ? onProgress : null
+        });
+      } else if (name === 'external_interrupt_worker') {
+        payload = await handleExternalInterruptWorker(args);
       } else {
         return {
           isError: true,

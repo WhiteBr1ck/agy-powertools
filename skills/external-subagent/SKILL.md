@@ -18,7 +18,7 @@ Use this skill to delegate local-codebase subtasks or second-opinion reviews dir
 
 ## 2. Available MCP Tools (`agy-powertools_external`)
 
-Call these 4 tools directly with `call_mcp_tool`:
+Call these 6 tools directly with `call_mcp_tool`:
 
 1. `external_list_workers`
    - Checks whether external subagents are enabled (`enabled: true/false`), inspects the user's configured default target, effort, model-override lock (`configured.allowModelOverride`), permission ceiling, and native reactive `wakeupCapability` (`enabled`, `nativePushAvailable`, `via`, `sidecarAvailable`, `preToolHookConfigured`), reports local OpenAI Codex availability plus its dynamic `codex.models` catalog (with exact case-sensitive slugs and per-model `supportedReasoningEfforts`), reports local Claude Code availability on demand (`includeClaudeCatalog: true` or when a `claude::*` target is configured), lists Direct-API providers, and returns live `activeWorkers` (with `runId` and `stillRunning: true`) and `recentWorkers` (with context window occupancy and output speed telemetry).
@@ -34,6 +34,13 @@ Call these 4 tools directly with `call_mcp_tool`:
    - Await or inspect a batch of one or more background workers and arm a single coalesced native Antigravity reactive wakeup when members are still running.
    - Arguments: optional `batchId`, optional `members: [{ sessionId, runId? }]`, optional `until` (`"all"` default, or `"any"`), optional `waitMs` (default `0` to inspect and arm immediately; positive values clamped to `50..150000` for bounded synchronous wait), and optional `notifyOnComplete` (defaults to `true`).
    - Returns `{ ok, batchId, until, ready, pendingCount, completedCount, results, pending, missing, wakeArmed, wakeMode, wakeFallbackReason, message }`.
+5. `external_send_message`
+   - Send a live mid-run message to an active Claude Code, OpenAI Codex, or Direct-API worker without waiting for it to exit or killing it.
+   - Arguments: `sessionId` (required), `message` (required), optional `mode` (`"steer"` default for live mid-turn steering, `"queue"` to queue after the current turn, or `"interrupt"` to interrupt the current turn and redirect immediately), optional `cwd` (resumes the session automatically if the worker already finished), and optional `waitMs` (default `0` returns once delivered; positive values clamped to `50..150000` wait for completion or yield).
+   - If the worker already finished and `cwd` is omitted, returns a structured `worker-already-finished` status instead of silently restarting.
+6. `external_interrupt_worker`
+   - Send a clean protocol-level interrupt to a running worker (`control_request` interrupt for Claude Code, `turn/interrupt` for Codex, loop abort for Direct-API) instead of abruptly killing the child process.
+   - Arguments: `sessionId` (required), optional `reason`.
 
 ## 3. Target Formats and Exact Model Slugs
 
@@ -74,7 +81,10 @@ Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. Extern
   2. Call `external_wait_workers({ members: [{ sessionId: s1, runId: r1 }, { sessionId: s2, runId: r2 }, ...], until: "all", waitMs: 0 })` (or `until: "any"` to wake on the first completion). This freezes a single `batchId` and supersedes per-worker wakeups so you receive **one** merged wakeup.
   3. If `ready: false` and `wakeArmed: true`, **end your turn immediately**.
   4. When the `<SYSTEM_MESSAGE>` arrives, call `external_wait_workers({ batchId })` once to collect every worker's full output.
-- **Follow-up on a finished session**: call `external_worker_run({ sessionId, prompt, cwd })` with a new prompt and the absolute workspace path. Direct-API replays persisted messages. Native Codex runs `codex exec resume` on the stored thread ID. Native Claude Code runs `claude --resume` on the stored session ID.
+- **Mid-run steering and interrupts**:
+  - To redirect or add context to a running worker without restarting it, call `external_send_message({ sessionId, message, mode: "steer" })` (or `mode: "queue"` to queue after the current turn, or `mode: "interrupt"` to cancel the current turn and immediately pivot to the new instruction).
+  - To stop a running worker gracefully without force-killing its process, call `external_interrupt_worker({ sessionId, reason })`.
+- **Follow-up on a finished session**: call `external_worker_run({ sessionId, prompt, cwd })` (or `external_send_message({ sessionId, message, cwd })`) with a new prompt and the absolute workspace path. Direct-API replays persisted messages. Native Codex resumes the stored thread ID. Native Claude Code runs `claude --resume` on the stored session ID.
 
 ## 6. Permission Ceiling and Disabled State
 
