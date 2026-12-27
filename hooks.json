@@ -30,5 +30,15 @@
         ]
       }
     ]
+  },
+  "agy-powertools/persistent-mode": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./scripts/persistent-mode-hook.mjs",
+        "timeout": 10
+      }
+    ]
   }
 }
