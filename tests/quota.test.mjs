@@ -950,6 +950,116 @@ test('weekly quota cycleStartMs resists same-cycle resetTimeMs drift, transient 
     const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
     assert.equal(samples.some(s => s.fullMarker), false);
   }
+
+  // 6. Shallow pre-reset drop (0.93) -> real 100% reset -> post-reset drop to 0.85 preserves fullMarker
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-quota-real-reset-shallow-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const tracker = createQuotaTracker(dir);
+    const nominalStart = BASE;
+    const reset = nominalStart + WEEK;
+    const resetAt = nominalStart + 40 * HOUR;
+    const preReqs = Array.from({ length: 100 }, (_, i) => request(nominalStart + 10 * HOUR + i * MINUTE));
+    const postReqs = Array.from({ length: 18 }, (_, i) => request(resetAt + 2 * DAY + i * MINUTE));
+
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.93, resetTimeMs: reset }] }],
+      preReqs,
+      RATES,
+      resetAt - 5 * MINUTE,
+      EMAIL
+    );
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: null }] }],
+      preReqs,
+      RATES,
+      resetAt,
+      EMAIL
+    );
+    const afterReset = tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.85, resetTimeMs: reset }] }],
+      [...preReqs, ...postReqs],
+      RATES,
+      resetAt + 2 * DAY + 30 * MINUTE,
+      EMAIL
+    ).estimates[0];
+
+    assert.equal(afterReset.cycleStartMs, resetAt);
+    assert.equal(afterReset.observedRequests, 18);
+    const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+    assert.equal(samples.some(s => s.fullMarker), true);
+  }
+
+  // 7. Deep pre-reset drop (0.20) -> real 100% reset -> rebound to 0.85 preserves fullMarker
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-quota-real-reset-rebound-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const tracker = createQuotaTracker(dir);
+    const nominalStart = BASE;
+    const reset = nominalStart + WEEK;
+    const resetAt = nominalStart + 2 * DAY;
+    const preReqs = Array.from({ length: 100 }, (_, i) => request(nominalStart + 12 * HOUR + i * MINUTE));
+    const postReqs = Array.from({ length: 15 }, (_, i) => request(resetAt + 12 * HOUR + i * MINUTE));
+
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.20, resetTimeMs: reset }] }],
+      preReqs,
+      RATES,
+      resetAt - 10 * MINUTE,
+      EMAIL
+    );
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: null }] }],
+      preReqs,
+      RATES,
+      resetAt,
+      EMAIL
+    );
+    const afterReset = tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.85, resetTimeMs: reset }] }],
+      [...preReqs, ...postReqs],
+      RATES,
+      resetAt + 13 * HOUR,
+      EMAIL
+    ).estimates[0];
+
+    assert.equal(afterReset.cycleStartMs, resetAt);
+    assert.equal(afterReset.observedRequests, 15);
+    const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+    assert.equal(samples.some(s => s.fullMarker), true);
+  }
+
+  // 8. Cold-start weekly 100% reset followed by proportional 15% post-reset usage (0.85) preserves fullMarker
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-quota-cold-real-reset-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const tracker = createQuotaTracker(dir);
+    const nominalStart = BASE;
+    const reset = nominalStart + WEEK;
+    const resetAt = nominalStart + 45 * HOUR;
+    const preReqs = Array.from({ length: 100 }, (_, i) => request(nominalStart + 10 * HOUR + i * MINUTE));
+    const postReqs = Array.from({ length: 12 }, (_, i) => request(resetAt + 6 * HOUR + i * MINUTE));
+
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: null }] }],
+      preReqs,
+      RATES,
+      resetAt,
+      EMAIL
+    );
+    const afterReset = tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.85, resetTimeMs: reset }] }],
+      [...preReqs, ...postReqs],
+      RATES,
+      resetAt + 7 * HOUR,
+      EMAIL
+    ).estimates[0];
+
+    assert.equal(afterReset.cycleStartMs, resetAt);
+    assert.equal(afterReset.observedRequests, 12);
+    const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+    assert.equal(samples.some(s => s.fullMarker), true);
+  }
 });
 
 test('Issue #814: readings without an email never pin or join another account\'s weekly record', t => {
