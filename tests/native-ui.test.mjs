@@ -7190,6 +7190,9 @@ test('duration carries >= 1h, tokens carry >= 1e9 to B and format zh 万/亿/萬
   await capturedEnv.change({ currency: 'EUR' });
   ringText = collectText(renderedByKind.get('ring'));
   assert.match(ringText, /€9\.45/);
+  sampleState.turns[0].costUsd = 0.00003;
+  await capturedEnv.refreshState();
+  assert.match(collectText(renderedByKind.get('turn-meta')), /< €0\.0001/);
   p.context.__agyPowertools.dispose();
 });
 

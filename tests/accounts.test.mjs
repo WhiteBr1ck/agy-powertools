@@ -3005,6 +3005,9 @@ test('Token unit (compact/zh), silent live FX currency display (USD/CNY with 6.7
   assert.ok(usdOvText.includes('1.18B'));
   assert.ok(usdOvText.includes('费用 (USD)'));
   assert.ok(usdOvText.includes('$10.00'));
+  const smallRequest = { ...sampleDash.requests[0], costUsd: 0.00003 };
+  const smallTable = usdUi.renderEventTable({ ...sampleDash, requests: [smallRequest] }, false);
+  assert.ok(usdUi.collectText(smallTable).includes('< $0.0001'));
   const usdPrice = usdUi.renderPricing(sampleDash);
   const usdPriceText = usdUi.collectText(usdPrice);
   assert.ok(usdPriceText.includes('每百万 Token 单价 (USD)'));
