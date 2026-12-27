@@ -327,6 +327,18 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.31
+
+**Tính năng mới**
+- **subagents** Bảng tác nhân phụ hiển thị trực tiếp suy nghĩ, câu trả lời và thao tác đang chạy của Claude Code và Codex (PR #875)
+- **subagents** Có thể gửi chỉ dẫn cho tác nhân phụ Claude Code khi đang chạy. Với loại không hỗ trợ như Codex, nút "Xếp hàng" sẽ gửi tin nhắn sau khi tác vụ hiện tại hoàn tất (PR #877)
+- **providers** Nhà cung cấp Magpie được nhập bằng một cú nhấp sẽ tự đồng bộ danh sách mô hình, và nhà cung cấp cục bộ đã cấu hình cũng có thể cập nhật bằng một cú nhấp. Nhà cung cấp có mô hình chọn thủ công không bị thay đổi tự động (#867, PR #868)
+
+**Sửa lỗi**
+- **subagents** Sửa lỗi tác nhân phụ đã xong vẫn tiếp tục chờ, thậm chí hết thời gian và mất kết quả, vì chương trình do nó khởi chạy vẫn đang chạy
+- **sidebar** Sửa lỗi thay đổi số cuộc trò chuyện hiển thị cho mỗi dự án ở thanh bên không có tác dụng trên Antigravity 2.43 trở lên (PR #880)
+- **subagents** Sửa lỗi nội dung chưa gửi xuất hiện ở phiên khác khi chuyển giữa các phiên tác nhân phụ (PR #875)
+
 ### v2.21.0-beta.30
 
 **Tính năng mới**
@@ -362,6 +374,9 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **progress** Sửa lỗi danh sách việc cũ chưa xong vẫn hiển thị sau khi các lượt trò chuyện sau đã kết thúc (#864)
 - **sync** Giảm lưu lượng của thư mục đồng bộ; lịch sử lớn được đồng bộ thưa hơn (#850)
 
+<details>
+<summary>v2.21.0-beta.28 / v2.20.0</summary>
+
 ### v2.21.0-beta.28
 
 **Tính năng mới**
@@ -370,9 +385,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 **Sửa lỗi**
 - **fonts** Sửa lỗi ứng dụng bị treo khi mở danh sách phông chữ trên máy cài nhiều phông chữ (#838, PR #848)
 - **remote-control** Sửa lỗi cuộc trò chuyện trên thiết bị khác cứ hiển thị đang tải và tin nhắn cũ thường không tải được (#845, PR #849)
-
-<details>
-<summary>v2.21.0-beta.27 / v2.20.0</summary>
 
 ### v2.21.0-beta.27
 

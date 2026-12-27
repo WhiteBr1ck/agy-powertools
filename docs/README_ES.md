@@ -327,6 +327,18 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.21.0-beta.31
+
+**Novedades**
+- **subagents** El panel de subagentes muestra en directo el razonamiento, las respuestas y las acciones en curso de Claude Code y Codex (PR #875)
+- **subagents** Puedes enviar indicaciones a un subagente de Claude Code mientras se ejecuta. Con los que no lo admiten, como Codex, "Encolar" envía el mensaje al terminar la tarea actual (PR #877)
+- **providers** Los proveedores Magpie importados con un clic mantienen su lista de modelos sincronizada, y los proveedores locales ya configurados se pueden actualizar con un clic. Los que tienen modelos elegidos a mano no se cambian automáticamente (#867, PR #868)
+
+**Correcciones**
+- **subagents** Se corrige que los subagentes ya terminados siguieran esperando, o agotaran el tiempo y perdieran el resultado, porque un programa que habían iniciado seguía en marcha
+- **sidebar** Se corrige que cambiar el número de conversaciones por proyecto en la barra lateral no tuviera efecto en Antigravity 2.43 y posteriores (PR #880)
+- **subagents** Se corrige que el texto sin enviar apareciera en otra sesión al cambiar entre sesiones de subagentes (PR #875)
+
 ### v2.21.0-beta.30
 
 **Novedades**
@@ -362,6 +374,9 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **progress** Se corrige que una lista de tareas antigua sin terminar siguiera visible tras acabar los turnos posteriores (#864)
 - **sync** Se reduce el tráfico de la carpeta de sincronización; los historiales grandes se sincronizan con menos frecuencia (#850)
 
+<details>
+<summary>v2.21.0-beta.28 / v2.20.0</summary>
+
 ### v2.21.0-beta.28
 
 **Novedades**
@@ -370,9 +385,6 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 **Correcciones**
 - **fonts** Se corrige el bloqueo de la aplicación al abrir la lista de fuentes cuando hay muchas fuentes instaladas (#838, PR #848)
 - **remote-control** Se corrigen las conversaciones de otros dispositivos que se quedaban cargando y los mensajes antiguos que a menudo no se cargaban (#845, PR #849)
-
-<details>
-<summary>v2.21.0-beta.27 / v2.20.0</summary>
 
 ### v2.21.0-beta.27
 

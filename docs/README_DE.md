@@ -327,6 +327,18 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.31
+
+**Neue Funktionen**
+- **subagents** Das Subagenten-Panel zeigt Überlegungen, Antworten und laufende Aktionen von Claude Code und Codex live an (PR #875)
+- **subagents** Einem laufenden Claude-Code-Subagenten lassen sich Hinweise senden. Bei Subagenten ohne diese Möglichkeit, etwa Codex, sendet „Einreihen“ die Nachricht nach Abschluss der aktuellen Aufgabe (PR #877)
+- **providers** Per Klick importierte Magpie-Anbieter halten ihre Modellliste aktuell, und bereits eingerichtete lokale Anbieter lassen sich mit einem Klick aktualisieren. Anbieter mit manuell gewählten Modellen werden nicht automatisch geändert (#867, PR #868)
+
+**Fehlerbehebungen**
+- **subagents** Fertige Subagenten warten nicht mehr weiter oder verlieren ihr Ergebnis durch Zeitüberschreitung, nur weil ein von ihnen gestartetes Programm noch läuft
+- **sidebar** Änderungen an der Anzahl der Unterhaltungen pro Projekt in der Seitenleiste wirken unter Antigravity 2.43 und neuer wieder (PR #880)
+- **subagents** Nicht gesendeter Text erscheint nach dem Wechsel zwischen Subagenten-Sitzungen nicht mehr in einer anderen Sitzung (PR #875)
+
 ### v2.21.0-beta.30
 
 **Neue Funktionen**
@@ -362,6 +374,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **progress** Eine alte unfertige Aufgabenliste bleibt nach späteren Antworten nicht mehr im Aufgabenfortschritt stehen (#864)
 - **sync** Weniger Datenverkehr im Synchronisationsordner; große Verläufe werden seltener synchronisiert (#850)
 
+<details>
+<summary>v2.21.0-beta.28 / v2.20.0</summary>
+
 ### v2.21.0-beta.28
 
 **Neue Funktionen**
@@ -370,9 +385,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 **Fehlerbehebungen**
 - **fonts** Die App friert beim Öffnen der Schriftliste nicht mehr ein, wenn viele Schriften installiert sind (#838, PR #848)
 - **remote-control** Unterhaltungen auf anderen Geräten bleiben nicht mehr im Ladezustand hängen, und ältere Nachrichten werden wieder geladen (#845, PR #849)
-
-<details>
-<summary>v2.21.0-beta.27 / v2.20.0</summary>
 
 ### v2.21.0-beta.27
 
