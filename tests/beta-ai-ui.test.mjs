@@ -3345,6 +3345,26 @@ test('enhancer RPC omits history by default, honors context opt-out, and stays d
   assert.equal(h.getButton(), null);
 });
 
+test('enhancer model adaptation sends the detected current model only when its opt-in switch is enabled', async t => {
+  const h = createEnhancementHarness(t, { betaPromptEnhanceModelAdaptation: true });
+  const card = h.document.querySelector('.surface-composer-card');
+  card.appendChild(h.h('button', {
+    type: 'button',
+    'data-testid': 'model-selector-trigger',
+    'aria-label': 'Model: GPT-6.3 Astra'
+  }, 'GPT-6.3 Astra'));
+
+  const enabled = await h.start();
+  assert.equal(enabled.params.targetModel, 'Model: GPT-6.3 Astra');
+  await h.finish(enabled);
+
+  h.setOptions({ betaPromptEnhanceModelAdaptation: false });
+  h.controller.sync();
+  const disabled = await h.start();
+  assert.equal(Object.hasOwn(disabled.params, 'targetModel'), false);
+  await h.finish(disabled);
+});
+
 test('betaTranslateTargetLang decouples thinking & inline activity translation from UI language, preserves UI pill locale, and reuses LRU cache on switch back', async () => {
   const harness = createHarness({
     enabled: true,

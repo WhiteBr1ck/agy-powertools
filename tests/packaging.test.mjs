@@ -441,12 +441,19 @@ test('PR #196 package manifest includes lib/prompt-enhancer.mjs and validatePack
   const paths = new Set(bundle.files.map(f => f.path));
   assert.equal(paths.has('lib/prompt-enhancer.mjs'), true);
   assert.equal(paths.has('lib/native-beta-ai.js'), true);
+  assert.equal(paths.has('lib/model-prompt-adaptation.mjs'), true);
 
   const withoutEnhancer = {
     ...bundle,
     files: bundle.files.filter(f => f.path !== 'lib/prompt-enhancer.mjs')
   };
   assert.throws(() => validatePackage(withoutEnhancer), /lib\/prompt-enhancer\.mjs/);
+
+  const withoutModelAdaptation = {
+    ...bundle,
+    files: bundle.files.filter(f => f.path !== 'lib/model-prompt-adaptation.mjs')
+  };
+  assert.throws(() => validatePackage(withoutModelAdaptation), /lib\/model-prompt-adaptation\.mjs/);
 });
 
 test('PR #164 package manifest includes all 4 Office Preview modules and validatePackage enforces each as required', () => {
