@@ -203,6 +203,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-session-health",
+      "name": "agy-powertools-mods-session-health",
+      "author": "flycloudW",
+      "repoUrl": "https://github.com/flycloudW/agy-powertools-mods-session-health",
+      "releasesUrl": "https://github.com/flycloudW/agy-powertools-mods-session-health/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "在输入框底栏上下文/速率旁内嵌绿/黄/红动态上传负载进度环，点击弹出双账体检卡片，实时查看单轮预估上传（文本与活跃图片拆分）、累计上传、Prompt Cache 命中率与 /compact 压缩状态。",
+        "en": "Dynamic green/amber/red upload-load progress ring in the composer footer (next to context/speed/quota) with a click-to-open popover showing per-call upload split (text vs. active media), cumulative traffic, Prompt Cache hit rate, and /compact awareness."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册无侧栏后台 Sidecar，仅只读本机 DevToolsActivePort 与当前会话目录 ~/.gemini/antigravity/brain/<cid> 下的日志及媒体文件元数据，经严格校验的本机回环 CDP 以纯 DOM API 挂载按钮（零 innerHTML/eval）；零外网请求、零磁盘写入、不修改 app.asar 或 Powertools 本体，不访问任何凭据或系统钥匙串。",
+        "en": "Community-maintained. Registers a headless Sidecar that reads only local DevToolsActivePort and log/media metadata under ~/.gemini/antigravity/brain/<cid> read-only, mounting pure DOM UI via strictly validated loopback CDP (zero innerHTML/eval). Zero outbound network requests, zero disk writes; never modifies app.asar or Powertools files, and never accesses credentials or OS keyrings."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
