@@ -4037,6 +4037,62 @@ test('Issue #135 Settings renders pasteCollapse toggle and subordinate threshold
   assert.ok(enUi.find(enTree, 'agy-setting-pasteCollapseThreshold'));
 });
 
+test('Settings renders composerFileRef toggle and subordinate large-file threshold Select drawer with search and i18n coverage', () => {
+  const changes = [];
+  const ui = createPanelHarness(
+    null,
+    { enabled: true, language: 'zh-CN', composerFileRef: true, composerFileRefMaxMB: 20 },
+    { onChange: patch => changes.push({ ...patch }) }
+  );
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-features').props.onClick();
+  tree = ui.renderSettings();
+
+  const row = ui.find(tree, 'agy-setting-row-composerFileRef');
+  const toggleSwitch = ui.find(tree, 'agy-setting-composerFileRef');
+  assert.ok(row && toggleSwitch, 'Expected agy-setting-row-composerFileRef in features tab');
+  assert.equal(toggleSwitch.props.checked, true);
+  const rowText = `${ui.collectText(row)} ${row.props.description || ''}`;
+  assert.ok(rowText.includes('大文件与多文件自动转为路径引用'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(rowText), false);
+
+  const drawer = ui.find(tree, 'agy-setting-row-composerFileRefMaxMB');
+  const selectBtn = ui.find(tree, 'agy-setting-composerFileRefMaxMB');
+  assert.ok(drawer && selectBtn);
+  assert.equal(drawer.props.className, 'pt-bubble-panel');
+  for (const preset of ['1', '5', '10', '20', '50']) {
+    assert.ok(ui.find(tree, `agy-setting-composerFileRefMaxMB-${preset}`), `Expected preset ${preset} MB`);
+  }
+  ui.find(tree, 'agy-setting-composerFileRefMaxMB-10').props.onClick();
+  assert.deepEqual(changes.at(-1), { composerFileRefMaxMB: 10 });
+
+  // Turning off composerFileRef hides the threshold drawer
+  toggleSwitch.props.onCheckedChange(false);
+  assert.deepEqual(changes.at(-1), { composerFileRef: false });
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-setting-composerFileRefMaxMB'), null);
+
+  // English UI renders clean labels with zero Chinese leaks and cross-category search works
+  const enUi = createPanelHarness(null, { enabled: true, language: 'en', composerFileRef: true, composerFileRefMaxMB: 20 });
+  let enTree = enUi.renderSettings();
+  enUi.find(enTree, 'agy-settings-cat-features').props.onClick();
+  enTree = enUi.renderSettings();
+  const enRow = enUi.find(enTree, 'agy-setting-row-composerFileRef');
+  const enRowText = `${enUi.collectText(enRow)} ${enRow.props.description || ''}`;
+  const enDrawerText = enUi.collectText(enUi.find(enTree, 'agy-setting-row-composerFileRefMaxMB'));
+  assert.ok(enRowText.includes('Convert large and multiple local files to path references'));
+  assert.ok(enDrawerText.includes('Large file threshold'));
+  assert.ok(enDrawerText.includes('20 MB'));
+  assert.equal(/[\u4e00-\u9fff]/.test(enRowText + enDrawerText), false);
+
+  enUi.find(enTree, 'agy-settings-cat-general').props.onClick();
+  enTree = enUi.renderSettings();
+  enUi.find(enTree, 'agy-settings-search').props.onChange({ target: { value: 'threshold' } });
+  enTree = enUi.renderSettings();
+  assert.ok(enUi.find(enTree, 'agy-setting-row-composerFileRef'));
+  assert.ok(enUi.find(enTree, 'agy-setting-composerFileRefMaxMB'));
+});
+
 test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, native 32px Overview rows, and Full-Screen Subagent Workspace View', async () => {
   const changes = [];
   const openedSubagents = [];

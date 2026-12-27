@@ -4,13 +4,17 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import {
+  composerMaxAttachments,
   composerOversizedThresholdBytes,
   composerPathToFileUri,
   findComposerDropTarget,
   installComposerOversizedDrop,
   isComposerExternalFileDrag,
+  isComposerMediaFile,
   isComposerSidebarTarget,
-  partitionDroppedComposerFiles
+  parseComposerUriList,
+  partitionDroppedComposerFiles,
+  partitionResolvedComposerEntries
 } from '../lib/native-composer-drop.mjs';
 import { installSidebarFolderDrop } from '../lib/native-sidebar-drop.mjs';
 import { nativeSource } from '../lib/native-host.mjs';
@@ -271,18 +275,26 @@ test('composerPathToFileUri handles Windows, UNC, POSIX, spaces, hashes, quotes,
   }
 });
 
-test('partitionDroppedComposerFiles enforces strict > 20 MB threshold, skips directories, avoids reading bytes, and separates unresolvable paths', () => {
-  const exactLimit = makeTrappedFile({ name: 'exact-20mb.bin', size: LIMIT, mockPath: '/tmp/exact-20mb.bin' });
+test('partitionDroppedComposerFiles enforces strict > 20 MB threshold on media, converts non-media & count-overflow & directories, avoids reading bytes, and separates unresolvable paths', () => {
+  assert.equal(composerMaxAttachments(), 5);
+  assert.equal(isComposerMediaFile({ name: 'index.ts', type: 'video/mp2t' }), false);
+  assert.equal(isComposerMediaFile({ name: 'helper.mts', type: 'video/mp2t' }), false);
+  assert.equal(isComposerMediaFile({ name: 'clip.mp4', type: 'video/mp4' }), true);
+  assert.equal(isComposerMediaFile({ name: 'voice.weba', type: '' }), true);
+
+  const exactLimitMedia = makeTrappedFile({ name: 'exact-20mb.mp4', size: LIMIT, type: 'video/mp4', mockPath: '/tmp/exact-20mb.mp4' });
   const overByOne = makeTrappedFile({ name: 'over-20mb.bin', size: LIMIT + 1, mockPath: '/tmp/over 20mb #1.bin' });
   const duplicateOver = makeTrappedFile({ name: 'over-20mb-dup.bin', size: LIMIT + 100, mockPath: '/tmp/over 20mb #1.bin' });
   const fallbackPathFile = makeTrappedFile({ name: 'fallback.mp4', size: LIMIT + 5000, path: 'C:\\Media\\fallback.mp4' });
+  const smallPdf = makeTrappedFile({ name: 'spec.pdf', size: 1024 * 1024, type: 'application/pdf', mockPath: '/tmp/spec.pdf' });
   const noPathBlob = makeTrappedFile({ name: 'blob.bin', size: LIMIT + 5000 });
   const bigDir = makeTrappedFile({ name: 'folder', size: LIMIT + 9999, mockPath: '/tmp/folder' });
 
   const result = partitionDroppedComposerFiles({
-    files: [exactLimit, overByOne, duplicateOver, fallbackPathFile, noPathBlob, bigDir],
+    files: [exactLimitMedia, overByOne, duplicateOver, fallbackPathFile, smallPdf, noPathBlob, bigDir],
     items: [
       { kind: 'string' },
+      { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false, isFile: true }) },
       { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false, isFile: true }) },
       { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false, isFile: true }) },
       { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false, isFile: true }) },
@@ -294,20 +306,51 @@ test('partitionDroppedComposerFiles enforces strict > 20 MB threshold, skips dir
     getPathForFile: f => f.mockPath || ''
   });
 
-  assert.deepEqual(result.normalFiles, [exactLimit, bigDir]);
+  assert.deepEqual(result.normalFiles, [exactLimitMedia, bigDir]);
   assert.deepEqual(result.unresolvedOversized, [noPathBlob]);
-  assert.equal(result.oversizedRefs.length, 2);
+  assert.equal(result.oversizedRefs.length, 3);
   assert.equal(result.oversizedRefs[0].uri, 'file:///tmp/over%2020mb%20%231.bin');
   assert.equal(result.oversizedRefs[0].path, '/tmp/over 20mb #1.bin');
+  assert.equal(result.oversizedRefs[0].oversized, true);
+  assert.equal(result.oversizedRefs[0].reason, 'oversized');
   assert.equal(result.oversizedRefs[1].uri, 'file:///c%3A/Media/fallback.mp4');
   assert.equal(result.oversizedRefs[1].path, 'C:\\Media\\fallback.mp4');
+  assert.equal(result.oversizedRefs[1].oversized, true);
+  assert.equal(result.oversizedRefs[2].uri, 'file:///tmp/spec.pdf');
+  assert.equal(result.oversizedRefs[2].oversized, false);
+  assert.equal(result.oversizedRefs[2].reason, 'non-media');
+
+  // When canInsertDirectory is true, directories convert into directory mentions
+  const dirResult = partitionDroppedComposerFiles({
+    files: [bigDir],
+    items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true, isFile: false }) }]
+  }, {
+    getPathForFile: f => f.mockPath || '',
+    canInsertDirectory: true
+  });
+  assert.deepEqual(dirResult.normalFiles, []);
+  assert.equal(dirResult.oversizedRefs.length, 1);
+  assert.equal(dirResult.oversizedRefs[0].isDirectory, true);
+  assert.equal(dirResult.oversizedRefs[0].kind, 'directory');
+  assert.equal(dirResult.oversizedRefs[0].reason, 'directory');
+  assert.equal(dirResult.oversizedRefs[0].oversized, false);
+
+  // When canReadLocalPaths is false (cloud workspace), small non-media stays inline while > threshold converts
+  const cloudResult = partitionDroppedComposerFiles({
+    files: [smallPdf, overByOne]
+  }, {
+    getPathForFile: f => f.mockPath || '',
+    canReadLocalPaths: false
+  });
+  assert.deepEqual(cloudResult.normalFiles, [smallPdf]);
+  assert.deepEqual(cloudResult.oversizedRefs.map(r => r.name), ['over-20mb.bin']);
 
   assert.equal(isComposerExternalFileDrag({ types: ['Files'] }, false), true);
   assert.equal(isComposerExternalFileDrag({ types: ['Files'] }, true), false);
   assert.equal(isComposerExternalFileDrag({ types: ['text/plain'], files: [] }, false), false);
 });
 
-test('installComposerOversizedDrop leaves <= 20 MB drops untouched and intercepts single/multiple > 20 MB drops without reading bytes', async () => {
+test('installComposerOversizedDrop leaves <= 20 MB media drops untouched and intercepts single/multiple > 20 MB drops without reading bytes', async () => {
   const env = makeMockEnv();
   const inserted = [];
   const forwarded = [];
@@ -325,12 +368,12 @@ test('installComposerOversizedDrop leaves <= 20 MB drops untouched and intercept
     signal: controller.signal
   });
 
-  // 1. Normal files (<= 20 MB, including exact 20 MB) are NOT intercepted
+  // 1. Normal media files (<= 20 MB, including exact 20 MB, <= 5 count) are NOT intercepted
   const normalEv = makeDropEvent({
     target: env.composerInput,
     files: [
-      makeTrappedFile({ name: 'photo.png', size: 2 * 1024 * 1024, mockPath: '/tmp/photo.png' }),
-      makeTrappedFile({ name: 'exact.zip', size: LIMIT, mockPath: '/tmp/exact.zip' })
+      makeTrappedFile({ name: 'photo.png', size: 2 * 1024 * 1024, type: 'image/png', mockPath: '/tmp/photo.png' }),
+      makeTrappedFile({ name: 'exact.mp4', size: LIMIT, type: 'video/mp4', mockPath: '/tmp/exact.mp4' })
     ]
   });
   await env.fire('drop', normalEv);
@@ -395,7 +438,7 @@ test('installComposerOversizedDrop leaves <= 20 MB drops untouched and intercept
   controller.abort();
 });
 
-test('installComposerOversizedDrop handles mixed drops (normal + oversized), synthetic fallback, and unresolvable paths', async () => {
+test('installComposerOversizedDrop handles mixed drops (media + oversized/non-media), synthetic fallback, and unresolvable paths', async () => {
   const env = makeMockEnv();
   const inserted = [];
   const forwarded = [];
@@ -415,9 +458,9 @@ test('installComposerOversizedDrop handles mixed drops (normal + oversized), syn
     signal: controller.signal
   });
 
-  // 1. Mixed drop: 1 normal file + 1 oversized file -> normal forwarded, oversized inserted as ref
-  const smallImg = makeTrappedFile({ name: 'chart.png', size: 512 * 1024, mockPath: '/tmp/chart.png' });
-  const bigVideo = makeTrappedFile({ name: 'recording.mp4', size: 35 * 1024 * 1024, mockPath: '/tmp/recording.mp4' });
+  // 1. Mixed drop: 1 normal media file + 1 oversized file -> normal media forwarded, oversized inserted as ref
+  const smallImg = makeTrappedFile({ name: 'chart.png', size: 512 * 1024, type: 'image/png', mockPath: '/tmp/chart.png' });
+  const bigVideo = makeTrappedFile({ name: 'recording.mp4', size: 35 * 1024 * 1024, type: 'video/mp4', mockPath: '/tmp/recording.mp4' });
   const mixedEv = makeDropEvent({ target: env.composerInput, files: [smallImg, bigVideo] });
   await env.fire('drop', mixedEv);
   assert.equal(mixedEv.preventedCount, 1);
@@ -438,24 +481,24 @@ test('installComposerOversizedDrop handles mixed drops (normal + oversized), syn
   assert.equal(inserted.length, 1);
   assert.equal(forwarded.length, 1);
 
-  // 3. Mixed drop when forwardNormalFiles returns { ok: false } -> falls back to guarded synthetic drop with only normal files
+  // 3. Mixed drop when forwardNormalFiles returns { ok: false } -> falls back to guarded synthetic drop with only normal media files
   forwardShouldSucceed = false;
   env.dispatchedOnTarget.length = 0;
-  const smallDoc = makeTrappedFile({ name: 'spec.pdf', size: 1024 * 1024, mockPath: '/tmp/spec.pdf' });
+  const smallAudio = makeTrappedFile({ name: 'voice.mp3', size: 1024 * 1024, type: 'audio/mpeg', mockPath: '/tmp/voice.mp3' });
   const bigArchive = makeTrappedFile({ name: 'dump.tar.gz', size: 80 * 1024 * 1024, mockPath: '/tmp/dump.tar.gz' });
-  const fallbackEv = makeDropEvent({ target: env.composerInput, files: [smallDoc, bigArchive] });
+  const fallbackEv = makeDropEvent({ target: env.composerInput, files: [smallAudio, bigArchive] });
   await env.fire('drop', fallbackEv);
   assert.equal(fallbackEv.preventedCount, 1);
   const syntheticDrop = env.dispatchedOnTarget.find(e => e.type === 'drop');
-  assert.ok(syntheticDrop, 'expected synthetic drop fallback for normal files');
-  assert.deepEqual(syntheticDrop.dataTransfer.files, [smallDoc]);
+  assert.ok(syntheticDrop, 'expected synthetic drop fallback for normal media files');
+  assert.deepEqual(syntheticDrop.dataTransfer.files, [smallAudio]);
   assert.equal(inserted.length, 2);
   assert.deepEqual(inserted[1].entries.map(e => e.uri), ['file:///tmp/dump.tar.gz']);
 
   controller.abort();
 });
 
-test('composer paste converts copied files over 20 MB to mentions and forwards only the remaining files', async () => {
+test('composer paste converts copied files over 20 MB and non-media files to mentions while forwarding remaining media files', async () => {
   const env = makeMockEnv();
   const inserted = [];
   const batches = [];
@@ -467,24 +510,24 @@ test('composer paste converts copied files over 20 MB to mentions and forwards o
 
   const big = makeTrappedFile({ name: '视频 #1.mp4', size: LIMIT + 1, mockPath: 'C:\\媒体\\视频 #1.mp4' });
   const other = makeTrappedFile({ name: 'archive.zip', size: LIMIT + 2, path: '/work/archive.zip' });
-  const exact = makeTrappedFile({ name: 'exact.pdf', size: LIMIT, mockPath: '/work/exact.pdf' });
+  const exactMedia = makeTrappedFile({ name: 'exact.png', size: LIMIT, type: 'image/png', mockPath: '/work/exact.png' });
   const screenshot = makeTrappedFile({ name: 'image.png', size: LIMIT + 10, type: 'image/png' });
   const target = env.composerInput;
 
-  for (const files of [[exact], [screenshot], []]) {
+  for (const files of [[exactMedia], [screenshot], []]) {
     const event = makePasteEvent({ target, files, types: files.length ? ['Files'] : ['text/plain'] });
     await env.fire('paste', event);
     assert.equal(event.defaultPrevented, false);
   }
 
   // A clipboard can expose only DataTransferItems. Collect all File objects before returning to the browser.
-  const items = [big, screenshot, other, big, exact].map(file => ({ kind: 'file', getAsFile: () => file }));
+  const items = [big, screenshot, other, big, exactMedia].map(file => ({ kind: 'file', getAsFile: () => file }));
   const mixed = makePasteEvent({ target: { nodeType: 3, parentElement: target }, items, types: [] });
   const pending = env.fire('paste', mixed);
   assert.equal(mixed.defaultPrevented, true);
   items.splice(0);
   await pending;
-  assert.deepEqual(batches, [[screenshot, exact]]);
+  assert.deepEqual(batches, [[screenshot, exactMedia]]);
   assert.equal(inserted.length, 1);
   assert.equal(inserted[0].target, target);
   assert.deepEqual(inserted[0].entries.map(entry => entry.uri), [
@@ -733,6 +776,12 @@ test('native-client exposes canAttachMention and attachFilesToComposer and nativ
   const adapter = ctx.__agyNativeAdapter;
 
   assert.equal(adapter.canAttachMention(inputBoxEl), true);
+  assert.equal(adapter.canAttachDirectoryMention(inputBoxEl), true);
+  assert.equal(adapter.composerAllowsLocalPaths(inputBoxEl), true);
+  box.agentCanReadLocalPaths = () => false;
+  assert.equal(adapter.composerAllowsLocalPaths(inputBoxEl), false);
+  box.agentCanReadLocalPaths = () => true;
+  assert.equal(adapter.composerAllowsLocalPaths(inputBoxEl), true);
   const f1 = { name: 'a.png', size: 100 };
   const f2 = { name: 'b.pdf', size: 200 };
   const batchRes = await adapter.attachFilesToComposer([f1, f2], inputBoxEl);
@@ -769,8 +818,19 @@ test('native-client exposes canAttachMention and attachFilesToComposer and nativ
   for (const lang of SUPPORTED_LANGUAGES) {
     const pack = getLocalePack(lang);
     if (!pack) continue;
-    for (const key of ['Large file inserted as reference', 'Large files inserted as references', 'Failed to attach file']) {
-      assert.ok((pack.entries[key] || pack.uiEntries[key])?.trim(), `${lang} missing translation for ${key}`);
+    for (const key of [
+      'Large file inserted as reference',
+      'Large files inserted as references',
+      'Attachment limit reached; inserted as file references',
+      'Failed to attach file',
+      'Convert large and multiple local files to path references',
+      'Enabled by default. On paste or drop into the composer, converts non-media files, media files over the size threshold, and files beyond the 5-attachment limit into path references.',
+      'Large file threshold',
+      'Local media files larger than this size are inserted as path references on paste or drop (default 20 MB).'
+    ]) {
+      const val = pack.entries[key] || pack.uiEntries[key];
+      assert.ok(val?.trim(), `${lang} missing translation for ${key}`);
+      assert.doesNotMatch(val, /[\u00b7\u2022\u2027\u30fb]/u, `${lang} translation for ${key} must not contain middle dots`);
     }
   }
 });
@@ -847,6 +907,9 @@ test('native-ui wires installComposerOversizedDrop respecting options.enabled, S
       setSidebarProjectLimit() {},
       ensureRequestHook() {},
       canAttachMention: () => true,
+      canAttachDirectoryMention: () => true,
+      composerAllowsLocalPaths: () => true,
+      composerAttachments: () => [],
       attachFileToComposer: async (info, sourceEl) => { attachedMentions.push({ info, sourceEl }); return { ok: true }; },
       attachFilesToComposer: async (files, sourceEl) => { attachedBatches.push({ files, sourceEl }); return { ok: true, count: files.length }; }
     },
@@ -865,15 +928,38 @@ test('native-ui wires installComposerOversizedDrop respecting options.enabled, S
   assert.ok(capturedOpts);
   assert.equal(capturedOpts.enabled(), true);
   assert.equal(capturedOpts.isSupported(), true);
+  assert.equal(capturedOpts.maxBytes(), 20 * 1024 * 1024);
+  assert.equal(capturedOpts.maxAttachments, 5);
+  assert.equal(capturedOpts.getAttachmentCount({}), 0);
+  assert.equal(capturedOpts.canReadLocalPaths({}), true);
+  assert.equal(capturedOpts.canInsertDirectory({}), true);
   assert.equal(capturedOpts.getPathForFile({ mockPath: 'C:\\big.mp4' }), 'C:\\big.mp4');
   assert.equal(capturedOpts.getPathForFile({ path: '/fallback/big.mp4' }), '/fallback/big.mp4');
   assert.equal(capturedOpts.canInsertReference({}), true);
 
-  await capturedOpts.insertReferences([{ uri: 'file:///c%3A/big.mp4', path: 'C:\\big.mp4', name: 'big.mp4', size: LIMIT + 1 }], 'composer-anchor');
-  assert.equal(attachedMentions.length, 1);
+  await capturedOpts.insertReferences([
+    { uri: 'file:///c%3A/big.mp4', path: 'C:\\big.mp4', name: 'big.mp4', size: LIMIT + 1, oversized: true },
+    { uri: 'file:///c%3A/docs', path: 'C:\\docs', name: 'docs', size: 0, isDirectory: true, kind: 'directory', oversized: false }
+  ], 'composer-anchor');
+  assert.equal(attachedMentions.length, 2);
   assert.equal(attachedMentions[0].info.mode, 'mention');
+  assert.equal(attachedMentions[0].info.kind, 'file');
+  assert.equal(attachedMentions[0].info.isDirectory, false);
+  assert.equal(attachedMentions[0].info.oversized, true);
   assert.equal(attachedMentions[0].info.uri, 'file:///c%3A/big.mp4');
   assert.equal(attachedMentions[0].sourceEl, 'composer-anchor');
+  assert.equal(attachedMentions[1].info.kind, 'directory');
+  assert.equal(attachedMentions[1].info.isDirectory, true);
+  assert.equal(attachedMentions[1].info.oversized, false);
+  assert.equal(attachedMentions[1].info.uri, 'file:///c%3A/docs');
+
+  await changeSettings({ composerFileRefMaxMB: 5 });
+  assert.equal(capturedOpts.maxBytes(), 5 * 1024 * 1024);
+  await changeSettings({ composerFileRef: false });
+  assert.equal(capturedOpts.enabled(), false);
+  await changeSettings({ composerFileRef: true, composerFileRefMaxMB: 20 });
+  assert.equal(capturedOpts.enabled(), true);
+  assert.equal(capturedOpts.maxBytes(), 20 * 1024 * 1024);
 
   await capturedOpts.forwardNormalFiles([{ name: 'small.png', size: 100 }], 'composer-anchor');
   assert.equal(attachedBatches.length, 1);
@@ -937,7 +1023,7 @@ test('native-ui wires installComposerOversizedDrop respecting options.enabled, S
     });
     installComposerOversizedDrop(env.doc, capturedOpts);
     const event = makePasteEvent({ target: env.composerInput, files: [
-      makeTrappedFile({ name: 'note.txt', size: 3, path: '/work/note.txt' }),
+      makeTrappedFile({ name: 'shot.png', size: 1200, type: 'image/png', path: '/work/shot.png' }),
       makeTrappedFile({ name: 'one.bin', size: LIMIT + 1, path: '/work/one.bin' }),
       makeTrappedFile({ name: 'two.bin', size: LIMIT + 2, path: '/work/two.bin' })
     ] });
@@ -949,7 +1035,7 @@ test('native-ui wires installComposerOversizedDrop respecting options.enabled, S
     await handled;
 
     assert.equal(event.defaultPrevented, true);
-    assert.deepEqual(attachments, [['A', 'note.txt']]);
+    assert.deepEqual(attachments, [['A', 'shot.png']]);
     assert.deepEqual(mentions, [['A', 'file:///work/one.bin'], ['A', 'file:///work/two.bin']]);
   });
 
@@ -959,114 +1045,447 @@ test('native-ui wires installComposerOversizedDrop respecting options.enabled, S
 });
 
 for (const [type, makeEvent] of [['drop', makeDropEvent], ['paste', makePasteEvent]]) {
-  test(`composer ${type} routes mixed files once and keeps replay bound to its original conversation`, async () => {
+  test(`composer ${type} routes non-media, oversized, and media files once and keeps replay bound to its original conversation`, async () => {
     const env = makeMockEnv();
     const upload = Promise.withResolvers();
     const target = env.composerInput;
     const sourceTarget = type === 'drop' ? env.composerBox : target;
-    const normal = makeTrappedFile({ name: 'note.txt', size: 10 });
+    const smallMedia = makeTrappedFile({ name: 'photo.png', size: 100, type: 'image/png', path: '/tmp/photo.png' });
     const archive = makeTrappedFile({ name: 'data.zip', size: LIMIT + 1, path: '/tmp/data.zip' });
-    const video = makeTrappedFile({ name: 'clip.mp4', size: LIMIT + 1, path: '/tmp/clip.mp4' });
+    const video = makeTrappedFile({ name: 'clip.mp4', size: LIMIT + 1, type: 'video/mp4', path: '/tmp/clip.mp4' });
+    const pdf = makeTrappedFile({ name: 'spec.pdf', size: 500_000, type: 'application/pdf', path: '/tmp/spec.pdf' });
     const calls = [];
-    let native = true;
+    let allowLocal = true;
     let conversation = 'original';
     let forwardResult = { ok: true };
     installComposerOversizedDrop(env.doc, {
-      nativeHandlesNonMediaOversized: source => source === sourceTarget && native,
+      canReadLocalPaths: source => source === sourceTarget && allowLocal,
       canReplayFiles: () => { const original = conversation; return () => original === conversation; },
       forwardNormalFiles(files, source) { calls.push(['native', files.map(f => f.name), source]); return forwardResult; },
       insertReferences(entries, source) { calls.push(['reference', entries.map(f => f.name), source]); }
     });
-    const unhandled = makeEvent({ target, files: [normal, archive] });
+
+    // Small media alone stays native
+    const unhandled = makeEvent({ target, files: [smallMedia] });
     await env.fire(type, unhandled);
     assert.equal(unhandled.defaultPrevented, false);
     assert.deepEqual(calls, []);
 
-    const mixed = makeEvent({ target, files: [normal, archive, video] });
+    // Mixed: small media forwarded, non-media (small PDF + >20MB zip) and oversized video inserted as references
+    const mixed = makeEvent({ target, files: [smallMedia, pdf, archive, video] });
     await env.fire(type, mixed);
     assert.equal(mixed.defaultPrevented, true);
-    assert.deepEqual(calls.splice(0), [['native', ['note.txt', 'data.zip'], sourceTarget], ['reference', ['clip.mp4'], sourceTarget]]);
+    assert.deepEqual(calls.splice(0), [
+      ['native', ['photo.png'], sourceTarget],
+      ['reference', ['spec.pdf', 'data.zip', 'clip.mp4'], sourceTarget]
+    ]);
 
-    native = false;
+    // Cloud workspace (canReadLocalPaths=false): small PDF stays native; replay stays bound to original conversation
+    allowLocal = false;
     forwardResult = upload.promise;
     const dispatchedBefore = env.dispatchedOnTarget.length;
-    const handled = env.fire(type, makeEvent({ target, files: [normal, archive, video] }));
-    assert.deepEqual(calls, [['native', ['note.txt'], sourceTarget], ['reference', ['data.zip', 'clip.mp4'], sourceTarget]]);
+    const handled = env.fire(type, makeEvent({ target, files: [smallMedia, pdf, archive, video] }));
+    assert.deepEqual(calls, [
+      ['native', ['photo.png', 'spec.pdf'], sourceTarget],
+      ['reference', ['data.zip', 'clip.mp4'], sourceTarget]
+    ]);
     conversation = 'next';
     upload.resolve({ ok: false });
     await handled;
     assert.equal(env.dispatchedOnTarget.length, dispatchedBefore);
   });
+
+  test(`composer ${type} converts non-media files (PDF, Office, zip, text, code, log), oversized files (including custom threshold), count-overflow media, and directories to path references`, async () => {
+    const env = makeMockEnv();
+    const forwarded = [];
+    const referenced = [];
+    const notices = [];
+    let existingCount = 0;
+    let maxBytes = LIMIT;
+    installComposerOversizedDrop(env.doc, {
+      maxBytes: () => maxBytes,
+      maxAttachments: 5,
+      getAttachmentCount: () => existingCount,
+      canReadLocalPaths: () => true,
+      canInsertDirectory: () => true,
+      forwardNormalFiles(files) { forwarded.push(files.map(f => f.name)); return { ok: true }; },
+      insertReferences(entries) {
+        referenced.push(entries.map(e => ({ name: e.name, uri: e.uri, kind: e.kind, oversized: e.oversized, reason: e.reason })));
+      },
+      text: (_zh, en) => en,
+      notify(payload) { notices.push(payload); }
+    });
+
+    // 1. All non-media local files (text, log, TypeScript with video/mp2t, PDF, Office, zip) convert silently when <= threshold
+    const nonMediaEvent = makeEvent({
+      target: env.composerInput,
+      files: [
+        makeTrappedFile({ name: 'test-50kb.txt', type: 'text/plain', size: 50_300, path: '/Users/alice/test-50kb.txt' }),
+        makeTrappedFile({ name: 'test-1500kb.log', type: '', size: 1_560_000, path: '/Users/alice/test-1500kb.log' }),
+        makeTrappedFile({ name: 'index.ts', type: 'video/mp2t', size: 12_000, path: '/Users/alice/index.ts' }),
+        makeTrappedFile({ name: 'report.pdf', type: 'application/pdf', size: 2_000_000, path: '/Users/alice/report.pdf' }),
+        makeTrappedFile({ name: 'deck.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 104_300, path: '/Users/alice/deck.docx' }),
+        makeTrappedFile({ name: 'bundle.zip', type: 'application/zip', size: 4_000_000, path: '/Users/alice/bundle.zip' })
+      ]
+    });
+    await env.fire(type, nonMediaEvent);
+    assert.equal(nonMediaEvent.defaultPrevented, true);
+    assert.deepEqual(forwarded, []);
+    assert.deepEqual(referenced.splice(0), [[
+      { name: 'test-50kb.txt', uri: 'file:///Users/alice/test-50kb.txt', kind: 'file', oversized: false, reason: 'non-media' },
+      { name: 'test-1500kb.log', uri: 'file:///Users/alice/test-1500kb.log', kind: 'file', oversized: false, reason: 'non-media' },
+      { name: 'index.ts', uri: 'file:///Users/alice/index.ts', kind: 'file', oversized: false, reason: 'non-media' },
+      { name: 'report.pdf', uri: 'file:///Users/alice/report.pdf', kind: 'file', oversized: false, reason: 'non-media' },
+      { name: 'deck.docx', uri: 'file:///Users/alice/deck.docx', kind: 'file', oversized: false, reason: 'non-media' },
+      { name: 'bundle.zip', uri: 'file:///Users/alice/bundle.zip', kind: 'file', oversized: false, reason: 'non-media' }
+    ]]);
+    assert.equal(notices.length, 0);
+
+    // 2. Oversized non-media files (> 20 MB PDF/Office/zip) convert with oversized=true and toast on both paste and drop
+    const oversizedNonMedia = makeEvent({
+      target: env.composerInput,
+      files: [
+        makeTrappedFile({ name: 'manual.pdf', type: 'application/pdf', size: 30 * 1024 * 1024, path: '/Users/alice/manual.pdf' }),
+        makeTrappedFile({ name: 'backup.zip', type: 'application/zip', size: 45 * 1024 * 1024, path: '/Users/alice/backup.zip' })
+      ]
+    });
+    await env.fire(type, oversizedNonMedia);
+    assert.equal(oversizedNonMedia.defaultPrevented, true);
+    assert.deepEqual(referenced.splice(0), [[
+      { name: 'manual.pdf', uri: 'file:///Users/alice/manual.pdf', kind: 'file', oversized: true, reason: 'oversized' },
+      { name: 'backup.zip', uri: 'file:///Users/alice/backup.zip', kind: 'file', oversized: true, reason: 'oversized' }
+    ]]);
+    assert.deepEqual(notices.splice(0), [{
+      title: 'Large files inserted as references',
+      message: 'manual.pdf, backup.zip',
+      tag: `agy-composer-oversized-${type}`
+    }]);
+
+    // 3. Up to 5 media files <= threshold stay inline (not intercepted)
+    const fiveMedia = Array.from({ length: 5 }, (_, idx) =>
+      makeTrappedFile({ name: `img-${idx + 1}.png`, type: 'image/png', size: 500_000, path: `/Users/alice/img-${idx + 1}.png` })
+    );
+    const fiveEv = makeEvent({ target: env.composerInput, files: fiveMedia });
+    await env.fire(type, fiveEv);
+    assert.equal(fiveEv.defaultPrevented, false);
+    assert.deepEqual(forwarded, []);
+    assert.deepEqual(referenced, []);
+
+    // 4. 7 media files (> 5 attachment limit) all convert to path references in order with truncated summary toast
+    const sevenMedia = Array.from({ length: 7 }, (_, idx) =>
+      makeTrappedFile({ name: `pic-${idx + 1}.png`, type: 'image/png', size: 500_000, path: `/Users/alice/pic-${idx + 1}.png` })
+    );
+    const sevenEv = makeEvent({ target: env.composerInput, files: sevenMedia });
+    await env.fire(type, sevenEv);
+    assert.equal(sevenEv.defaultPrevented, true);
+    assert.deepEqual(forwarded, []);
+    assert.deepEqual(referenced.splice(0)[0].map(e => [e.name, e.reason, e.oversized]), [
+      ['pic-1.png', 'count-limit', false],
+      ['pic-2.png', 'count-limit', false],
+      ['pic-3.png', 'count-limit', false],
+      ['pic-4.png', 'count-limit', false],
+      ['pic-5.png', 'count-limit', false],
+      ['pic-6.png', 'count-limit', false],
+      ['pic-7.png', 'count-limit', false]
+    ]);
+    assert.deepEqual(notices.splice(0), [{
+      title: 'Attachment limit reached; inserted as file references',
+      message: 'pic-1.png, pic-2.png, pic-3.png, pic-4.png, pic-5.png, pic-6.png (+1)',
+      tag: `agy-composer-count-limit-${type}`
+    }]);
+
+    // 5. Existing attachments count toward the 5-attachment limit: 4 existing + 1 fits; 4 existing + 2 converts both; 5 existing + 1 converts
+    existingCount = 4;
+    const fitsEv = makeEvent({ target: env.composerInput, files: [fiveMedia[0]] });
+    await env.fire(type, fitsEv);
+    assert.equal(fitsEv.defaultPrevented, false);
+
+    const overflowWithExisting = makeEvent({ target: env.composerInput, files: [fiveMedia[0], fiveMedia[1]] });
+    await env.fire(type, overflowWithExisting);
+    assert.equal(overflowWithExisting.defaultPrevented, true);
+    assert.deepEqual(referenced.splice(0)[0].map(e => [e.name, e.reason]), [
+      ['img-1.png', 'count-limit'],
+      ['img-2.png', 'count-limit']
+    ]);
+    assert.equal(notices.splice(0)[0].tag, `agy-composer-count-limit-${type}`);
+
+    existingCount = 5;
+    const fullExisting = makeEvent({ target: env.composerInput, files: [fiveMedia[0]] });
+    await env.fire(type, fullExisting);
+    assert.equal(fullExisting.defaultPrevented, true);
+    assert.deepEqual(referenced.splice(0)[0].map(e => [e.name, e.reason]), [['img-1.png', 'count-limit']]);
+    notices.splice(0);
+    existingCount = 0;
+
+    // 6. Mixed batch: non-media files do not consume media slots; 4 PDFs + 3 PNGs forwards 3 PNGs and references 4 PDFs
+    const mixedFit = makeEvent({
+      target: env.composerInput,
+      files: [
+        makeTrappedFile({ name: 'a.pdf', type: 'application/pdf', size: 100_000, path: '/Users/alice/a.pdf' }),
+        makeTrappedFile({ name: 'b.pdf', type: 'application/pdf', size: 100_000, path: '/Users/alice/b.pdf' }),
+        makeTrappedFile({ name: 'c.pdf', type: 'application/pdf', size: 100_000, path: '/Users/alice/c.pdf' }),
+        makeTrappedFile({ name: 'd.pdf', type: 'application/pdf', size: 100_000, path: '/Users/alice/d.pdf' }),
+        fiveMedia[0], fiveMedia[1], fiveMedia[2]
+      ]
+    });
+    await env.fire(type, mixedFit);
+    assert.equal(mixedFit.defaultPrevented, true);
+    assert.deepEqual(forwarded.splice(0), [['img-1.png', 'img-2.png', 'img-3.png']]);
+    assert.deepEqual(referenced.splice(0)[0].map(e => e.name), ['a.pdf', 'b.pdf', 'c.pdf', 'd.pdf']);
+    assert.equal(notices.length, 0);
+
+    // 7. Mixed local + non-local media exceeding limit converts local images and keeps non-local blobs forwarded
+    const blob1 = makeTrappedFile({ name: 'clip-1.png', type: 'image/png', size: 100_000 });
+    const blob2 = makeTrappedFile({ name: 'clip-2.png', type: 'image/png', size: 100_000 });
+    const mixedBlobs = makeEvent({
+      target: env.composerInput,
+      files: [blob1, fiveMedia[0], fiveMedia[1], fiveMedia[2], fiveMedia[3], blob2]
+    });
+    await env.fire(type, mixedBlobs);
+    assert.equal(mixedBlobs.defaultPrevented, true);
+    assert.deepEqual(forwarded.splice(0), [['clip-1.png', 'clip-2.png']]);
+    assert.deepEqual(referenced.splice(0)[0].map(e => [e.name, e.reason]), [
+      ['img-1.png', 'count-limit'],
+      ['img-2.png', 'count-limit'],
+      ['img-3.png', 'count-limit'],
+      ['img-4.png', 'count-limit']
+    ]);
+    notices.splice(0);
+
+    // 8. Custom configurable threshold (5 MB) immediately converts a 6 MB image while leaving a 4 MB image inline
+    maxBytes = 5 * 1024 * 1024;
+    const fourMbImg = makeTrappedFile({ name: 'ok.png', type: 'image/png', size: 4 * 1024 * 1024, path: '/Users/alice/ok.png' });
+    const sixMbImg = makeTrappedFile({ name: 'huge.png', type: 'image/png', size: 6 * 1024 * 1024, path: '/Users/alice/huge.png' });
+    const customEv = makeEvent({ target: env.composerInput, files: [fourMbImg, sixMbImg] });
+    await env.fire(type, customEv);
+    assert.equal(customEv.defaultPrevented, true);
+    assert.deepEqual(forwarded.splice(0), [['ok.png']]);
+    assert.deepEqual(referenced.splice(0), [[
+      { name: 'huge.png', uri: 'file:///Users/alice/huge.png', kind: 'file', oversized: true, reason: 'oversized' }
+    ]]);
+    assert.deepEqual(notices.splice(0), [{
+      title: 'Large file inserted as reference',
+      message: 'huge.png',
+      tag: `agy-composer-oversized-${type}`
+    }]);
+    maxBytes = LIMIT;
+
+    // 9. Mixed directory + image inserts directory mention and forwards image cleanly
+    const dirFile = makeTrappedFile({ name: 'src', type: '', size: 0, path: '/Users/alice/src' });
+    const dirEvent = makeEvent({
+      target: env.composerInput,
+      files: [dirFile, fiveMedia[0]],
+      items: [
+        { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true, isFile: false }) },
+        { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false, isFile: true }) }
+      ]
+    });
+    await env.fire(type, dirEvent);
+    assert.equal(dirEvent.defaultPrevented, true);
+    assert.deepEqual(forwarded.splice(0), [['img-1.png']]);
+    assert.deepEqual(referenced.splice(0), [[
+      { name: 'src', uri: 'file:///Users/alice/src', kind: 'directory', oversized: false, reason: 'directory' }
+    ]]);
+    assert.equal(notices.length, 0);
+  });
 }
 
-test('Issue #597: local paste aligns text/code/log files with native drag-drop @file mentions while preserving PDF, Office, media, and non-local attachments', async () => {
+test('folder paste and drop resolve directories via statPaths, native clipboard fallback, text/uri-list, inode/directory, and Wb schema fallback', async () => {
+  // 1. parseComposerUriList keeps only file:// URIs and strips comments/duplicates
+  assert.deepEqual(parseComposerUriList('# comment\nhttps://example.com/a\nfile:///Users/alice/docs\nfile:///Users/alice/docs\nfile:///Users/alice/my%20folder'), [
+    { uri: 'file:///Users/alice/docs', path: 'file:///Users/alice/docs', name: 'docs' },
+    { uri: 'file:///Users/alice/my%20folder', path: 'file:///Users/alice/my%20folder', name: 'my folder' }
+  ]);
+
+  // 2. Folder pasted with webkitGetAsEntry() === null upgrades via resolveLocalEntries (composer.statPaths) to directory mention
   const env = makeMockEnv();
-  const forwarded = [];
   const referenced = [];
-  const notices = [];
+  const forwarded = [];
+  const fallbackTexts = [];
+  const statCalls = [];
+  let clipboardMock = [];
+  let clipboardReads = 0;
+
   installComposerOversizedDrop(env.doc, {
-    nativeHandlesNonMediaOversized: () => true,
-    forwardNormalFiles(files) { forwarded.push(files.map(f => f.name)); return { ok: true }; },
-    insertReferences(entries) { referenced.push(entries.map(e => ({ name: e.name, uri: e.uri, oversized: e.oversized }))); },
-    notify(payload) { notices.push(payload); }
+    canReadLocalPaths: () => true,
+    canInsertDirectory: () => true,
+    resolveLocalEntries: async paths => {
+      statCalls.push(paths);
+      return paths.map(p => ({
+        path: p,
+        uri: composerPathToFileUri(p),
+        name: p.split('/').pop(),
+        size: 0,
+        isDirectory: p.endsWith('/docs') || p.endsWith('/lib'),
+        exists: true
+      }));
+    },
+    readClipboardFiles: async () => {
+      clipboardReads++;
+      return clipboardMock;
+    },
+    fallbackInsertText: (target, value) => fallbackTexts.push({ target, value }),
+    forwardNormalFiles: files => { forwarded.push(files.map(f => f.name)); return { ok: true }; },
+    insertReferences: entries => referenced.push(entries.map(e => ({ name: e.name, uri: e.uri, kind: e.kind, isDirectory: e.isDirectory, reason: e.reason })))
   });
 
-  // Pasting Finder local text/structured/log files (including 1.5 MB .log with empty MIME) inserts @file mentions silently
-  const localTextPaste = makePasteEvent({
+  // 2a. Finder folder paste where clipboardData.files has a File with empty type and webkitGetAsEntry() returns null
+  const pasteFolder = makePasteEvent({
     target: env.composerInput,
-    files: [
-      makeTrappedFile({ name: 'test-50kb.txt', type: 'text/plain', size: 50_300, path: '/Users/alice/test-50kb.txt' }),
-      makeTrappedFile({ name: 'test-500kb.csv', type: 'text/csv', size: 601_900, path: '/Users/alice/test-500kb.csv' }),
-      makeTrappedFile({ name: 'test-850kb.json', type: 'application/json', size: 848_000, path: '/Users/alice/test-850kb.json' }),
-      makeTrappedFile({ name: 'test-1500kb.log', type: '', size: 1_560_000, path: '/Users/alice/test-1500kb.log' })
-    ]
+    files: [makeTrappedFile({ name: 'docs', type: '', size: 64, path: '/Users/alice/docs' })],
+    items: [{ kind: 'file', getAsFile: () => makeTrappedFile({ name: 'docs', type: '', size: 64, path: '/Users/alice/docs' }), webkitGetAsEntry: () => null }]
   });
-  await env.fire('paste', localTextPaste);
-  assert.equal(localTextPaste.defaultPrevented, true);
-  assert.deepEqual(forwarded, []);
+  await env.fire('paste', pasteFolder);
+  assert.equal(pasteFolder.defaultPrevented, true);
+  assert.deepEqual(statCalls.splice(0), [['/Users/alice/docs']]);
   assert.deepEqual(referenced.splice(0), [[
-    { name: 'test-50kb.txt', uri: 'file:///Users/alice/test-50kb.txt', oversized: false },
-    { name: 'test-500kb.csv', uri: 'file:///Users/alice/test-500kb.csv', oversized: false },
-    { name: 'test-850kb.json', uri: 'file:///Users/alice/test-850kb.json', oversized: false },
-    { name: 'test-1500kb.log', uri: 'file:///Users/alice/test-1500kb.log', oversized: false }
-  ]]);
-  assert.equal(notices.length, 0, 'non-oversized local paste alignment must not emit the oversized-file toast');
-
-  // Pasting PDF, Office docs, and <= 20 MB images stays native (not intercepted)
-  const docAndMediaPaste = makePasteEvent({
-    target: env.composerInput,
-    files: [
-      makeTrappedFile({ name: 'test-2mb.pdf', type: 'application/pdf', size: 2_000_000, path: '/Users/alice/test-2mb.pdf' }),
-      makeTrappedFile({ name: 'test-100kb.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 104_300, path: '/Users/alice/test-100kb.docx' }),
-      makeTrappedFile({ name: 'shot.png', type: 'image/png', size: 300_000, path: '/Users/alice/shot.png' })
-    ]
-  });
-  await env.fire('paste', docAndMediaPaste);
-  assert.equal(docAndMediaPaste.defaultPrevented, false);
-  assert.deepEqual(forwarded, []);
-  assert.deepEqual(referenced, []);
-
-  // Mixed local paste splits text/log into @file mention and forwards image + PDF natively
-  const mixedPaste = makePasteEvent({
-    target: env.composerInput,
-    files: [
-      makeTrappedFile({ name: 'shot.png', type: 'image/png', size: 200_000, path: '/Users/alice/shot.png' }),
-      makeTrappedFile({ name: 'app.log', type: '', size: 1_500_000, path: '/Users/alice/app.log' }),
-      makeTrappedFile({ name: 'spec.pdf', type: 'application/pdf', size: 1_800_000, path: '/Users/alice/spec.pdf' })
-    ]
-  });
-  await env.fire('paste', mixedPaste);
-  assert.equal(mixedPaste.defaultPrevented, true);
-  assert.deepEqual(forwarded.splice(0), [['shot.png', 'spec.pdf']]);
-  assert.deepEqual(referenced.splice(0), [[
-    { name: 'app.log', uri: 'file:///Users/alice/app.log', oversized: false }
+    { name: 'docs', uri: 'file:///Users/alice/docs', kind: 'directory', isDirectory: true, reason: 'directory' }
   ]]);
 
-  // Drag-drop is still left to native Antigravity 2.40 handling for <= 20 MB text files
-  const localTextDrop = makeDropEvent({
+  // 2b. Finder folder paste where Chromium omits folder from clipboardData.files (files=[], types=['Files','text/plain'])
+  clipboardMock = [
+    { path: '/Users/alice/lib', uri: 'file:///Users/alice/lib', name: 'lib', size: 0, isDirectory: true, exists: true }
+  ];
+  const emptyFilesFolderPaste = makePasteEvent({
     target: env.composerInput,
-    files: [makeTrappedFile({ name: 'test-1500kb.log', type: '', size: 1_560_000, path: '/Users/alice/test-1500kb.log' })]
+    files: [],
+    types: ['Files', 'text/plain']
   });
-  await env.fire('drop', localTextDrop);
-  assert.equal(localTextDrop.defaultPrevented, false);
+  emptyFilesFolderPaste.clipboardData.getData = mime => mime === 'text/plain' ? 'lib' : '';
+  await env.fire('paste', emptyFilesFolderPaste);
+  assert.equal(emptyFilesFolderPaste.defaultPrevented, true);
+  assert.equal(clipboardReads, 1);
+  assert.deepEqual(referenced.splice(0), [[
+    { name: 'lib', uri: 'file:///Users/alice/lib', kind: 'directory', isDirectory: true, reason: 'directory' }
+  ]]);
+
+  // 2c. Finder folder paste where Chromium exposes only a pathless folder icon PNG + folder name text
+  const iconPng = makeTrappedFile({ name: 'image.png', type: 'image/png', size: 4096 });
+  const iconOnlyFolderPaste = makePasteEvent({
+    target: env.composerInput,
+    files: [iconPng],
+    types: ['Files', 'text/plain']
+  });
+  iconOnlyFolderPaste.clipboardData.getData = mime => mime === 'text/plain' ? 'lib' : '';
+  await env.fire('paste', iconOnlyFolderPaste);
+  assert.equal(iconOnlyFolderPaste.defaultPrevented, true);
+  assert.equal(clipboardReads, 2);
+  assert.deepEqual(forwarded, []);
+  assert.deepEqual(referenced.splice(0), [[
+    { name: 'lib', uri: 'file:///Users/alice/lib', kind: 'directory', isDirectory: true, reason: 'directory' }
+  ]]);
+
+  // 2d. Real screenshot (pathless image.png with EMPTY plainText) MUST NOT probe OS clipboard
+  const screenshotPaste = makePasteEvent({
+    target: env.composerInput,
+    files: [iconPng],
+    types: ['Files']
+  });
+  screenshotPaste.clipboardData.getData = () => '';
+  await env.fire('paste', screenshotPaste);
+  assert.equal(screenshotPaste.defaultPrevented, false);
+  assert.equal(clipboardReads, 2);
+
+  // 2e. Mixed Finder copy (folder + image) where Chromium dropped the folder from clipboardData.files while plainText lists both
+  const localShot = makeTrappedFile({ name: 'shot.png', type: 'image/png', size: 200_000, path: '/Users/alice/shot.png' });
+  clipboardMock = [
+    { path: '/Users/alice/lib', uri: 'file:///Users/alice/lib', name: 'lib', size: 0, isDirectory: true, exists: true },
+    { path: '/Users/alice/shot.png', uri: 'file:///Users/alice/shot.png', name: 'shot.png', size: 200_000, isDirectory: false, exists: true }
+  ];
+  const partialMixedPaste = makePasteEvent({
+    target: env.composerInput,
+    files: [localShot],
+    types: ['Files', 'text/plain']
+  });
+  partialMixedPaste.clipboardData.getData = mime => mime === 'text/plain' ? 'lib\nshot.png' : '';
+  await env.fire('paste', partialMixedPaste);
+  assert.equal(partialMixedPaste.defaultPrevented, true);
+  assert.equal(clipboardReads, 3);
+  assert.deepEqual(forwarded.splice(0), [['shot.png']]);
+  assert.deepEqual(referenced.splice(0), [[
+    { name: 'lib', uri: 'file:///Users/alice/lib', kind: 'directory', isDirectory: true, reason: 'directory' }
+  ]]);
+
+  // 2f. When OS clipboard fallback finds 0 files, replay original plainText or files safely
+  clipboardMock = [];
+  const falseAlarmText = makePasteEvent({
+    target: env.composerInput,
+    files: [],
+    types: ['Files', 'text/plain']
+  });
+  falseAlarmText.clipboardData.getData = mime => mime === 'text/plain' ? 'kept text' : '';
+  await env.fire('paste', falseAlarmText);
+  assert.equal(falseAlarmText.defaultPrevented, true);
+  assert.deepEqual(fallbackTexts.splice(0), [{ target: env.composerInput, value: 'kept text' }]);
+
+  const falseAlarmImg = makePasteEvent({
+    target: env.composerInput,
+    files: [iconPng],
+    types: ['Files', 'text/plain']
+  });
+  falseAlarmImg.clipboardData.getData = mime => mime === 'text/plain' ? 'alt text' : '';
+  await env.fire('paste', falseAlarmImg);
+  assert.equal(falseAlarmImg.defaultPrevented, true);
+  assert.deepEqual(forwarded.splice(0), [['image.png']]);
+
+  // 2g. Drop with text/uri-list folder (files empty) resolves via statPaths into directory mention
+  const uriListDrop = makeDropEvent({
+    target: env.composerInput,
+    files: [],
+    types: ['Files', 'text/uri-list']
+  });
+  uriListDrop.dataTransfer.getData = mime => mime === 'text/uri-list' ? 'file:///Users/alice/docs\n' : '';
+  await env.fire('drop', uriListDrop);
+  assert.equal(uriListDrop.defaultPrevented, true);
+  assert.deepEqual(referenced.splice(0), [[
+    { name: 'docs', uri: 'file:///Users/alice/docs', kind: 'directory', isDirectory: true, reason: 'directory' }
+  ]]);
+
+  // 2h. inode/directory MIME is synchronously detected as directory without waiting on statPaths
+  const inodeDir = makeTrappedFile({ name: 'folder', type: 'inode/directory', size: 4096, path: '/Users/alice/folder' });
+  const inodePaste = makePasteEvent({ target: env.composerInput, files: [inodeDir] });
+  await env.fire('paste', inodePaste);
+  assert.equal(inodePaste.defaultPrevented, true);
+  assert.deepEqual(referenced.splice(0), [[
+    { name: 'folder', uri: 'file:///Users/alice/folder', kind: 'directory', isDirectory: true, reason: 'directory' }
+  ]]);
+
+  // 3. partitionResolvedComposerEntries handles count-limit + directories cleanly
+  const resolvedMix = partitionResolvedComposerEntries([
+    { path: '/Users/alice/dirA', isDirectory: true },
+    { path: '/Users/alice/a.png', size: 500, isDirectory: false }
+  ], { canInsertDirectory: true });
+  assert.deepEqual(resolvedMix.oversizedRefs.map(r => [r.name, r.kind]), [['dirA', 'directory'], ['a.png', 'file']]);
+
+  // 4. native-client supports directory mentions via Wb(I.ContextScopeItemSchema) even when optional Shd is absent
+  const scopeMentions = [];
+  const editor = { focus() {} };
+  const inputBoxEl = {
+    '__reactFiber$ib': {
+      tag: 10,
+      memoizedProps: { value: { inputBoxRef: { current: { lexicalRef: { current: editor } } }, getLexicalEditor: () => editor } },
+      return: null
+    }
+  };
+  const fallbackCtx = vm.createContext({
+    document: { activeElement: null, querySelector: () => inputBoxEl },
+    Gy: (ed, item) => scopeMentions.push({ ed, item }),
+    I: { ContextScopeItemSchema: { typeName: 'ContextScopeItem' } },
+    Wb: (schema, value) => ({ schema, value })
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), fallbackCtx);
+  assert.equal(fallbackCtx.__agyNativeAdapter.canAttachDirectoryMention(inputBoxEl), true);
+  await fallbackCtx.__agyNativeAdapter.attachFileToComposer({
+    mode: 'mention',
+    kind: 'directory',
+    isDirectory: true,
+    uri: 'file:///Users/alice/docs',
+    name: 'docs'
+  }, inputBoxEl);
+  assert.equal(scopeMentions.length, 1);
+  assert.equal(scopeMentions[0].ed, editor);
+  assert.deepEqual(JSON.parse(JSON.stringify(scopeMentions[0].item)), {
+    schema: { typeName: 'ContextScopeItem' },
+    value: { scopeItem: { case: 'directory', value: { absoluteUri: 'file:///Users/alice/docs' } } }
+  });
 });

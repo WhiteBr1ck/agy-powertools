@@ -964,6 +964,42 @@ test('Issue #135 pasteCollapse settings default safely, clamp finite thresholds 
     });
     assert.deepEqual(importedBad.patch, { compact: false });
     assert.deepEqual(importedBad.skippedKeys.sort(), ['pasteCollapse', 'pasteCollapseThreshold']);
+
+    // composerFileRef & composerFileRefMaxMB defaults, clamping, validation, and portable export/import
+    assert.equal(DEFAULT_SETTINGS.composerFileRef, true);
+    assert.equal(DEFAULT_SETTINGS.composerFileRefMaxMB, 20);
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has('composerFileRef'), false);
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has('composerFileRefMaxMB'), false);
+    assert.equal(store.get().composerFileRef, true);
+    assert.equal(store.get().composerFileRefMaxMB, 20);
+
+    assert.equal(store.set({ composerFileRefMaxMB: 0 }).composerFileRefMaxMB, 1);
+    assert.equal(store.set({ composerFileRefMaxMB: 999 }).composerFileRefMaxMB, 500);
+    assert.equal(store.set({ composerFileRefMaxMB: 4.6 }).composerFileRefMaxMB, 5);
+    assert.equal(store.set({ composerFileRef: false, composerFileRefMaxMB: 10 }).composerFileRefMaxMB, 10);
+    assert.equal(createSettingsStore(dir).get().composerFileRef, false);
+    assert.equal(createSettingsStore(dir).get().composerFileRefMaxMB, 10);
+
+    for (const bad of [
+      { composerFileRef: 'yes' },
+      { composerFileRefMaxMB: '20' },
+      { composerFileRefMaxMB: NaN },
+      { composerFileRefMaxMB: Infinity },
+      { composerFileRefMaxMB: null }
+    ]) {
+      assert.throws(() => store.set(bad), /设置/, `expected throw for ${JSON.stringify(bad)}`);
+    }
+
+    const refExport = exportSettingsPayload(store.get(), { pluginVersion: '2.20.23' });
+    assert.equal(refExport.settings.composerFileRef, false);
+    assert.equal(refExport.settings.composerFileRefMaxMB, 10);
+
+    const refImport = sanitizeImportedSettings({
+      format: SETTINGS_EXPORT_FORMAT,
+      schemaVersion: 1,
+      settings: { composerFileRef: true, composerFileRefMaxMB: 1000 }
+    });
+    assert.deepEqual(refImport.patch, { composerFileRef: true, composerFileRefMaxMB: 500 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
