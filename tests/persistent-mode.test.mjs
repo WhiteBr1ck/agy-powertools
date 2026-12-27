@@ -8,6 +8,7 @@ import vm from 'node:vm';
 import {
   PERSISTENT_BUDGET_MS,
   PERSISTENT_REFRESH_MS,
+  buildPersistentModePromptSection,
   evaluatePersistentStop,
   hasActivePersistentSessions,
   isPersistentSessionActive,
@@ -280,7 +281,85 @@ test('evaluatePersistentStop: respects pure Q&A, background waits, incomplete ch
     {}
   );
 
-  // 5b. Asynchronous background task failure delivered via SYSTEM_MESSAGE triggers tool_failure_recovery
+  // 5b. Code-mutating turn that DID run a quick check (e.g. v1 game/app build + syntax check) STILL triggers one full Codex Completion & Ambition Audit before finishing, re-arms if polish edits occur, and converges once playtest/audit needs no more edits
+  const v1GameBuildWithQuickCheck = [
+    { step_index: 100, type: 'USER_INPUT', content: '<USER_REQUEST>做一个肉鸽塔防小游戏</USER_REQUEST>' },
+    {
+      step_index: 101,
+      type: 'PLANNER_RESPONSE',
+      content: '已完成第一版代码与语法检查',
+      tool_calls: [
+        { name: 'write_file', args: { Path: '"game.js"' } },
+        { name: 'run_command', args: { CommandLine: '"node --check game.js"' } }
+      ]
+    },
+    { step_index: 102, type: 'GENERIC', content: 'Wrote game.js' },
+    { step_index: 103, type: 'GENERIC', exit_code: 0, content: '' }
+  ];
+  const v1Audit = evaluatePersistentStop({
+    conversationId: 'conv-1',
+    terminationReason: 'NO_TOOL_CALL',
+    executionNum: 0,
+    fullyIdle: true,
+    artifactDirectoryPath: brainDir
+  }, { dataDir: dir, settingsStore, transcriptRecords: v1GameBuildWithQuickCheck });
+  assert.equal(v1Audit.decision, 'continue');
+  assert.match(v1Audit.reason, /Fidelity & Ambition:/);
+  assert.match(v1Audit.reason, /browser/);
+
+  // During audit (executionNum: 1), agent plays via browser subagent, finds rough edges, and polishes game.js at step 106!
+  const polishPass1 = [
+    ...v1GameBuildWithQuickCheck,
+    {
+      step_index: 104,
+      type: 'PLANNER_RESPONSE',
+      content: '启动浏览器试玩发现碰撞手感生硬，进行第一轮打磨',
+      tool_calls: [
+        { name: 'invoke_subagent', args: { TypeName: '"browser"', Role: '"Game Playtester"', Prompt: '"Playtest localhost:5173"' } },
+        { name: 'edit_file', args: { Path: '"game.js"' } },
+        { name: 'run_command', args: { CommandLine: '"npm test"' } }
+      ]
+    },
+    { step_index: 105, type: 'GENERIC', content: 'Playtest screenshot & report' },
+    { step_index: 106, type: 'GENERIC', content: 'Applied 1 edit.' },
+    { step_index: 107, type: 'GENERIC', exit_code: 0, content: 'PASS' }
+  ];
+  const polish1Audit = evaluatePersistentStop({
+    conversationId: 'conv-1',
+    terminationReason: 'NO_TOOL_CALL',
+    executionNum: 1,
+    continuationActive: true,
+    fullyIdle: true,
+    artifactDirectoryPath: brainDir
+  }, { dataDir: dir, settingsStore, transcriptRecords: polishPass1 });
+  assert.equal(polish1Audit.decision, 'continue', 'New polish code edits must re-arm Completion Audit for next playtest verification');
+
+  // Second playtest audit (executionNum: 2) confirms game plays smoothly with zero further code edits needed -> converges cleanly!
+  const playtestVerified = [
+    ...polishPass1,
+    {
+      step_index: 108,
+      type: 'PLANNER_RESPONSE',
+      content: '二次试玩帧率稳定、打击感与波次平衡均已达标。',
+      tool_calls: [
+        { name: 'invoke_subagent', args: { TypeName: '"browser"', Role: '"Final QA Playtester"', Prompt: '"Verify wave 1-5 gameplay"' } }
+      ]
+    },
+    { step_index: 109, type: 'GENERIC', content: 'All waves verified smoothly.' }
+  ];
+  assert.deepEqual(
+    evaluatePersistentStop({
+      conversationId: 'conv-1',
+      terminationReason: 'NO_TOOL_CALL',
+      executionNum: 2,
+      continuationActive: true,
+      fullyIdle: true,
+      artifactDirectoryPath: brainDir
+    }, { dataDir: dir, settingsStore, transcriptRecords: playtestVerified }),
+    {}
+  );
+
+  // 5c. Asynchronous background task failure delivered via SYSTEM_MESSAGE triggers tool_failure_recovery
   const bgFailRecords = [
     { step_index: 20, type: 'USER_INPUT', content: '<USER_REQUEST>跑全量测试</USER_REQUEST>' },
     { step_index: 21, type: 'PLANNER_RESPONSE', content: '启动后台测试', tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm test"' } }] },
@@ -297,7 +376,7 @@ test('evaluatePersistentStop: respects pure Q&A, background waits, incomplete ch
     artifactDirectoryPath: brainDir
   }, { dataDir: dir, settingsStore, transcriptRecords: bgFailRecords });
   assert.equal(bgFailCont.decision, 'continue');
-  assert.match(bgFailCont.reason, /stopped immediately after a tool\/command failure/i);
+  assert.match(bgFailCont.reason, /stopped immediately after a tool (?:or|\/) command failure/i);
 
   // 6. Codex 3-strike consecutive tool-failure circuit breaker
   const failTurnBase = [
@@ -515,6 +594,11 @@ test('native-client.js injects powertools_persistent_mode per session, promotes 
   const sections0 = sentPayloads[0].cascadeConfig?.plannerConfig?.promptSectionCustomizationConfig?.appendPromptSections || [];
   assert.deepEqual(Array.from(sections0, s => s.title), ['powertools_persistent_mode']);
   assert.match(sections0[0].content, /<persistent_mode>/);
+  assert.equal(
+    sections0[0].content,
+    buildPersistentModePromptSection({ deadlineIso: boundEvents[0].entry.deadlineIso }),
+    'Client and host <persistent_mode> prompt templates must stay 100% identical'
+  );
 
   // 2. Sibling conversation conv-other stays untouched, and background resolve without cascadeId stays isolated
   await fakeService.sendUserCascadeMessage({ cascadeId: 'conv-other', cascadeConfig: {} });
