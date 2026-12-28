@@ -337,6 +337,8 @@ test('optional model adaptation adds concise rules only for recognized current m
     }).system;
     assert.match(adapted, new RegExp(`Target-model adaptation \\(${expectedLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`));
     assert.doesNotMatch(adapted, /MoE|552B|1M context|3T flagship|2\.74T|288 DPI/i);
+    assert.doesNotMatch(adapted, /file:line|residual-risk|regression evidence|verification step/i);
+    assert.match(adapted, /never add a requirement, tool, test, or deliverable/);
   }
 
   let capturedSystem = '';
