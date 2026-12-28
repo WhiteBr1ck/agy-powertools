@@ -4,15 +4,16 @@ import assert from 'node:assert/strict';
 import { redactSensitiveText } from '../lib/sensitive-text.mjs';
 
 test('redactSensitiveText scrubs additional token formats without treating normal pass or pwd text as secrets', () => {
+  const long = 'abcdefghijklmnopqrstuvwxyz0123456789';
   const tokens = [
-    ['sk_live_', 'abcdefghijklmnop'],
-    ['rk_live_', 'abcdefghijklmnop'],
-    ['glpat-', 'abcdefghijklmnop'],
-    ['hf_', 'abcdefghijklmnop'],
-    ['npm_', 'abcdefghijklmnop'],
-    ['pypi-', 'abcdefghijklmnop'],
-    ['SG.', 'abcdefghijklmnop'],
-    ['gsk_', 'abcdefghijklmnop']
+    ['sk_live_', long],
+    ['rk_live_', long],
+    ['glpat-', 'abcdefghij-klmnopqrs'],
+    ['hf_', long],
+    ['npm_', long],
+    ['pypi-', `AgEIcHlwaS5vcmc${long}`],
+    ['SG.', `abcdefghijklmnopqrstuv.${long}`],
+    ['gsk_', long]
   ];
   for (const [prefix, suffix] of tokens) {
     const token = `${prefix}${suffix}`;
@@ -24,7 +25,13 @@ test('redactSensitiveText scrubs additional token formats without treating norma
     'Make sure all checks pass: lint, tests',
     'pwd: /repo/app',
     'pass: true',
-    'mysql -u root -p appdb'
+    'mysql -u root -p appdb',
+    'throw new Error(ERROR_MSG.authenticationFailed)',
+    'MSG.somethingWentWrongHere.toString',
+    'pip install pypi-attestation-models',
+    'uses: pypi-publish-to-test-index',
+    'task_live_dashboardrefreshinterval',
+    'npm_config_user_agent'
   ].join('\n');
   assert.equal(redactSensitiveText(normalText), normalText);
 });
