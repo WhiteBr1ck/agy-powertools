@@ -24386,6 +24386,12 @@ test('Issue #772/#778: ComposerExternalWorkersPill and ComposerWorkingBeam surfa
   assert.match(pillText1, /Codex 子智能体运行中/);
   assert.match(pillText1, /Code Reviewer/);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(pillText1), false);
+  const roleBadge1 = findNodes(pillBtn1, n => String(n.props?.className || '').includes('agy-composer-ext-role'))[0];
+  assert.ok(roleBadge1, 'single-worker pill must render role badge');
+  assert.equal(roleBadge1.props.title, 'Code Reviewer');
+  const roleText1 = findNodes(roleBadge1, n => String(n.props?.className || '').includes('agy-composer-ext-role-text'))[0];
+  assert.ok(roleText1, 'role badge must wrap text inside a block-level ellipsis span');
+  assert.equal(collectText(roleText1), 'Code Reviewer');
 
   const insertsBeforeRemount = insertCount;
   p.context.__agyPowertools.syncSettings(currentSettings);
@@ -25420,4 +25426,13 @@ test('Issue #897: an answer without the conversation does not replace known data
   } finally {
     p.context.__agyPowertools?.dispose?.();
   }
+});
+
+test('ComposerExternalWorkersPill role badge overrides flex-shrink and truncates via block-level ellipsis span', () => {
+  const gitTagIdx = source.indexOf('.agy-composer-git-tag{');
+  const extRoleIdx = source.indexOf('.agy-composer-ext-role,.agy-composer-git-tag.agy-composer-ext-role{');
+  assert.ok(gitTagIdx > 0 && extRoleIdx > gitTagIdx, '.agy-composer-ext-role must be declared after .agy-composer-git-tag');
+  assert.doesNotMatch(source, /\.agy-composer-ext-role\{max-width:168px/);
+  assert.match(source, /\.agy-composer-ext-role,\.agy-composer-git-tag\.agy-composer-ext-role\{[^}]*flex:0 4 auto;[^}]*min-width:0;[^}]*max-width:min\(420px,100%\);[^}]*overflow:hidden/);
+  assert.match(source, /\.agy-composer-ext-role-text\{[^}]*display:block;[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow:hidden;[^}]*text-overflow:ellipsis;[^}]*white-space:nowrap/);
 });
