@@ -28,8 +28,10 @@ import {
   readCodexDesktopEnabledEfforts,
   readCodexModelsCache,
   readCodexRolloutContext,
+  runCodexAppServer,
   runCodexExec
 } from '../lib/codex-bridge.mjs';
+import { enqueueSteeringMessage } from '../lib/external-steering.mjs';
 import { runCodexWorker } from '../lib/external-agent.mjs';
 
 function makeTempDir(prefix = 'agy-codex-test-') {
@@ -3046,4 +3048,258 @@ test('PR 2: runCodexExec streams running tools on item.started, updates in-place
   assert.equal(res.text, 'Hello done');
   // #871 preserved: sawToolItem is true -> lastInputTokens must stay 0
   assert.equal(res.lastInputTokens, 0);
+});
+
+test('runCodexAppServer streams items, delivers delayed mid-turn steering via turn/steer, and declines approval requests', async t => {
+  const tmp = makeTempDir('agy-codex-appserver-steer-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const workerSessionId = 'codex_steer_live_01';
+  const workerRunId = 'run_steer_live_01';
+  const received = [];
+  const updates = [];
+
+  const spawnFn = (_bin, args) => {
+    assert.deepEqual(args, ['app-server', '--listen', 'stdio://']);
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => true;
+    const send = obj => child.stdout.write(`${JSON.stringify(obj)}\n`);
+    let buf = '';
+    child.stdin.on('data', chunk => {
+      buf += String(chunk);
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        received.push(msg);
+        if (msg.method === 'initialize') {
+          send({ id: msg.id, result: { userAgent: 'codex-test' } });
+        } else if (msg.method === 'thread/start') {
+          send({ id: msg.id, result: { thread: { id: 'thread_steer_001' } } });
+          send({ method: 'thread/started', params: { thread: { id: 'thread_steer_001' } } });
+        } else if (msg.method === 'turn/start') {
+          send({ id: msg.id, result: { turn: { id: 'turn_live_001' } } });
+          send({ method: 'turn/started', params: { turn: { id: 'turn_live_001' } } });
+          send({ method: 'item/started', params: { item: { id: 'cmd_1', type: 'commandExecution', command: 'echo hi' } } });
+          send({ method: 'item/commandExecution/outputDelta', params: { itemId: 'cmd_1', delta: 'hi\n' } });
+          // Send a server approval request to verify headless auto-decline.
+          send({ id: 999, method: 'item/commandExecution/requestApproval', params: { itemId: 'cmd_1' } });
+          // Enqueue steering AFTER initial empty polls have completed to verify steeringPollTimer keeps draining.
+          setTimeout(() => {
+            const enq = enqueueSteeringMessage({
+              dataDir,
+              sessionId: workerSessionId,
+              runId: workerRunId,
+              sender: 'user',
+              body: 'Include token MANGO_UNIT_42'
+            });
+            assert.equal(enq.ok, true);
+          }, 90);
+        } else if (msg.method === 'turn/steer') {
+          send({ id: msg.id, result: { turnId: 'turn_live_001' } });
+          send({ method: 'item/completed', params: { item: { id: 'cmd_1', type: 'commandExecution', command: 'echo hi', exitCode: 0, aggregatedOutput: 'hi\n', durationMs: 25 } } });
+          send({ method: 'item/started', params: { item: { id: 'msg_1', type: 'agentMessage' } } });
+          send({ method: 'item/agentMessage/delta', params: { itemId: 'msg_1', delta: 'Done MANGO_UNIT_42' } });
+          send({ method: 'item/completed', params: { item: { id: 'msg_1', type: 'agentMessage', text: 'Done MANGO_UNIT_42' } } });
+          send({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { modelContextWindow: 258400, last: { input_tokens: 1200, cached_input_tokens: 200, output_tokens: 40 }, total: { input_tokens: 1200, cached_input_tokens: 200, output_tokens: 40, total_tokens: 1240 } } } });
+          send({ method: 'turn/completed', params: { turn: { id: 'turn_live_001', status: 'completed' } } });
+        }
+      }
+    });
+    child.stdin.on('finish', () => setImmediate(() => child.emit('close', 0, null)));
+    return child;
+  };
+
+  const res = await runCodexAppServer({
+    binPath: '/usr/local/bin/codex',
+    fromPath: true,
+    prompt: 'Check status',
+    cwd: tmp.dir,
+    permission: 'workspace-write',
+    commsDataDir: dataDir,
+    workerSessionId,
+    workerRunId,
+    steeringPollMs: 25,
+    onStepUpdate: snap => updates.push(snap),
+    spawnFn
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.threadId, 'thread_steer_001');
+  assert.equal(res.text, 'Done MANGO_UNIT_42');
+  const steerReq = received.find(m => m.method === 'turn/steer');
+  assert.ok(steerReq, 'expected turn/steer JSON-RPC request');
+  assert.equal(steerReq.params.threadId, 'thread_steer_001');
+  assert.equal(steerReq.params.expectedTurnId, 'turn_live_001');
+  assert.equal(steerReq.params.input[0].text, '[User Guidance]\nInclude token MANGO_UNIT_42');
+  const declineResp = received.find(m => m.id === 999);
+  assert.deepEqual(declineResp?.result, { decision: 'decline' });
+  const steerStep = res.steps.find(s => s.steering);
+  assert.ok(steerStep, 'completed result must include steering step');
+  assert.equal(steerStep.steering.sender, 'user');
+  assert.equal(steerStep.steering.body, 'Include token MANGO_UNIT_42');
+  assert.equal(steerStep.text, '', 'agent text must not merge into a steering step');
+  assert.equal(res.steps.some(s => !s.steering && s.text === 'Done MANGO_UNIT_42'), true);
+  assert.equal(updates.some(u => u.eventType === 'steer'), true);
+});
+
+test('runCodexAppServer drains late steering into a follow-up turn and retries thread/resume writer conflicts', async t => {
+  const tmp = makeTempDir('agy-codex-appserver-late-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const workerSessionId = 'codex_late_steer_01';
+  const workerRunId = 'run_late_steer_01';
+  let resumeAttempts = 0;
+  let turnStarts = 0;
+
+  const spawnFn = () => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => true;
+    const send = obj => child.stdout.write(`${JSON.stringify(obj)}\n`);
+    let buf = '';
+    child.stdin.on('data', chunk => {
+      buf += String(chunk);
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          send({ id: msg.id, result: {} });
+        } else if (msg.method === 'thread/resume') {
+          resumeAttempts += 1;
+          if (resumeAttempts === 1) {
+            send({ id: msg.id, error: { code: -32000, message: 'thread-store conflict: thread already has an active writer' } });
+          } else {
+            send({ id: msg.id, result: { thread: { id: 'thread_resume_001' } } });
+          }
+        } else if (msg.method === 'turn/start') {
+          turnStarts += 1;
+          const tid = `turn_seq_${turnStarts}`;
+          send({ id: msg.id, result: { turn: { id: tid } } });
+          if (turnStarts === 1) {
+            // Enqueue steering right as turn 1 finishes so turn/completed drain starts turn 2 instead of exiting.
+            enqueueSteeringMessage({
+              dataDir,
+              sessionId: workerSessionId,
+              runId: workerRunId,
+              sender: 'parent',
+              body: 'Also check edge case B'
+            });
+            send({ method: 'item/completed', params: { item: { id: 'm1', type: 'agentMessage', text: 'First pass' } } });
+            send({ method: 'turn/completed', params: { turn: { id: tid, status: 'completed' } } });
+          } else {
+            assert.equal(msg.params.input[0].text, '[Parent Guidance]\nAlso check edge case B');
+            send({ method: 'item/completed', params: { item: { id: 'm2', type: 'agentMessage', text: 'Edge case B verified' } } });
+            send({ method: 'turn/completed', params: { turn: { id: tid, status: 'completed' } } });
+          }
+        }
+      }
+    });
+    child.stdin.on('finish', () => setImmediate(() => child.emit('close', 0, null)));
+    return child;
+  };
+
+  const res = await runCodexAppServer({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'Resume task',
+    sessionId: 'thread_resume_001',
+    cwd: tmp.dir,
+    commsDataDir: dataDir,
+    workerSessionId,
+    workerRunId,
+    steeringPollMs: 500,
+    spawnFn
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(resumeAttempts, 2, 'must retry transient thread-store writer conflict');
+  assert.equal(turnStarts, 2, 'late steering message must trigger follow-up turn before shutdown');
+  assert.equal(res.text, 'Edge case B verified');
+  assert.equal(res.steps.some(s => s.steering?.sender === 'parent' && s.steering?.body === 'Also check edge case B'), true);
+});
+
+test('runCodexAppServer falls back to runCodexExec on startup failure and enforces maxLineBytes without fallback', async t => {
+  const tmp = makeTempDir('agy-codex-appserver-fallback-');
+  t.after(tmp.clean);
+  let fallbackReasons = [];
+  let execCalls = 0;
+
+  // 1. Startup failure before handshake completes -> invokes onFallbackToExec and delegates to runCodexExecFn.
+  const fallbackRes = await runCodexAppServer({
+    binPath: '/usr/local/bin/codex',
+    prompt: 'Fallback task',
+    cwd: tmp.dir,
+    permission: 'read-only',
+    reasoningEffort: 'high',
+    serviceTier: 'fast',
+    maxLineBytes: 4096,
+    onFallbackToExec: err => fallbackReasons.push(err?.message || ''),
+    spawnFn: () => {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => true;
+      setImmediate(() => {
+        child.stderr.write('unknown subcommand app-server\n');
+        child.emit('close', 2, null);
+      });
+      return child;
+    },
+    runCodexExecFn: async opts => {
+      execCalls += 1;
+      assert.equal(opts.prompt, 'Fallback task');
+      assert.equal(opts.reasoningEffort, 'high');
+      assert.equal(opts.serviceTier, 'fast');
+      assert.equal(opts.maxLineBytes, 4096);
+      return { ok: true, threadId: 'thread_exec_fallback', text: 'exec fallback ok', steps: [], durationMs: 12 };
+    }
+  });
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(fallbackRes.text, 'exec fallback ok');
+  assert.equal(execCalls, 1);
+  assert.equal(fallbackReasons.length, 1);
+
+  // 2. Oversized stdout line rejects with codex-output-too-large and must NOT fall back to codex exec.
+  let execCallsOnOverflow = 0;
+  await assert.rejects(
+    () => runCodexAppServer({
+      binPath: '/usr/local/bin/codex',
+      prompt: 'Overflow test',
+      cwd: tmp.dir,
+      maxLineBytes: 128,
+      spawnFn: () => {
+        const child = new EventEmitter();
+        child.stdin = new PassThrough();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.kill = () => {
+          setImmediate(() => child.emit('close', null, 'SIGTERM'));
+          return true;
+        };
+        setImmediate(() => {
+          child.stdout.write(`${JSON.stringify({ id: 1, result: { pad: 'x'.repeat(250) } })}\n`);
+        });
+        return child;
+      },
+      runCodexExecFn: async () => {
+        execCallsOnOverflow += 1;
+        return { ok: true, text: 'should not run' };
+      }
+    }),
+    err => err?.code === 'codex-output-too-large'
+  );
+  assert.equal(execCallsOnOverflow, 0);
 });
