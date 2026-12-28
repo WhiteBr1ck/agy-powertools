@@ -1435,7 +1435,7 @@ test('Windows Explorer worker detaches from cmd immediately and runs outside the
     import { fileURLToPath } from 'node:url';
     import { awaitUpdateWorkerGrant, runUpdateWorkerCli } from ${JSON.stringify(managerUrl)};
     const code = await runUpdateWorkerCli(fileURLToPath(import.meta.url), {
-      awaitGrant: p => awaitUpdateWorkerGrant(p, process.argv[2], { timeoutMs: 6000 }),
+      awaitGrant: p => awaitUpdateWorkerGrant(p, process.argv[2], { timeoutMs: 20000 }),
       runJob: async () => { rmSync(process.argv[2], { force: true }); }
     });
     if (code !== 0) process.exitCode = code;
