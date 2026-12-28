@@ -203,6 +203,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-machine-groups",
+      "name": "agy-powertools-mods-machine-groups",
+      "author": "byfate",
+      "repoUrl": "https://github.com/byfate/agy-powertools-mods-machine-groups",
+      "releasesUrl": "https://github.com/byfate/agy-powertools-mods-machine-groups/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "按电脑/主机两级折叠侧边栏项目（本机 / Remote Control / SSH / 云端项目 → 项目 → 对话），兼容 Antigravity 2.43+ 虚拟列表无留白过滤并支持自定义机器别名。",
+        "en": "Two-level collapsible sidebar grouping (Machine / Remote / SSH / Cloud -> Project -> Conversation) with zero-gap virtualized list filtering and custom machine aliases."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册仅监听 127.0.0.1 的随机令牌鉴权 Sidecar，只读本机 DevToolsActivePort 并通过本地 CDP 以纯 DOM API 注入界面（零 innerHTML/eval）；仅读写自身 plugin_data 目录，零外网请求，不注册 MCP 或 Hook，不修改 app.asar、Powertools 本体或系统钥匙串。",
+        "en": "Community-maintained. Registers a 127.0.0.1 token-authenticated Sidecar, reads local DevToolsActivePort read-only, and injects pure DOM UI via local CDP (zero innerHTML/eval). Persists state strictly inside its own plugin_data directory; zero outbound network requests, no MCP/Hooks, and never touches app.asar, Powertools files, or OS keyrings."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
