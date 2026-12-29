@@ -203,6 +203,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-zmemory",
+      "name": "agy-powertools-mods-zmemory",
+      "author": "Echo-Smith",
+      "repoUrl": "https://github.com/Echo-Smith/Agy-zmemory",
+      "releasesUrl": "https://github.com/Echo-Smith/Agy-zmemory/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "ZCode v4 风格细粒度本地 Markdown 项目记忆插件：MEMORY.md 单行索引（200 行/25KB 预算）+ 4 类原子事实文件、压缩同步增量注入、可选异步 LLM 后台提取与极简侧栏面板，可独立运行并与原生记忆和平共存。",
+        "en": "ZCode v4-style fine-grained local Markdown project memory plugin: MEMORY.md index (200-line/25KB cap) + 4-type atomic facts, compaction-aware delta sync, optional async LLM extraction, and minimalist Sidecar UI — works standalone and coexists peacefully with built-in memory."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册本地 MCP（8 个 zmemory_* 工具）、Lifecycle Hooks（SessionStart/PreInvocation/Stop，全部 fail-open）与 127.0.0.1 令牌鉴权 Sidecar UI（零 innerHTML/eval）；仅读写自身 plugin_data 目录及当前会话 scratch 游标，Stop Hook 只读当前 transcript.jsonl；默认零外网请求、零遥测，仅在用户主动开启并配置后台 LLM 提取时请求用户填写的 OpenAI 兼容端点；不修改 app.asar、Powertools 文件、config.json 或系统钥匙串。",
+        "en": "Community-maintained standalone companion mod. Registers a local MCP server (8 zmemory_* tools), fail-open Lifecycle Hooks (SessionStart/PreInvocation/Stop), and a 127.0.0.1 token-authenticated Sidecar UI (zero innerHTML/eval). Writes strictly to its own plugin_data directory and session scratch cursor; reads transcript.jsonl read-only on Stop. Zero outbound network requests or telemetry by default (contacts user-configured OpenAI-compatible endpoint only if optional LLM extraction is enabled). Never modifies app.asar, Powertools files, config.json, or OS keyrings."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
