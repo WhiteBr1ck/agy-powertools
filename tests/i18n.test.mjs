@@ -2656,14 +2656,14 @@ test('PR #216 sidebar title context and Issue #218 thinking/MCP collapse strings
       'Show a subtle MM-DD creation date before sidebar titles (appending the project name only when ungrouped without a native project subtitle), keeping saved titles unchanged.'
     ],
     [
-      '主对话思考块默认展开',
-      '主對話思考塊預設展開',
+      '思考块默认展开',
+      '思考塊預設展開',
       'Auto-expand thinking blocks'
     ],
     [
-      '默认关闭。开启后在主对话中保持思考块展开，思考完成后也不自动收起；手动收起后保持你的选择。',
-      '預設關閉。開啟後在主對話中保持思考塊展開，思考完成後也不自動收起；手動收起後保持你的選擇。',
-      'Disabled by default. Keeps thinking blocks expanded in the main conversation during and after generation unless you manually collapse them.'
+      '默认关闭。开启后在主对话、子智能体及旁问面板中保持思考块展开，思考完成后也不自动收起；手动收起后保持你的选择。',
+      '預設關閉。開啟後在主對話、子智能體及旁問面板中保持思考塊展開，思考完成後也不自動收起；手動收起後保持你的選擇。',
+      'Disabled by default. Keeps thinking blocks expanded in main conversations, subagent panes, and Side Question panes during and after generation unless you manually collapse them.'
     ],
     [
       'MCP 工具卡片完成后自动收起',
