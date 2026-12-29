@@ -9,11 +9,14 @@ import {
   resolveCurrentAccount,
   quotaGroupMeta,
   resolveModelQuotaGroup,
+  resolveBucketResetTimeMs,
   accountBucketStatus,
   summarizeAccountQuota,
   formatRelativeTime,
   formatResetCountdown,
   formatCompactCountdown,
+  formatResetClock,
+  formatResetDetail,
   accountInitials,
   accountSupportsModel,
   rankAutoSwitchCandidates,
@@ -487,7 +490,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     mT: 'select-menu',
     nT: 'select-item'
   });
-  vm.runInContext(`(() => { ${dashboardCode}\n${helperCode}\nglobalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels, summarizeDevices, distributionDevices, projectIdentity, summarizeProjects, distributionProjects }; globalThis.__agyAccounts = { resolveCurrentAccount, quotaGroupMeta, resolveModelQuotaGroup, accountBucketStatus, summarizeAccountQuota, formatRelativeTime, formatResetCountdown, formatCompactCountdown, accountInitials, selectAutoSwitchCandidate, weeklyPaceSummary }; globalThis.__agyQuota = { weeklyPaceSummary }; })();`, context);
+  vm.runInContext(`(() => { ${dashboardCode}\n${helperCode}\nglobalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels, summarizeDevices, distributionDevices, projectIdentity, summarizeProjects, distributionProjects }; globalThis.__agyAccounts = { resolveCurrentAccount, quotaGroupMeta, resolveModelQuotaGroup, resolveBucketResetTimeMs, accountBucketStatus, summarizeAccountQuota, formatRelativeTime, formatResetCountdown, formatCompactCountdown, formatResetClock, formatResetDetail, accountInitials, selectAutoSwitchCandidate, weeklyPaceSummary }; globalThis.__agyQuota = { weeklyPaceSummary }; })();`, context);
   vm.runInContext(panelsCode, context);
   const currentOpts = { enabled: true, language: 'zh-CN', overviewRange: 'weeklyQuota', titlebarQuickPanel: true, multiAccount: true, accountSwitcher: true, accountViewMode: 'list', accountQuotaWindow: '5h', autoSwitchAccount: false, autoSwitchQuotaGroup: 'any', proxyEnabled: false, ...opts };
   const panels = context.__agyPanels({
@@ -13169,4 +13172,198 @@ test('Queued follow-ups are sent after the panel closes, keep every image, and s
   assert.equal(b.state.sent.length, 1, 'a failed send is not repeated on its own');
   assert.ok(b.ui.find(b.render(), 'agy-ext-subagent-queued-item-0'));
   assert.match(b.ui.collectText(b.ui.find(b.render(), 'agy-ext-subagent-error')), /Invalid workspace permission/);
+});
+
+test('resolveBucketResetTimeMs keeps locked reset times on mid-cycle 100% restores while stripping untouched full-window placeholders', () => {
+  const now = Date.parse('2026-12-29T02:18:00Z');
+  const FIVE_H = 5 * 3600_000;
+  const SEVEN_D = 7 * 86400_000;
+
+  // 1. Untouched full-window placeholders (including ~5m LS cache lag) and expired 100% buckets strip to null
+  assert.equal(resolveBucketResetTimeMs({ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: now + FIVE_H, description: '' }, now), null);
+  assert.equal(resolveBucketResetTimeMs({ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: now + FIVE_H - 5 * 60_000, description: '' }, now), null);
+  assert.equal(resolveBucketResetTimeMs({ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: now + SEVEN_D, description: '' }, now), null);
+  assert.equal(resolveBucketResetTimeMs({ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: now + SEVEN_D - 10 * 60_000, description: '' }, now), null);
+  assert.equal(resolveBucketResetTimeMs({ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: now - 1000, description: '' }, now), null);
+
+  // 2. Mid-cycle official restore back to 100% (description: '' but locked reset strictly inside window) preserves resetTimeMs
+  const restoredWeeklyReset = now + 8 * 3600_000 + 26 * 60_000;
+  const restored5hReset = now + 2 * 3600_000;
+  assert.equal(
+    resolveBucketResetTimeMs({ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset, description: '' }, now),
+    restoredWeeklyReset
+  );
+  assert.equal(
+    resolveBucketResetTimeMs({ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: restored5hReset, description: '' }, now),
+    restored5hReset
+  );
+
+  // 3. Offline syncedAtMs prevents a 2-hour-old untouched 5h placeholder from masquerading as a mid-cycle restore
+  const syncedAt = now - 2 * 3600_000;
+  assert.equal(
+    accountBucketStatus(
+      { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: syncedAt + FIVE_H, description: '' },
+      now,
+      { isActive: false, syncedAtMs: syncedAt }
+    ).resetTimeMs,
+    null
+  );
+  assert.equal(
+    accountBucketStatus(
+      { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset, description: '' },
+      now,
+      { isActive: false, syncedAtMs: syncedAt }
+    ).resetTimeMs,
+    restoredWeeklyReset
+  );
+
+  // 4. createAccountsStore and createQuotaTracker persist restored 100% resetTimeMs while still stripping untouched placeholders
+  const dir = mkdtempSync(join(tmpdir(), 'agy-restored-reset-'));
+  const vault = createFakeVault({ 'gemini:antigravity': 'tok-a' });
+  try {
+    const store = createAccountsStore(dir, { now: () => now, vault });
+    const synced = store.syncActive({
+      email: 'alpha@example.com',
+      name: 'Alpha',
+      groups: [{
+        displayName: 'Gemini Models',
+        buckets: [
+          { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset, description: '' },
+          { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: now + FIVE_H - 3 * 60_000, description: '' }
+        ]
+      }]
+    });
+    const buckets = synced.accounts[0].groups[0].buckets;
+    assert.equal(buckets[0].resetTimeMs, restoredWeeklyReset);
+    assert.equal(buckets[1].resetTimeMs, null);
+
+    const tracker = createQuotaTracker(dir);
+    tracker.observe([{
+      displayName: 'Gemini Models',
+      buckets: [
+        { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset, description: '' },
+        { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: now + FIVE_H, description: '' }
+      ]
+    }], [], [], now, 'alpha@example.com');
+    const snap = tracker.snapshots(now)['alpha@example.com'];
+    assert.equal(snap.groups[0].buckets[0].resetTimeMs, restoredWeeklyReset);
+    assert.equal(snap.groups[0].buckets[1].resetTimeMs, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('formatResetDetail and quota surfaces show both reset countdown and concrete local clock time across all views', () => {
+  const now = Date.now();
+  const restoredWeeklyReset = now + 8 * 3600_000 + 26 * 60_000;
+  const untouched5hReset = now + 5 * 3600_000;
+  const active5hReset = now + 3 * 3600_000 + 12 * 60_000;
+
+  // 1. formatResetDetail combines countdown + clock across all 13 locales with zero forbidden middle dots
+  assert.equal(formatResetDetail(now - 1000, now, 'zh-CN'), '');
+  const zhDetail = formatResetDetail(restoredWeeklyReset, now, 'zh-CN');
+  const zhClock = formatResetClock(restoredWeeklyReset, 'zh-CN');
+  assert.ok(zhDetail.includes('8 小时 26 分钟后重置'));
+  assert.ok(zhDetail.includes(zhClock));
+  const enDetail = formatResetDetail(restoredWeeklyReset, now, 'en');
+  assert.ok(enDetail.includes('Resets in 8h 26m'));
+  assert.ok(enDetail.includes(formatResetClock(restoredWeeklyReset, 'en')));
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const detail = formatResetDetail(restoredWeeklyReset, now, lang);
+    assert.ok(detail.length > 0, `Empty reset detail for ${lang}`);
+    assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(detail), false, `Forbidden middle dot in ${lang}: ${detail}`);
+  }
+
+  // 2. Quotas top card, list view tooltip, card view, OverviewQuota tooltip, AccountSwitcher tooltip, and Overview weekly summary
+  const liveGroups = [{
+    displayName: 'Gemini Models',
+    buckets: [
+      { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset, description: '' },
+      { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: untouched5hReset, description: '' }
+    ]
+  }];
+  const accountsData = {
+    activeId: 'acct-1',
+    accounts: [
+      {
+        id: 'acct-1', email: 'alice@example.com', name: 'Alice',
+        tier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+        syncedAtMs: now, lastUsedAtMs: now,
+        groups: [{
+          displayName: 'Gemini Models',
+          buckets: [
+            { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset },
+            { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.72, resetTimeMs: active5hReset }
+          ]
+        }]
+      },
+      {
+        id: 'acct-2', email: 'bob@example.com', name: 'Bob',
+        tier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+        syncedAtMs: now, lastUsedAtMs: now,
+        groups: [{
+          displayName: 'Gemini Models',
+          buckets: [
+            { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.5, resetTimeMs: restoredWeeklyReset },
+            { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.8, resetTimeMs: active5hReset }
+          ]
+        }]
+      }
+    ]
+  };
+
+  const ui = createPanelHarness(
+    accountsData,
+    { multiAccount: true, accountViewMode: 'list', accountQuotaWindow: 'weekly', overviewQuota: true, language: 'zh-CN' },
+    { account: { groups: liveGroups }, accountFetchedAt: now, capabilities: { email: 'alice@example.com', name: 'Alice', planId: 'g1-pro-tier', plan: 'Google AI Pro' } }
+  );
+
+  // Quotas top card shows countdown + clock for restored 100% weekly, omits untouched 5h placeholder
+  const qTree = ui.renderQuotas();
+  const weeklyResetNode = ui.find(qTree, 'agy-quota-panel-reset-0-0');
+  const untouched5hResetNode = ui.find(qTree, 'agy-quota-panel-reset-0-1');
+  assert.ok(weeklyResetNode);
+  const weeklyResetText = ui.collectText(weeklyResetNode);
+  assert.ok(weeklyResetText.includes('小时') && weeklyResetText.includes('后重置'), `Expected countdown in top card: ${weeklyResetText}`);
+  assert.ok(weeklyResetText.includes(zhClock), `Expected concrete clock ${zhClock} in top card: ${weeklyResetText}`);
+  assert.equal(ui.collectText(untouched5hResetNode), '');
+
+  // Accounts list view quota chip includes full reset detail (countdown + clock) in tooltip
+  const bobRow = ui.find(qTree, 'agy-account-row-acct-2');
+  const bobChip = ui.findAll(bobRow, n => n.props?.className === 'pt-acct-quota-chip')[0];
+  assert.ok(bobChip.props['data-pt-tip']?.includes('后重置') && bobChip.props['data-pt-tip']?.includes(zhClock));
+
+  // OverviewQuota pill tooltip includes countdown + clock without nested parens or middle dots
+  const ovTree = ui.renderOverviewQuota();
+  const ovPills = ui.findAll(ovTree, n => n.props?.className === 'pt-ov-qpill');
+  const weeklyPill = ovPills.find(p => ui.collectText(p).includes('周'));
+  assert.ok(weeklyPill);
+  const weeklyPillTip = weeklyPill.props['data-pt-tip'];
+  assert.ok(weeklyPillTip.includes('后重置') && weeklyPillTip.includes(zhClock), `Unexpected OverviewQuota tip: ${weeklyPillTip}`);
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(weeklyPillTip), false);
+
+  // AccountSwitcher popover tooltip includes countdown + clock
+  let swTree = ui.renderSwitcher();
+  ui.find(swTree, 'agy-account-switcher-trigger').props.onClick();
+  swTree = ui.renderSwitcher();
+  const swRow1 = ui.find(swTree, 'agy-account-row-acct-1');
+  const miniGroup = ui.findAll(swRow1, n => n.props?.className === 'pt-acct-mini-group')[0];
+  assert.ok(miniGroup.props['data-pt-tip']?.includes('后重置') && miniGroup.props['data-pt-tip']?.includes(zhClock));
+
+  // Overview weeklyQuota range summary treats restored 100% weekly as active and shows countdown + clock
+  const overviewTree = ui.renderOverview({ requests: [] });
+  const rangeText = ui.collectText(ui.find(overviewTree, 'agy-range-summary'));
+  assert.equal(rangeText.includes('尚未开始消耗'), false);
+  assert.ok(rangeText.includes('后重置') && rangeText.includes(zhClock), `Expected active countdown+clock in range summary: ${rangeText}`);
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(rangeText), false);
+
+  // Card view shows countdown + clock directly under each quota bar
+  const cardUi = createPanelHarness(
+    accountsData,
+    { multiAccount: true, accountViewMode: 'card', language: 'zh-CN' },
+    { account: { groups: liveGroups }, accountFetchedAt: now, capabilities: { email: 'alice@example.com', name: 'Alice', planId: 'g1-pro-tier', plan: 'Google AI Pro' } }
+  );
+  const cardText = cardUi.collectText(cardUi.find(cardUi.renderQuotas(), 'agy-account-card-acct-2'));
+  assert.ok(cardText.includes('后重置') && cardText.includes(zhClock), `Expected countdown+clock in card view: ${cardText}`);
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(cardText), false);
 });
