@@ -3339,6 +3339,38 @@ test('openLocalFile and openFileWithApp sanitize Electron and Antigravity env va
   }
 });
 
+test('openFileWithApp never asks Windows to hide the window of the app it opens (#927)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-open-visible-'));
+  try {
+    const file = join(root, 'notes.md');
+    const editorExe = join(root, 'Programs', 'Microsoft VS Code', 'Code.exe');
+    const editorCmd = join(root, 'bin', 'cursor.cmd');
+    const terminal = join(root, 'Microsoft', 'WindowsApps', 'wt.exe');
+    writeFileSync(file, '# hello\n');
+
+    const seen = [];
+    for (const appId of ['vscode', 'cursor', 'terminal']) {
+      await openFileWithApp(pathToFileURL(file).href, appId, {
+        home: root,
+        platform: 'win32',
+        env: { LOCALAPPDATA: root, PATH: join(root, 'bin'), ComSpec: 'cmd.exe' },
+        exists: p => [file, editorExe, editorCmd, terminal].includes(p),
+        readdir: () => [],
+        spawnProcess(command, args, options) { seen.push({ command, detached: options.detached, windowsHide: options.windowsHide }); }
+      });
+    }
+    // A hidden start makes the first window of a GUI editor invisible. The .cmd fallback needs
+    // detached: true so that cmd.exe gets no console window of its own.
+    assert.deepEqual(seen, [
+      { command: editorExe, detached: true, windowsHide: false },
+      { command: 'cmd.exe', detached: true, windowsHide: false },
+      { command: terminal, detached: true, windowsHide: false }
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('Issues #444 & #453: inspector sidecar timestamps status logs and skips launcher healing when enabled is false', () => {
   const mainSrc = readFileSync(join(process.cwd(), 'sidecars', 'inspector', 'main.mjs'), 'utf8');
   assert.match(mainSrc, /onStatus:\s*message\s*=>\s*console\.log\(`\[\$\{new Date\(\)\.toISOString\(\)\}\] \$\{message\}`\)/);
