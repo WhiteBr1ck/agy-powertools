@@ -25421,3 +25421,604 @@ test('Issue #897: an answer without the conversation does not replace known data
     p.context.__agyPowertools?.dispose?.();
   }
 });
+
+function createAuxSwitchHarness(opts = {}) {
+  const p = page(true);
+  p.context.location.pathname = opts.pathname || '/c/conv-a';
+  p.context.innerWidth = 1440;
+  let fakeNow = 100_000;
+  p.context.Date = class MockDate extends Date { static now() { return fakeNow; } };
+
+  const timers = new Map();
+  let nextTimerId = 1;
+  p.context.setTimeout = (fn, ms = 0) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, ms });
+    return id;
+  };
+  p.context.clearTimeout = id => { timers.delete(id); };
+  const flushTimers = (maxMs = 500) => {
+    const entries = [...timers.entries()].filter(([, e]) => e.ms <= maxMs);
+    for (const [id, entry] of entries) {
+      if (!timers.has(id)) continue;
+      timers.delete(id);
+      if (entry.ms > 0) fakeNow += entry.ms;
+      entry.fn();
+    }
+  };
+
+  const rafQueue = [];
+  let nextRafId = 1;
+  if (opts.useRaf) {
+    p.context.requestAnimationFrame = fn => {
+      const id = nextRafId++;
+      rafQueue.push({ id, fn });
+      return id;
+    };
+    p.context.cancelAnimationFrame = id => {
+      const idx = rafQueue.findIndex(item => item.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    };
+  }
+  const flushRaf = () => {
+    const pending = rafQueue.splice(0);
+    for (const item of pending) item.fn(fakeNow);
+  };
+
+  const resizeObservers = [];
+  p.context.ResizeObserver = class MockResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.observed = [];
+      this.disconnected = false;
+      resizeObservers.push(this);
+    }
+    observe(target) { this.observed.push(target); }
+    disconnect() { this.disconnected = true; }
+  };
+
+  const mutationObservers = [];
+  p.context.MutationObserver = class MockMutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.disconnected = false;
+      mutationObservers.push(this);
+    }
+    observe() {}
+    disconnect() { this.disconnected = true; }
+  };
+
+  const makeEl = (tag = 'div', width = 0, elOpts = {}) => {
+    const attrs = new Map(Object.entries(elOpts.attrs || {}));
+    const styleMap = new Map();
+    const listeners = new Map();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      nodeType: 1,
+      _width: width,
+      _left: 0,
+      dataset: { ...(elOpts.dataset || {}) },
+      className: elOpts.className || '',
+      textContent: elOpts.textContent || '',
+      children: [],
+      parentElement: null,
+      nextElementSibling: null,
+      nextSibling: null,
+      isConnected: true,
+      style: {
+        setProperty(k, v) { styleMap.set(k, String(v)); },
+        getPropertyValue(k) { return styleMap.get(k) || ''; },
+        removeProperty(k) { styleMap.delete(k); }
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      getBoundingClientRect() {
+        return { left: this._left, right: this._left + this._width, width: this._width, height: 900, top: 30, bottom: 930 };
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+      closest(sel) {
+        if (sel.includes('agy-ext-aux-tab') && this.getAttribute('data-testid') === 'agy-ext-aux-tab') return this;
+        if (sel.includes('data-agy-powertools-root') && (this.dataset?.agyPowertoolsRoot || this.hasAttribute('data-agy-powertools-root'))) return this;
+        return this.parentElement?.closest?.(sel) || null;
+      },
+      insertBefore(node, before) {
+        const idx = this.children.indexOf(node);
+        if (idx >= 0) this.children.splice(idx, 1);
+        node.parentElement = this;
+        node.isConnected = true;
+        node.remove = () => {
+          const pos = this.children.indexOf(node);
+          if (pos >= 0) this.children.splice(pos, 1);
+          node.isConnected = false;
+          node.parentElement = null;
+        };
+        if (before && this.children.includes(before)) this.children.splice(this.children.indexOf(before), 0, node);
+        else this.children.push(node);
+        for (let i = 0; i < this.children.length; i++) {
+          this.children[i].nextSibling = this.children[i + 1] || null;
+          this.children[i].nextElementSibling = this.children[i + 1] || null;
+        }
+        return node;
+      },
+      querySelector(sel) {
+        for (const child of this.children) {
+          if (sel === '[data-testid="sidecar-ui-aux-pane"]' && child.getAttribute('data-testid') === 'sidecar-ui-aux-pane') return child;
+          const nested = child.querySelector?.(sel);
+          if (nested) return nested;
+        }
+        return null;
+      },
+      querySelectorAll() { return []; }
+    };
+    return el;
+  };
+
+  const origCreate = p.document.createElement.bind(p.document);
+  p.document.createElement = tag => {
+    const raw = origCreate(tag);
+    if (!raw.setAttribute) return makeEl(tag, 0);
+    return raw;
+  };
+
+  const buildAuxDom = (initialWidth = 740) => {
+    const split = makeEl('div', 1440);
+    const chat = makeEl('div', 1440 - initialWidth);
+    const sash = makeEl('div', 0);
+    const nativeAux = makeEl('div', initialWidth);
+    nativeAux._left = 1440 - initialWidth;
+    const tabBar = makeEl('div', initialWidth || 740, { className: 'agy-layout-vars shrink-0 flex items-center border-b' });
+    const tabStrip = makeEl('div', 600, { className: 'flex items-center overflow-x-auto' });
+    const auxBody = makeEl('div', initialWidth || 740, { className: 'flex-grow basis-0 overflow-hidden' });
+    tabBar.querySelector = sel => sel === '.overflow-x-auto' ? tabStrip : null;
+    tabBar.nextElementSibling = auxBody;
+    nativeAux.querySelector = sel => sel.includes('border-b') ? tabBar : null;
+    split.children.push(chat, sash, nativeAux);
+    return { split, chat, sash, nativeAux, tabBar, tabStrip, auxBody };
+  };
+
+  const dom = buildAuxDom(opts.initialAuxWidth ?? 740);
+  const state = {
+    dom,
+    toggleClicks: 0,
+    toggleAttrs: new Map(),
+    toggleAutoOpens: opts.toggleAutoOpens !== false,
+    navigated: [],
+    workersByConv: opts.workersByConv || {}
+  };
+
+  const toggleAuxBtn = {
+    getAttribute(k) { return state.toggleAttrs.has(k) ? state.toggleAttrs.get(k) : null; },
+    click() {
+      state.toggleClicks++;
+      if (!state.toggleAutoOpens) return;
+      const open = state.dom.nativeAux._width > 0;
+      state.dom.nativeAux._width = open ? 0 : 740;
+      state.dom.nativeAux._left = open ? 1440 : 700;
+    }
+  };
+
+  p.document.querySelector = sel => {
+    if (sel === '[data-testid="aux-pane-split"]') return state.dom?.split || null;
+    if (sel === '[data-testid="toggle-aux-sidebar"]') return toggleAuxBtn;
+    return null;
+  };
+  p.context.getComputedStyle = () => ({ display: 'flex', visibility: 'visible' });
+  p.context.React = { createElement: (type, props, ...children) => ({ type, props: props || {}, children }) };
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.wrap = el => el;
+  p.context.__agyNativeAdapter.installPage = () => true;
+
+  const routerListeners = new Map();
+  p.context.__agyNativeAdapter.router = () => ({
+    subscribe(ev, fn) {
+      if (!routerListeners.has(ev)) routerListeners.set(ev, new Set());
+      routerListeners.get(ev).add(fn);
+      return () => routerListeners.get(ev)?.delete(fn);
+    },
+    navigate: async arg => {
+      const to = typeof arg === 'string' ? arg : arg?.to;
+      state.navigated.push(to);
+      if (opts.applyNavigate && to) {
+        p.context.location.pathname = to;
+      }
+    }
+  });
+  const emitRouter = (ev, payload) => {
+    for (const fn of [...(routerListeners.get(ev) || [])]) fn(payload);
+  };
+
+  let env = null;
+  p.context.__agyPanels = value => {
+    env = value;
+    return {
+      Page: () => null,
+      Sidebar: () => null,
+      AuxSubagentTab: props => ({ kind: 'tab', props }),
+      DockedSubagentPane: props => ({ kind: 'docked', props }),
+      SubagentWorkspaceView: props => ({ kind: 'ws', props }),
+      dispose() {}
+    };
+  };
+
+  const currentSettings = { enabled: true, externalSubagents: true };
+  p.context.__agyInitialSettings = currentSettings;
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') {
+        p.context.__agyPowertoolsReceive(req.id, currentSettings);
+      } else if (req.method === 'state') {
+        const m = String(p.context.location.pathname || '').match(/^\/c\/([^/?#]+)/);
+        const cid = req.conversationId || (m ? decodeURIComponent(m[1]) : '');
+        p.context.__agyPowertoolsReceive(req.id, { conversationId: cid, turns: [], requests: [] });
+      } else if (req.method === 'external.workers.status') {
+        const res = state.workersByConv[req.conversationId] || { ok: true, conversationId: req.conversationId, active: [], recent: [] };
+        p.context.__agyPowertoolsReceive(req.id, res);
+      } else {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true });
+      }
+    });
+  };
+
+  vm.runInContext(source, p.context);
+  const settle = async () => {
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+  };
+
+  return {
+    p,
+    state,
+    get env() { return env; },
+    get now() { return fakeNow; },
+    advanceTime(ms) { fakeNow += ms; },
+    resizeObservers,
+    buildAuxDom,
+    makeEl,
+    flushTimers,
+    flushRaf,
+    triggerMount(target = state.dom.split) {
+      const obs = mutationObservers.at(-1);
+      obs?.cb?.([{ type: 'childList', target, addedNodes: [], removedNodes: [] }]);
+      flushTimers(120);
+    },
+    emitRouter,
+    settle,
+    dispose() { p.context.__agyPowertools?.dispose?.(); }
+  };
+}
+
+test('Issue #919: onBeforeNavigate disconnect & detached/shrinking old auxSplit never mark closedByUser, and replaced DOM rebinds ResizeObserver', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 740,
+    workersByConv: {
+      'conv-a': { ok: true, conversationId: 'conv-a', active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'Codex', status: 'running' }], recent: [] },
+      'conv-b': { ok: true, conversationId: 'conv-b', active: [], recent: [] }
+    }
+  });
+  try {
+    await h.settle();
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    const firstObserver = h.resizeObservers.at(-1);
+    assert.ok(firstObserver && !firstObserver.disconnected);
+
+    // 1. onBeforeNavigate disconnects observer & guards against transient collapse before sync runs
+    h.emitRouter('onBeforeNavigate', { toLocation: { pathname: '/c/conv-b' } });
+    assert.equal(firstObserver.disconnected, true, 'Observer must disconnect before route unmount');
+    const oldDom = h.state.dom;
+    oldDom.nativeAux._width = 0;
+    firstObserver.cb();
+    oldDom.split.isConnected = false;
+    oldDom.nativeAux.isConnected = false;
+    await h.env.refreshState();
+    await h.settle();
+
+    // 2. Switch to conv-b, then back to conv-a with a fresh aux DOM -> must restore cleanly!
+    h.state.dom = h.buildAuxDom(740);
+    h.p.context.location.pathname = '/c/conv-b';
+    h.emitRouter('onResolved');
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), '');
+
+    h.p.context.location.pathname = '/c/conv-a';
+    h.emitRouter('onResolved');
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1', 'conv-a must NOT be marked closedByUser by route switch collapse');
+    assert.equal(h.env.isAuxSubagentSelected(), true);
+    const secondObserver = h.resizeObservers.at(-1);
+    assert.notEqual(secondObserver, firstObserver, 'Must attach fresh ResizeObserver on replaced DOM');
+
+    // 3. Even without onBeforeNavigate, replacing aux DOM while old node shrinks must ignore stale observer & rebind
+    const staleDom = h.state.dom;
+    h.state.dom = h.buildAuxDom(740);
+    staleDom.nativeAux._width = 0;
+    secondObserver.cb();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1', 'Stale auxSplit mismatch must be ignored');
+    assert.equal(secondObserver.disconnected, true, 'Stale observer must disconnect itself');
+    h.triggerMount(h.state.dom.split);
+    await h.settle();
+    assert.ok(h.resizeObservers.length >= 3 && !h.resizeObservers.at(-1).disconnected, 'Observer rebinds to replacement DOM');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('Issue #919: inherited open aux DOM from previous conversation reopens once on switch collapse, while post-confirm collapse marks closedByUser', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 740,
+    useRaf: true,
+    workersByConv: {
+      'conv-a': { ok: true, conversationId: 'conv-a', active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'Codex A', status: 'running' }], recent: [] },
+      'conv-b': { ok: true, conversationId: 'conv-b', active: [{ sessionId: 'sub_b1', parentConversationId: 'conv-b', role: 'Codex B', status: 'running' }], recent: [] }
+    }
+  });
+  try {
+    await h.settle();
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex A', status: 'running' });
+    assert.equal(h.state.toggleClicks, 0);
+
+    // 1. Switch A -> B while reusing same open nativeAux element on the first paint
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_b1');
+    assert.equal(h.state.toggleClicks, 0, 'First paint saw reused open nativeAux');
+
+    // Before rAF confirmation commits, conv-b's real layout closes nativeAux -> must reopen once, NOT mark closedByUser!
+    h.state.dom.nativeAux._width = 0;
+    h.resizeObservers.at(-1).cb();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_b1', 'Switch-frame collapse must not close or mark closedByUser');
+    assert.equal(h.state.toggleClicks, 1, 'Must auto-reopen native aux pane once for conv-b');
+    assert.equal(h.state.dom.nativeAux._width, 740);
+    assert.equal(h.env.isAuxSubagentSelected(), true);
+
+    // 2. Confirm open via rAF, then simulate real user collapse (e.g. keyboard shortcut / sash drag -> width 0)
+    h.flushRaf();
+    await h.env.refreshState();
+    await h.settle();
+    h.state.dom.nativeAux._width = 0;
+    h.resizeObservers.at(-1).cb();
+    assert.equal(h.env.activeAuxSubagent(), '', 'Confirmed steady-state collapse must close docked pane');
+    assert.equal(h.state.toggleClicks, 1, 'User collapse must NOT trigger auto-reopen');
+
+    // Switching away and back to conv-b respects closedByUser: true
+    h.state.dom.nativeAux._width = 740;
+    h.p.context.location.pathname = '/c/conv-a';
+    await h.env.refreshState();
+    await h.settle();
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), '', 'Manual close on conv-b must persist after switching away and back');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('Issue #919: dock auto-carry survives empty session B without leaking unscoped workers, while restoring explicitly opened unscoped workers', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 740,
+    workersByConv: {
+      'conv-a': {
+        ok: true,
+        conversationId: 'conv-a',
+        active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'A', status: 'running' }],
+        recent: [{ sessionId: 'sub_legacy', role: 'Legacy', status: 'completed' }]
+      },
+      'conv-b': {
+        ok: true,
+        conversationId: 'conv-b',
+        active: [],
+        recent: [{ sessionId: 'sub_legacy', role: 'Legacy', status: 'completed' }]
+      },
+      'conv-c': {
+        ok: true,
+        conversationId: 'conv-c',
+        active: [{ sessionId: 'sub_c1', parentConversationId: 'conv-c', role: 'C', status: 'running' }],
+        recent: [{ sessionId: 'sub_legacy', role: 'Legacy', status: 'completed' }]
+      },
+      'conv-d': {
+        ok: true,
+        conversationId: 'conv-d',
+        active: [],
+        recent: [{ sessionId: 'sub_legacy', role: 'Legacy', status: 'completed' }]
+      }
+    }
+  });
+  try {
+    await h.settle();
+    h.env.openExternalSubagent('sub_a1', { role: 'A', status: 'running' });
+    // Even if user temporarily switches to a native tab on conv-a, conv-c should auto-open selected: true
+    h.env.deactivateAuxSubagentTab();
+    assert.equal(h.env.isAuxSubagentSelected(), false);
+
+    // 1. A -> empty B (with only global unscoped worker) -> stays hidden!
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), '', 'Empty conversation B must NOT auto-open global unscoped worker');
+
+    // 2. B -> C (has scoped sub_c1) -> auto-carry survives empty B and opens C selected: true!
+    h.p.context.location.pathname = '/c/conv-c';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_c1');
+    assert.equal(h.env.isAuxSubagentSelected(), true, 'Auto-carry must not inherit deactivated tab state from conv-a');
+
+    // 3. Explicitly opening an unscoped worker in D restores it on return, and deleted unscoped does not fall back to another unscoped worker
+    h.p.context.location.pathname = '/c/conv-d';
+    await h.env.refreshState();
+    await h.settle();
+    h.env.openExternalSubagent('sub_legacy', { role: 'Legacy', status: 'completed' });
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    h.p.context.location.pathname = '/c/conv-d';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_legacy', 'Explicitly opened unscoped worker in conv-d restores');
+
+    // Delete sub_legacy, leaving only another unrelated unscoped worker -> must NOT switch to unrelated unscoped worker
+    h.state.workersByConv['conv-d'] = {
+      ok: true,
+      conversationId: 'conv-d',
+      active: [],
+      recent: [{ sessionId: 'sub_other_legacy', role: 'Other Legacy', status: 'completed' }]
+    };
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    h.p.context.location.pathname = '/c/conv-d';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), '', 'Deleted unscoped worker must not silently jump to another unscoped worker');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('Issue #919: passive restore occlusion does not permanently overwrite saved.selected and auto-recovers once native view clears', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 740,
+    workersByConv: {
+      'conv-a': { ok: true, conversationId: 'conv-a', active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'Codex', status: 'running' }], recent: [] },
+      'conv-b': { ok: true, conversationId: 'conv-b', active: [], recent: [] }
+    }
+  });
+  try {
+    await h.settle();
+    const sidecarMarker = h.makeEl('div', 700, { attrs: { 'data-testid': 'sidecar-ui-aux-pane' } });
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    assert.equal(h.env.isAuxSubagentSelected(), true);
+
+    // Leave A -> B
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+
+    // Return to A while transient Sidecar UI view is active -> backs off without hijacking fullscreen
+    h.state.dom.auxBody.insertBefore(sidecarMarker, null);
+    h.p.context.location.pathname = '/c/conv-a';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.state.navigated.length, 0, 'Passive restore must not hijack fullscreen');
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1');
+    assert.equal(h.env.isAuxSubagentSelected(), false);
+
+    // Once transient occlusion clears on the same conversation, body auto-recovers!
+    sidecarMarker.remove();
+    h.triggerMount(h.state.dom.auxBody);
+    await h.settle();
+    assert.equal(h.env.isAuxSubagentSelected(), true, 'Passive occlusion must not permanently clear saved.selected');
+    assert.ok(h.state.dom.auxBody.children.some(c => c.dataset.agyPowertoolsRoot === 'ext-aux-pane'));
+
+    // Also verify leaving A while occluded and later returning without occlusion restores selected: true
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    h.state.dom.auxBody.insertBefore(sidecarMarker, null);
+    h.p.context.location.pathname = '/c/conv-a';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.isAuxSubagentSelected(), false);
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    sidecarMarker.remove();
+    h.p.context.location.pathname = '/c/conv-a';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.isAuxSubagentSelected(), true, 'Returning after occluded switch must restore saved.selected = true');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('Issue #919: ensureNativeAuxPaneOpen avoids reverse-toggling already-open button or clicking twice during open animation', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 0,
+    toggleAutoOpens: false,
+    workersByConv: {
+      'conv-a': { ok: true, conversationId: 'conv-a', active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'Codex', status: 'running' }], recent: [] }
+    }
+  });
+  try {
+    await h.settle();
+    // 1. Button already marked aria-expanded="true" -> must NOT click (would close it)
+    h.state.toggleAttrs.set('aria-expanded', 'true');
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    assert.equal(h.state.toggleClicks, 0, 'Must not click toggle when aria-expanded=true');
+
+    // 2. Clear marker and re-open -> clicks once; repeated opens within animation wait window do not double-click
+    h.state.toggleAttrs.clear();
+    h.env.closeExternalSubagent({ preserveHistory: true, skipNativeToggle: true });
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    assert.equal(h.state.toggleClicks, 1);
+    h.advanceTime(80);
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    assert.equal(h.state.toggleClicks, 1, 'Must stay idempotent during native open animation window');
+
+    // 3. Delayed animation completes within max wait window (200ms < 360ms) -> mounts native tab instead of falling back
+    h.flushTimers(90);
+    h.state.dom.nativeAux._width = 740;
+    h.flushTimers(90);
+    assert.ok(h.state.dom.tabStrip.children.some(c => c.dataset.agyPowertoolsRoot === 'ext-aux-tab'), 'Mounts in native tab bar after animation finishes');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('Issue #919: /powertools fullscreen round-trip restores docked panel and opens closed native aux pane on dockExternalSubagent', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 740,
+    applyNavigate: true,
+    workersByConv: {
+      'conv-a': { ok: true, conversationId: 'conv-a', active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'Codex', status: 'running' }], recent: [] }
+    }
+  });
+  try {
+    await h.settle();
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1');
+
+    // 1. Expand fullscreen -> navigate to /powertools -> return directly to /c/conv-a restores docked panel
+    h.env.expandExternalSubagentFullscreen('sub_a1');
+    assert.equal(h.p.context.location.pathname, '/powertools');
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), '');
+
+    h.p.context.location.pathname = '/c/conv-a';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1', 'Returning from /powertools to conv-a must restore docked panel');
+
+    // 2. From /powertools, dockExternalSubagent re-opens closed native aux pane once target route renders
+    h.env.expandExternalSubagentFullscreen('sub_a1');
+    await h.env.refreshState();
+    await h.settle();
+    h.state.dom.nativeAux._width = 0;
+    h.env.dockExternalSubagent('sub_a1');
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.p.context.location.pathname, '/c/conv-a');
+    assert.equal(h.state.toggleClicks, 1, 'dockExternalSubagent from /powertools must open closed native aux pane');
+    assert.equal(h.state.dom.nativeAux._width, 740);
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1');
+    assert.equal(h.env.isAuxSubagentSelected(), true);
+  } finally {
+    h.dispose();
+  }
+});
