@@ -11309,6 +11309,401 @@ test('overview mounts OverviewExternalWorkers between progress and overviewQuota
   assert.equal(body.hasAttribute('data-agy-ov-native-scroll'), false);
 });
 
+async function createOverviewOrderingHarness(initialSettings = { enabled: true, progress: true, overviewQuota: true, externalSubagents: false }, opts = {}) {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-ov-order';
+  let now = Date.now();
+  p.context.Date = class extends Date { static now() { return now; } };
+  let insertCount = 0;
+  let env = null;
+  const fibers = new WeakMap();
+  const makeNode = (init = {}) => {
+    const attrs = new Map(Object.entries(init.attrs || {}));
+    const css = new Map();
+    const node = {
+      nodeType: 1,
+      tagName: (init.tagName || 'DIV').toUpperCase(),
+      isConnected: true,
+      className: init.className || '',
+      dataset: { ...(init.dataset || {}) },
+      children: [],
+      parentElement: null,
+      nextSibling: null,
+      contains(target) { return this === target || this.children.some(child => child.contains?.(target)); },
+      setAttribute: (key, value) => attrs.set(key, String(value)),
+      getAttribute: key => (attrs.has(key) ? attrs.get(key) : null),
+      hasAttribute: key => attrs.has(key),
+      removeAttribute: key => attrs.delete(key),
+      closest(sel) {
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (sel.includes('[data-agy-powertools-root]') && (cur.dataset?.agyPowertoolsRoot != null || cur.hasAttribute?.('data-agy-powertools-root'))) return cur;
+          if (sel.includes('[data-agy-ext-root]') && (cur.dataset?.agyExtRoot != null || cur.hasAttribute?.('data-agy-ext-root'))) return cur;
+        }
+        return null;
+      },
+      style: { setProperty: (k, v) => css.set(k, v), getPropertyValue: k => css.get(k), removeProperty: k => css.delete(k) },
+      insertBefore(child, before) {
+        insertCount++;
+        if (child.parentElement) child.remove();
+        assert.ok(!before || this.children.includes(before), 'reference node must share the parent');
+        this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child);
+        child.parentElement = this;
+        child.isConnected = true;
+        const sync = () => this.children.forEach((c, i) => { c.nextSibling = this.children[i + 1] || null; });
+        child.remove = () => {
+          if (child.parentElement !== this) return;
+          this.children.splice(this.children.indexOf(child), 1);
+          child.isConnected = false;
+          child.parentElement = null;
+          sync();
+        };
+        sync();
+      }
+    };
+    if (init.simplifiedQuerySelector) {
+      // Simulate a minimal mock DOM whose querySelector ignores compound or prefix selectors.
+      node.querySelector = () => null;
+    }
+    if (init.fiber) fibers.set(node, init.fiber);
+    return node;
+  };
+  const overview = makeNode({ className: 'flex flex-col' });
+  const toolbar = makeNode();
+  const trigger = makeNode({ attrs: { 'data-testid': 'overview-panel-customize-trigger' } });
+  const intermediate = makeNode({ className: 'flex flex-col' });
+  const body = makeNode({ className: 'overflow-y-auto' });
+  const menuRow = makeNode({ attrs: { 'data-testid': 'overview-panel-row-files' } });
+  overview.insertBefore(toolbar, null);
+  toolbar.insertBefore(trigger, null);
+  overview.insertBefore(intermediate, null);
+  intermediate.insertBefore(body, null);
+  body.insertBefore(menuRow, null);
+  if (typeof opts.seedBody === 'function') opts.seedBody({ body, makeNode, fibers });
+  overview.querySelector = sel => (sel === '[data-testid="overview-panel-customize-trigger"]' ? trigger : null);
+  overview.querySelectorAll = sel => (sel.includes('overview-panel-row-') ? [menuRow] : []);
+  overview.getBoundingClientRect = () => ({ top: 48 });
+  overview.closest = () => null;
+  let observerCb = null;
+  let scheduled = null;
+  p.context.MutationObserver = class {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+    disconnect() {}
+  };
+  p.context.setTimeout = cb => { scheduled = cb; return 1; };
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.fiber = el => fibers.get(el) || null;
+  p.context.__agyPanels = value => {
+    env = value;
+    return { Page: () => null, Sidebar: () => null, Progress: () => null, OverviewQuota: () => null, OverviewExternalWorkers: () => null, dispose() {} };
+  };
+  let currentSettings = { ...initialSettings };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'settings.get') {
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, currentSettings));
+      return;
+    }
+    if (req.method === 'settings.set') {
+      currentSettings = { ...currentSettings, ...req.settings };
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, currentSettings));
+      return;
+    }
+    if (req.method === 'state') {
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, { conversationId: 'conv-ov-order', turns: [], requests: [], progress: { status: 'complete', tasks: [] } }));
+      return;
+    }
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, {}));
+  };
+  p.document.querySelector = sel => (sel === '[data-testid="overview-panel"]' ? overview : null);
+  p.context.__agyInitialSettings = currentSettings;
+  vm.runInContext(source, p.context);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  const remount = (records = [{ type: 'childList', target: body, addedNodes: [], removedNodes: [] }]) => {
+    scheduled = null;
+    observerCb?.(records);
+    assert.ok(typeof scheduled === 'function', 'Overview native mutation must trigger scheduleMount');
+    scheduled();
+  };
+  const card = kind => body.children.find(c => c.dataset?.agyPowertoolsRoot === kind) || null;
+  return {
+    p, body, menuRow, makeNode, fibers, remount, card,
+    getEnv: () => env,
+    getInsertCount: () => insertCount,
+    advanceTime: ms => { now += ms; },
+    dispose: () => p.context.__agyPowertools.dispose(),
+  };
+}
+
+test('overview keeps Powertools cards below late-mounted native subagents and backgroundTasks without extra moves', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    assert.deepEqual(h.body.children, [h.menuRow, progress, quota]);
+
+    // Simulate native subagents and backgroundTasks mounting after Powertools cards.
+    const subagents = h.makeNode({ simplifiedQuerySelector: true });
+    subagents.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+    const backgroundTasks = h.makeNode();
+    backgroundTasks.insertBefore(h.makeNode({ attrs: { 'data-testid': 'background-task-row' } }), null);
+
+    h.body.insertBefore(subagents, null);
+    h.remount([{ type: 'childList', target: h.body, addedNodes: [subagents], removedNodes: [] }]);
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, progress, quota]);
+
+    // A second late-mounted native section within 2000ms changes lastNative and should reposition immediately.
+    h.advanceTime(300);
+    h.body.insertBefore(backgroundTasks, null);
+    h.remount([{ type: 'childList', target: h.body, addedNodes: [backgroundTasks], removedNodes: [] }]);
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, backgroundTasks, progress, quota]);
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount, 'No additional DOM moves once settled below native sections');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview recognizes legacy subagent-group-collapsible native sections while keeping companion cards trailing', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    const legacyDirect = h.makeNode({ attrs: { 'data-testid': 'subagent-group-collapsible' } });
+    const legacyWrapped = h.makeNode({ simplifiedQuerySelector: true });
+    legacyWrapped.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-group-collapsible' } }), null);
+    const companionFooter = h.makeNode({ attrs: { 'data-agy-ext-root': 'companion-footer' } });
+
+    h.body.insertBefore(legacyDirect, null);
+    h.body.insertBefore(companionFooter, null);
+    h.remount([{ type: 'childList', target: h.body, addedNodes: [legacyDirect], removedNodes: [] }]);
+    assert.deepEqual(h.body.children, [h.menuRow, legacyDirect, progress, quota, companionFooter]);
+
+    h.advanceTime(300);
+    h.body.insertBefore(legacyWrapped, companionFooter);
+    h.remount([{ type: 'childList', target: h.body, addedNodes: [legacyWrapped], removedNodes: [] }]);
+    assert.deepEqual(h.body.children, [h.menuRow, legacyDirect, legacyWrapped, progress, quota, companionFooter]);
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount, 'No extra moves once settled after legacy subagent sections');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview moves Powertools cards after late native sections while preserving trailing companionFooter', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    const subagents = h.makeNode();
+    subagents.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+    const backgroundTasks = h.makeNode();
+    backgroundTasks.insertBefore(h.makeNode({ attrs: { 'data-testid': 'background-task-row' } }), null);
+    const companionFooter = h.makeNode({ attrs: { 'data-agy-ext-root': 'companion-footer' } });
+
+    h.body.insertBefore(subagents, null);
+    h.body.insertBefore(backgroundTasks, null);
+    h.body.insertBefore(companionFooter, null);
+    assert.deepEqual(h.body.children, [h.menuRow, progress, quota, subagents, backgroundTasks, companionFooter]);
+
+    h.remount([{ type: 'childList', target: h.body, addedNodes: [subagents, backgroundTasks], removedNodes: [] }]);
+    assert.deepEqual(
+      h.body.children,
+      [h.menuRow, subagents, backgroundTasks, progress, quota, companionFooter],
+      'Powertools cards should settle right after native sections and ahead of companionFooter'
+    );
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount, 'Companion footer at absolute tail must not trigger jitter');
+
+    // Toggling overviewQuota off and on should re-insert it after progress while keeping companionFooter last.
+    await h.getEnv().change({ overviewQuota: false });
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, backgroundTasks, progress, companionFooter]);
+    await h.getEnv().change({ overviewQuota: true });
+    const newQuota = h.card('overview-quota');
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, backgroundTasks, progress, newQuota, companionFooter]);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview first mount places Powertools cards right after existing native child without overtaking companionFooter', async () => {
+  let subagents = null;
+  let companionFooter = null;
+  const h = await createOverviewOrderingHarness(
+    { enabled: true, progress: true, overviewQuota: true, externalSubagents: false },
+    {
+      seedBody: ({ body, makeNode }) => {
+        subagents = makeNode();
+        subagents.insertBefore(makeNode({ attrs: { 'data-testid': 'subagent-group-title' } }), null);
+        companionFooter = makeNode();
+        body.insertBefore(subagents, null);
+        body.insertBefore(companionFooter, null);
+      }
+    }
+  );
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, progress, quota, companionFooter]);
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview repairs a native section inserted between Powertools cards without moving trailing cards', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    const subagents = h.makeNode();
+    subagents.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+
+    h.body.insertBefore(subagents, quota);
+    assert.deepEqual(h.body.children, [h.menuRow, progress, subagents, quota]);
+
+    const beforeRepair = h.getInsertCount();
+    h.remount();
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, progress, quota]);
+    assert.equal(h.getInsertCount() - beforeRepair, 1, 'Only progress should move; quota already trails subagents');
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview repairs interleaved native section with all 3 Powertools cards while keeping companion cards untouched', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: true });
+  try {
+    const progress = h.card('progress');
+    const workers = h.card('overview-external-workers');
+    const quota = h.card('overview-quota');
+    const subagents = h.makeNode();
+    subagents.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+    const companionCard = h.makeNode();
+    const companionFooter = h.makeNode({ attrs: { 'data-agy-ext-root': 'footer' } });
+
+    h.body.insertBefore(subagents, workers);
+    h.body.insertBefore(companionCard, quota);
+    h.body.insertBefore(companionFooter, null);
+    assert.deepEqual(h.body.children, [h.menuRow, progress, subagents, workers, companionCard, quota, companionFooter]);
+
+    const beforeRepair = h.getInsertCount();
+    h.remount();
+    assert.deepEqual(
+      h.body.children,
+      [h.menuRow, subagents, progress, workers, companionCard, quota, companionFooter],
+      'Only progress moves after subagents; workers, companionCard, quota, and companionFooter keep their positions'
+    );
+    assert.equal(h.getInsertCount() - beforeRepair, 1);
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview recognizes collapsed native sections via Fiber fallback while ignoring bare and companion nodes', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+
+    // Collapsed native section: no data-testid, only aria-expanded="false" and ancestor Fiber sectionId/cascadeId.
+    const foldedBgTasks = h.makeNode({
+      fiber: {
+        memoizedProps: {},
+        return: {
+          memoizedProps: { sectionId: 'backgroundTasks', cascadeId: 'conv-ov-order' }
+        }
+      }
+    });
+    foldedBgTasks.insertBefore(h.makeNode({ tagName: 'button', attrs: { 'aria-expanded': 'false' } }), null);
+
+    // Bare companion node with aria-expanded="false" and no Fiber must never be misclassified as native.
+    const bareCollapsedCompanion = h.makeNode();
+    bareCollapsedCompanion.insertBefore(h.makeNode({ tagName: 'button', attrs: { 'aria-expanded': 'false' } }), null);
+
+    // Companion plugin root with data-agy-ext-root must never be misclassified even if it contains a native testid.
+    const extCompanion = h.makeNode({ attrs: { 'data-agy-ext-root': 'third-party' } });
+    extCompanion.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+
+    h.body.insertBefore(foldedBgTasks, null);
+    h.body.insertBefore(bareCollapsedCompanion, null);
+    h.body.insertBefore(extCompanion, null);
+
+    h.remount();
+    assert.deepEqual(
+      h.body.children,
+      [h.menuRow, foldedBgTasks, progress, quota, bareCollapsedCompanion, extCompanion],
+      'Collapsed native section should be recognized via Fiber while bare/ext companions stay trailing'
+    );
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview preserves 2000ms anti-thrashing backoff when an external writer drags cards back before native sections', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    const subagents = h.makeNode();
+    subagents.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+
+    h.body.insertBefore(subagents, null);
+    h.remount();
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, progress, quota]);
+
+    // External writer moves cards back ahead of subagents within 2000ms: yield to prevent thrashing.
+    h.advanceTime(200);
+    h.body.insertBefore(progress, subagents);
+    h.body.insertBefore(quota, subagents);
+    assert.deepEqual(h.body.children, [h.menuRow, progress, quota, subagents]);
+
+    const contestedCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), contestedCount, 'Must yield within 2000ms for repeated native-anchor contention');
+    assert.deepEqual(h.body.children, [h.menuRow, progress, quota, subagents]);
+
+    // After the 2000ms backoff expires, repositioning succeeds.
+    h.advanceTime(2500);
+    h.remount();
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, progress, quota]);
+
+    // Single-card mode (only progress enabled) also settles after late native sections ahead of companionFooter.
+    await h.getEnv().change({ overviewQuota: false });
+    const companionFooter = h.makeNode();
+    const bgTasks = h.makeNode();
+    bgTasks.insertBefore(h.makeNode({ attrs: { 'data-testid': 'background-task-row' } }), null);
+    h.body.insertBefore(bgTasks, null);
+    h.body.insertBefore(companionFooter, null);
+    h.remount();
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, bgTasks, progress, companionFooter]);
+  } finally {
+    h.dispose();
+  }
+});
+
 test('docked aux pane split mounts inside aux-pane-split, respects width persistence & native aux overlay, and cleans up on close/toggle/dispose', async () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-aux-split';
