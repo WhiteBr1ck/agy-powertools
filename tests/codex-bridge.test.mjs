@@ -3104,6 +3104,11 @@ test('runCodexAppServer streams items, delivers delayed mid-turn steering via tu
         } else if (msg.method === 'turn/steer') {
           send({ id: msg.id, result: { turnId: 'turn_live_001' } });
           send({ method: 'item/completed', params: { item: { id: 'cmd_1', type: 'commandExecution', command: 'echo hi', exitCode: 0, aggregatedOutput: 'hi\n', durationMs: 25 } } });
+          send({ method: 'item/completed', params: { item: { id: 'files_1', type: 'fileChange', status: 'completed', changes: [
+            { path: join(tmp.dir, 'made.txt'), kind: { type: 'add' }, diff: 'hello\n- world\n' },
+            { path: join(tmp.dir, 'gone.txt'), kind: { type: 'delete' }, diff: 'old\n' },
+            { path: join(tmp.dir, 'edited.txt'), kind: { type: 'update', move_path: null }, diff: '@@ -1 +1,2 @@\n-a\n+b\n+c\n' }
+          ] } } });
           send({ method: 'item/started', params: { item: { id: 'msg_1', type: 'agentMessage' } } });
           send({ method: 'item/agentMessage/delta', params: { itemId: 'msg_1', delta: 'Done MANGO_UNIT_42' } });
           send({ method: 'item/completed', params: { item: { id: 'msg_1', type: 'agentMessage', text: 'Done MANGO_UNIT_42' } } });
@@ -3133,6 +3138,7 @@ test('runCodexAppServer streams items, delivers delayed mid-turn steering via tu
   assert.equal(res.ok, true);
   assert.equal(res.threadId, 'thread_steer_001');
   assert.equal(res.text, 'Done MANGO_UNIT_42');
+  assert.deepEqual(res.touchedFiles.map(({ path, added, removed }) => [path, added, removed]), [['made.txt', 2, 0], ['gone.txt', 0, 1], ['edited.txt', 2, 1]]);
   const steerReq = received.find(m => m.method === 'turn/steer');
   assert.ok(steerReq, 'expected turn/steer JSON-RPC request');
   assert.equal(steerReq.params.threadId, 'thread_steer_001');
