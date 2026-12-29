@@ -3050,7 +3050,14 @@ test('PR 2: runCodexExec streams running tools on item.started, updates in-place
   assert.equal(res.lastInputTokens, 0);
 });
 
+// The fake child process has no handles, so its unref'd timers alone would let Node 22 end the test early.
+function keepEventLoopAlive(t) {
+  const timer = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(timer));
+}
+
 test('runCodexAppServer streams items, delivers delayed mid-turn steering via turn/steer, and declines approval requests', async t => {
+  keepEventLoopAlive(t);
   const tmp = makeTempDir('agy-codex-appserver-steer-');
   t.after(tmp.clean);
   const dataDir = join(tmp.dir, 'data');
@@ -3156,6 +3163,7 @@ test('runCodexAppServer streams items, delivers delayed mid-turn steering via tu
 });
 
 test('runCodexAppServer drains late steering into a follow-up turn and retries thread/resume writer conflicts', async t => {
+  keepEventLoopAlive(t);
   const tmp = makeTempDir('agy-codex-appserver-late-');
   t.after(tmp.clean);
   const dataDir = join(tmp.dir, 'data');
@@ -3237,6 +3245,7 @@ test('runCodexAppServer drains late steering into a follow-up turn and retries t
 });
 
 test('runCodexAppServer falls back to runCodexExec on startup failure and enforces maxLineBytes without fallback', async t => {
+  keepEventLoopAlive(t);
   const tmp = makeTempDir('agy-codex-appserver-fallback-');
   t.after(tmp.clean);
   let fallbackReasons = [];
