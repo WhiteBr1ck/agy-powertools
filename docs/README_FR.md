@@ -198,6 +198,13 @@ sh ./install.sh
 
 La réinstallation conserve les paramètres enregistrés et ne ferme pas Antigravity de force. Redémarrez Antigravity une fois votre tâche terminée ; **Powertools** apparaîtra dans la barre latérale gauche. Sous macOS, ouvrir l'application d'origine relance automatiquement une fois le client avec l'option de débogage si nécessaire, ou vous pouvez créer une application de lancement direct dans `~/Applications/Antigravity (Powertools).app` depuis les Paramètres (si elle est épinglée dans le Dock, l'application signée d'origine s'ouvre dans une icône distincte du Dock en raison de la correspondance d'identifiant de paquet macOS ; supprimez ce lanceur à tout moment depuis **Paramètres -> Système** ou en le plaçant dans la Corbeille).
 
+**Si Antigravity ne peut pas se connecter au premier démarrage et que Powertools n’apparaît pas** (sans TUN ni proxy système) : Antigravity désactive les plugins hors ligne. Sous Windows, quittez complètement Antigravity, exécutez cette commande dans PowerShell avec votre port, puis activez le proxy intégré dans les réglages de compte et de réseau de Powertools.
+
+```powershell
+$env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -ArgumentList '--proxy-server=http://127.0.0.1:7890'
+```
+
 ### Mises à jour et désinstallation
 
 - **Mises à jour dans l'application** : ouvrez **Powertools -> Paramètres -> À propos -> Vérifier les mises à jour** puis cliquez sur **Installer la mise à jour**. Les paquets sont vérifiés par SHA-256 et restaurés automatiquement en cas d'échec au démarrage.
@@ -318,6 +325,19 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.20.28
+
+**Nouveautés**
+- **plugins** Ajout de Family Usage au répertoire des plugins compagnons. Il regroupe l’utilisation des appareils d’un groupe familial (PR #925)
+
+**Corrections**
+- **accounts** Correction du changement automatique de compte qui ne faisait rien à la fin du compte à rebours, sans explication, si d’autres conversations étaient en cours. L’attente est désormais indiquée et le changement a lieu ensuite
+- **accounts** Le changement automatique tient compte du quota de 5 heures, du quota hebdomadaire et du forfait, au lieu de choisir un compte presque épuisé pour la semaine parce que son quota de 5 heures est un peu plus élevé
+- **proxy** Correction d’une simple expiration de connexion au proxy qui interrompait la tâche d’un sous-agent. L’étape est désormais relancée automatiquement (#914)
+- **files** Correction de la fenêtre de l’éditeur parfois masquée à l’ouverture d’un fichier dans VS Code ou un autre éditeur sous Windows (#927, PR #932)
+- **wsl** Correction de l’ouverture du dossier contenant un fichier, qui ouvrait toujours Documents sous WSL (#929)
+- **macos** Correction des redémarrages automatiques qui fermaient parfois une fenêtre venant d’être ouverte sous macOS et Linux (#934)
+
 ### v2.20.27
 
 **Corrections**
@@ -338,14 +358,14 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **wsl** Correction du contexte et de la vitesse qui disparaissaient à répétition dans la fenêtre Windows lorsqu’un autre ordinateur se connecte à WSL en SSH, ou lorsque la version Linux d’Antigravity s’exécute dans WSL (#897)
 - **files** La raison est indiquée lorsqu’un fichier Office situé hors du dossier du projet actuel ne peut pas être prévisualisé (#829)
 
+<details>
+<summary>v2.20.25 / v2.20.0</summary>
+
 ### v2.20.25
 
 **Corrections**
 - **subagents** Correction des sous-agents terminés qui restaient en attente, voire expiraient en perdant le résultat, parce qu'un programme qu'ils avaient lancé tournait encore
 - **sidebar** Correction du nombre de conversations affichées par projet dans la barre latérale, dont la modification restait sans effet avec Antigravity 2.43 et versions ultérieures (PR #880)
-
-<details>
-<summary>v2.20.24 / v2.20.0</summary>
 
 ### v2.20.24
 

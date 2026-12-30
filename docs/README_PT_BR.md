@@ -198,6 +198,13 @@ sh ./install.sh
 
 A reinstalação mantém as configurações salvas e não fecha o Antigravity à força. Reinicie o Antigravity ao concluir sua tarefa; **Powertools** aparecerá na barra lateral esquerda. No macOS, abrir o aplicativo original reinicia automaticamente uma vez com a flag de depuração quando necessário, ou você pode criar um aplicativo de inicialização direta em `~/Applications/Antigravity (Powertools).app` nas Configurações (se fixado no Dock, o app original assinado abre como um ícone separado no Dock devido à correspondência de bundle ID do macOS; remova o inicializador quando quiser em **Configurações -> Sistema** ou movendo-o para o Lixo).
 
+**Se o Antigravity não conseguir se conectar na primeira inicialização e o Powertools não aparecer** (sem TUN nem proxy do sistema): o Antigravity desativa os plugins quando está offline. No Windows, feche o Antigravity por completo e execute isto no PowerShell com a sua porta. Depois, ative o proxy integrado nas configurações de conta e rede do Powertools.
+
+```powershell
+$env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -ArgumentList '--proxy-server=http://127.0.0.1:7890'
+```
+
 ### Atualizações e desinstalação
 
 - **Atualizações no aplicativo**: Abra **Powertools -> Configurações -> Sobre -> Verificar se há atualizações** e clique em **Instalar atualização**. Os pacotes são verificados com SHA-256 e revertidos automaticamente se a inicialização falhar.
@@ -318,6 +325,19 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.20.28
+
+**Novidades**
+- **plugins** Family Usage adicionado ao diretório de plugins complementares. Ele reúne o uso dos dispositivos de um grupo familiar (PR #925)
+
+**Correções**
+- **accounts** Corrigida a troca automática de conta que não acontecia após a contagem, sem explicação, quando outras conversas estavam em execução. Agora ela informa que está aguardando e troca quando elas terminam
+- **accounts** A troca automática considera a cota de 5 horas, a semanal e o plano, em vez de escolher uma conta com pouca cota semanal só porque a de 5 horas é um pouco maior
+- **proxy** Corrigido um único tempo limite de conexão do proxy que encerrava a tarefa de um subagente. Agora a etapa é repetida automaticamente (#914)
+- **files** Corrigida a janela do editor que às vezes ficava oculta no Windows ao abrir um arquivo no VS Code ou em outro editor (#927, PR #932)
+- **wsl** Corrigida a opção de abrir a pasta de um arquivo, que no WSL sempre abria Documentos (#929)
+- **macos** Corrigidas as reinicializações automáticas no macOS e no Linux que às vezes fechavam uma janela recém-aberta (#934)
+
 ### v2.20.27
 
 **Correções**
@@ -338,14 +358,14 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **wsl** Corrigido o desaparecimento repetido do contexto e da velocidade na janela do Windows quando outro computador se conecta ao WSL por SSH, ou quando a versão Linux do Antigravity é executada no WSL (#897)
 - **files** O motivo é informado quando um arquivo do Office fora da pasta do projeto atual não pode ser pré-visualizado (#829)
 
+<details>
+<summary>v2.20.25 / v2.20.0</summary>
+
 ### v2.20.25
 
 **Correções**
 - **subagents** Correção dos subagentes concluídos que continuavam esperando, ou esgotavam o tempo e perdiam o resultado, porque um programa iniciado por eles ainda estava em execução
 - **sidebar** Correção da alteração do número de conversas por projeto na barra lateral, que não tinha efeito no Antigravity 2.43 e posteriores (PR #880)
-
-<details>
-<summary>v2.20.24 / v2.20.0</summary>
 
 ### v2.20.24
 
