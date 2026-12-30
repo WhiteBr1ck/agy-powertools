@@ -1474,4 +1474,46 @@ test('cycle-start delayed-settlement 100% reading does not poison quota estimate
     const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
     assert.equal(samples.some(s => s.fullMarker), true);
   }
+
+  // 5. Lazy rollover: previous cycle stays active past its resetTimeMs while user sends requests, then really resets within 10m.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-quota-lazy-rollover-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const tracker = createQuotaTracker(dir);
+    const oldReset = BASE;
+    const newReset = oldReset + FIVE_HOURS;
+    const oldCycleReqs = [1, 2].map(i => request(oldReset + i * MINUTE));
+    const newCycleReqs = [7, 8, 9].map(i => request(oldReset + i * MINUTE));
+
+    // Old cycle is still active 3m past oldReset while oldCycleReqs ran on it.
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.05, resetTimeMs: oldReset }] }],
+      oldCycleReqs,
+      RATES,
+      oldReset + 3 * MINUTE,
+      EMAIL
+    );
+    // Server performs the real rollover reset to 100% at oldReset + 5m (within 10m of new nominalStart = oldReset).
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: null }] }],
+      oldCycleReqs,
+      RATES,
+      oldReset + 5 * MINUTE,
+      EMAIL
+    );
+    // New cycle starts with aligned resetTimeMs = oldReset + 5h; oldCycleReqs must stay excluded.
+    const est = tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.97, resetTimeMs: newReset }] }],
+      [...oldCycleReqs, ...newCycleReqs],
+      RATES,
+      oldReset + 10 * MINUTE,
+      EMAIL
+    ).estimates[0];
+
+    assert.equal(est.cycleStartMs, oldReset + 5 * MINUTE);
+    assert.equal(est.observedRequests, 3);
+    closeTo(est.estimateUsd, FULL_USD, 0.01, 'lazy rollover excludes old-cycle requests');
+    const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+    assert.equal(samples.some(s => s.fullMarker), true);
+  }
 });
