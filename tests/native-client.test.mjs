@@ -3650,13 +3650,13 @@ test('collectActiveChildren preserves live Swarm workers and background subagent
       summary: 'スウォームメンバー (worker-ja)',
       lastModifiedTime: { seconds: nowSec - 900 }
     },
-    // Days-old orphaned Swarm worker beyond 12h TTL must be pruned so global state never locks forever
+    // Orphaned Swarm worker beyond the 2h TTL must be pruned so global state never locks forever
     'swarm-orphan-ttl': {
       parentConversationId: 'swarm-coord',
       nestingDepth: 1,
       status: 1,
       notFullyIdle: true,
-      lastModifiedTime: { seconds: nowSec - (13 * 3600) },
+      lastModifiedTime: { seconds: nowSec - (2 * 3600 + 60) },
       trajectoryMetadata: { subagentSpec: { role: 'Swarm Worker (stale-monitor)' } }
     },
     // Killed Swarm worker must stay excluded even with stale notFullyIdle
@@ -3904,6 +3904,35 @@ test('collectActiveChildren preserves live Swarm workers and background subagent
   assert.equal(adapter.subagents('parent-turn-flicker').find(s => s.id === 'sub-turn-zombie')?.status, 'running');
 
   adapter.dispose();
+});
+
+test('a Swarm worker left over from before Antigravity restarted does not count as running', () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const worker = age => ({
+    parentConversationId: 'coord', nestingDepth: 1, status: 1, notFullyIdle: true,
+    lastModifiedTime: { seconds: nowSec - age },
+    trajectoryMetadata: { subagentSpec: { role: 'Swarm Worker (a)' } }
+  });
+  const summaries = {
+    coord: { status: 1, notFullyIdle: false, lastModifiedTime: { seconds: nowSec - 40 } },
+    before: worker(1200),
+    after: worker(700)
+  };
+  const store = { getState: () => ({ trajectorySummaries: { summaries } }), dispatch() {} };
+  const rootEl = { __reactFiber$swarm: { tag: 10, type: {}, memoizedProps: { value: { store } }, return: null } };
+  const runningIds = timeOrigin => {
+    const context = vm.createContext({
+      performance: { timeOrigin, now: () => 0 },
+      location: { pathname: '/c/coord' },
+      document: { querySelector: () => rootEl, querySelectorAll: () => [rootEl] }
+    });
+    vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+    const ids = [...context.__agyNativeAdapter.runningConversationIds()].sort();
+    context.__agyNativeAdapter.dispose();
+    return ids;
+  };
+  assert.deepEqual(runningIds((nowSec - 900) * 1000).filter(id => id !== 'coord'), ['after']);
+  assert.deepEqual(runningIds((nowSec - 3600) * 1000).filter(id => id !== 'coord'), ['after', 'before']);
 });
 
 test('Antigravity 2.42+/2.43.0 official i18n: readLiveAgentState and refreshSidebarList work without English aria-labels', async t => {
