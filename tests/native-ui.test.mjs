@@ -17396,7 +17396,7 @@ test('Issue #254: ComposerHalo renders subtle closed full-perimeter track behind
 });
 
 test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and depletion auto-switch across any, gemini, claude, and active modes', async t => {
-  async function createHarness({ autoSwitchQuotaGroup = 'any', autoSwitchThreshold = 0, model = 'Gemini 4 Neon', geminiFrac = 0.8, claudeFrac = 0.8, holdCandidate = false } = {}) {
+  async function createHarness({ autoSwitchQuotaGroup = 'any', autoSwitchThreshold = 0, autoSwitchForce = false, model = 'Gemini 4 Neon', geminiFrac = 0.8, claudeFrac = 0.8, holdCandidate = false } = {}) {
     const p = page(true);
     p.context.location.pathname = '/c/conv-qgroup';
     const intervals = new Map();
@@ -17416,7 +17416,7 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     const switchCalls = [];
     let replyToCandidate;
     let env;
-    const options = { enabled: true, multiAccount: true, autoSwitchAccount: true, autoSwitchQuotaGroup, autoSwitchThreshold };
+    const options = { enabled: true, multiAccount: true, autoSwitchAccount: true, autoSwitchQuotaGroup, autoSwitchThreshold, autoSwitchForce };
     const minFractions = [];
     const cand = { id: 'acct-b', email: 'bob@example.com', name: 'Bob', hasCredential: true, disabled: false, groups: [] };
     const accounts = { activeId: 'acct-a', accounts: [{ id: 'acct-a', email: 'alice@example.com', hasCredential: true }, cand] };
@@ -17487,6 +17487,7 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
       refreshQuotas: () => env.refreshAccountQuotas(),
       setMode: mode => env.change({ autoSwitchQuotaGroup: mode }),
       setEnabled: value => env.change({ autoSwitchAccount: value }),
+      setForce: value => env.change({ autoSwitchForce: value }),
       setRunning: ids => { p.context.__agyNativeAdapter.runningConversationIds = () => ids; },
       texts: () => p.nodes.map(node => String(node.textContent || '')),
       clickCancel: () => p.nodes.findLast(node => node.dataset.testid === 'agy-autoswitch-cancel').onclick(),
@@ -17655,6 +17656,54 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     await standard.tick(61_000);
     assert.equal(forced(standard), 0);
     assert.deepEqual(standard.candidateCalls, []);
+  });
+
+  await t.test('Issue #951: with autoSwitchForce on, a switch does not wait for running conversations', async () => {
+    const forced = h => h.quotaCalls.filter(call => call.forceRefresh === true).length;
+    const note = /有任务正在运行，切换会中断它们|Tasks are still running/;
+    const force = await createHarness({ autoSwitchThreshold: 10, autoSwitchForce: true, geminiFrac: 0.8, claudeFrac: 0.9 });
+    force.setRunning(['swarm-worker']);
+    await force.tick(1000, true);
+    assert.equal(forced(force), 1, 'the live quota is read while tasks run');
+    await force.tick(61_000, true);
+    assert.equal(forced(force), 1, 'plenty of quota is checked every five minutes only');
+    force.setQuotas({ gemini: 0.2 });
+    await force.tick(240_000, true);
+    assert.equal(forced(force), 2);
+    await force.tick(30_000, true);
+    assert.equal(forced(force), 2, 'never more than once a minute');
+    assert.equal(force.banner(), undefined);
+    force.setQuotas({ gemini: 0.08 });
+    await force.tick(31_000, true);
+    assert.equal(forced(force), 3);
+    assert.ok(force.banner(), 'the countdown starts although a worker still runs');
+    assert.ok(force.texts().some(value => note.test(value)));
+    for (let i = 0; i < 6; i++) force.countdownTick();
+    await force.flush();
+    assert.equal(force.switchCalls.length, 1);
+    assert.equal(force.waiting(), undefined);
+
+    // Off by default: the same situation waits and reads nothing extra.
+    const wait = await createHarness({ autoSwitchThreshold: 10, geminiFrac: 0.8, claudeFrac: 0.9 });
+    wait.setRunning(['swarm-worker']);
+    await wait.tick(1000, true);
+    wait.setQuotas({ gemini: 0.08 });
+    await wait.tick(301_000, true);
+    assert.equal(forced(wait), 0);
+    assert.equal(wait.banner(), undefined);
+    assert.equal(wait.switchCalls.length, 0);
+
+    // Turning it on while a switch is waiting continues that switch.
+    await wait.tick(2000);
+    assert.ok(wait.waiting());
+    await wait.setForce(true);
+    await wait.tick(2000);
+    assert.equal(wait.waiting(), undefined);
+    assert.ok(wait.banner());
+    wait.clickCancel();
+    await wait.tick(61_000);
+    assert.equal(wait.banner(), undefined, 'a canceled switch does not come back');
+    assert.equal(wait.switchCalls.length, 0);
   });
 
   await t.test('Issue #833: a turn refused for quota switches accounts although a little quota is still reported', async () => {
