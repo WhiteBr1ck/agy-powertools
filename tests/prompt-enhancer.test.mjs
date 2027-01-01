@@ -60,6 +60,28 @@ test('redactSensitiveText scrubs Basic credentials in Authorization headers', ()
   assert.match(redacted, /^Basic authentication is enabled\.$/m);
 });
 
+test('redactSensitiveText scrubs Cookie headers and non-Bearer Authorization schemes', () => {
+  const redacted = redactSensitiveText([
+    'Cookie: sessionid=abc123session; csrftoken=xyz789csrf; theme=dark',
+    'Set-Cookie: sessionid=abc123session; Path=/; HttpOnly',
+    'curl -H "Cookie: sessionid=abc123session" https://example.com',
+    '{"cookie":"sessionid=abc123session; theme=dark"}',
+    'Authorization: Token plain-token-value-123',
+    'Authorization: ApiKey plain-api-key-value-123',
+    'Authorization: Digest username="alice", realm="example", response="0123456789abcdef"',
+    'Cookie preferences are stored locally.',
+    'Authorization: required for this endpoint.'
+  ].join('\n'));
+  assert.doesNotMatch(redacted, /abc123session|xyz789csrf|plain-token-value-123|plain-api-key-value-123|0123456789abcdef/);
+  assert.match(redacted, /^Cookie: sessionid=\[REDACTED\]; csrftoken=\[REDACTED\]; theme=\[REDACTED\]$/m);
+  assert.match(redacted, /^Set-Cookie: sessionid=\[REDACTED\]; Path=\[REDACTED\]; HttpOnly$/m);
+  assert.match(redacted, /"Cookie: sessionid=\[REDACTED\]" https:\/\/example\.com/);
+  assert.match(redacted, /^Authorization: Token \[REDACTED\]$/m);
+  assert.match(redacted, /^Authorization: ApiKey \[REDACTED\]$/m);
+  assert.match(redacted, /^Cookie preferences are stored locally\.$/m);
+  assert.match(redacted, /^Authorization: required for this endpoint\.$/m);
+});
+
 test('redactSensitiveText scrubs secret access keys and private_key values', () => {
   const redacted = redactSensitiveText([
     'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
