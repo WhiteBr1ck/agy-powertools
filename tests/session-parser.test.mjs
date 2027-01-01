@@ -1410,13 +1410,16 @@ test('parseSessionData and reusable sessionFileSnapshot with includeToolDetails:
   ];
   writeFileSync(join(logs, 'transcript.jsonl'), steps.map(s => JSON.stringify(s)).join('\n') + '\n');
 
+  const runningExecution = { conversationId: cid, status: 2, turnStartStepIndex: 5 };
   const full = parseSessionData(cid, { includeSessions: false, strict: true, includeToolDetails: true, appDataDir: dir });
+  const fullRunning = parseSessionData(cid, { includeSessions: false, strict: true, includeToolDetails: true, appDataDir: dir, execution: runningExecution });
   const slimSnap = sessionFileSnapshot(cid, { includeSessions: false, strict: true, includeToolDetails: false, appDataDir: dir });
   const slim1 = slimSnap(null);
-  const slim2 = slimSnap({ conversationId: cid, status: 2, turnStartStepIndex: 5 });
+  const slim2 = slimSnap(runningExecution);
 
+  assert.deepEqual(slim1.telemetry, full.telemetry);
+  assert.deepEqual(slim2.telemetry, fullRunning.telemetry);
   for (const slim of [slim1, slim2]) {
-    assert.deepEqual(slim.telemetry, full.telemetry);
     assert.equal(slim.turns.length, 2);
     assert.equal(slim.turns[0].toolCallCount, 2);
     assert.equal(slim.turns[1].toolCallCount, 5);
