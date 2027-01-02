@@ -21,10 +21,12 @@ import {
   readPeerSnapshots,
   readPeerSnapshotsAsync,
   resolveSyncDir,
+  sanitizePeerQuota,
   sanitizePeerRequest,
   SYNC_FORMAT,
   SYNC_MAX_FUTURE_SKEW_MS,
   SYNC_MAX_PEER_FILES,
+  SYNC_MAX_QUOTA_RESET_FUTURE_MS,
   SYNC_MAX_REQUESTS,
   SYNC_SCHEMA_VERSION,
   writePeerSnapshot,
@@ -1715,5 +1717,277 @@ test('Issue #850: folder sync does not download its own snapshot and waits longe
   } finally {
     mock.mock.restore();
     syncBuiltinESMExports();
+  }
+});
+
+test('multi-device quota sync exports samples/snapshots, merges without echo loop, and keeps idle polls stable', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-quota-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sharedSyncDir = join(root, 'shared');
+  const pc1AppDir = join(root, 'pc1', '.gemini', 'antigravity');
+  const pc1DataDir = join(pc1AppDir, 'plugin_data', 'agy-powertools');
+  const pc2AppDir = join(root, 'pc2', '.gemini', 'antigravity');
+  const pc2DataDir = join(pc2AppDir, 'plugin_data', 'agy-powertools');
+  mkdirSync(sharedSyncDir, { recursive: true });
+  mkdirSync(pc1DataDir, { recursive: true });
+  mkdirSync(pc2DataDir, { recursive: true });
+
+  const now = Date.now();
+  const weeklyReset = now + 5 * 86_400_000;
+  const rates = [{ model: 'gemini-neon', input: 2, output: 12, cache: 0.2 }];
+  const email = 'family@example.com';
+
+  // PC1 observes quota drop
+  const q1 = createQuotaTracker(pc1DataDir);
+  const g1 = frac => [{
+    displayName: 'Gemini Models',
+    buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: frac, resetTimeMs: weeklyReset }]
+  }];
+  q1.observe(g1(0.9), [], rates, now - 40 * 60_000, email);
+  q1.observe(g1(0.72), [], rates, now - 20 * 60_000, email);
+
+  const sync1 = createUsageSyncCoordinator({
+    dataDir: pc1DataDir,
+    appDataDirGetter: () => pc1AppDir,
+    settingsGetter: () => ({ syncEnabled: true, syncDir: sharedSyncDir, syncDeviceName: 'PC-1' }),
+    quotaTracker: q1,
+    env: {},
+    home: join(root, 'pc1')
+  });
+  const res1 = await sync1.syncNow({ activeEmail: email, forceSsh: false, forceDashboard: false });
+  assert.equal(res1.ok, true);
+  const pc1File = join(sharedSyncDir, `device-${sync1.identity().deviceId}.json`);
+  const pc1Payload = JSON.parse(readFileSync(pc1File, 'utf8'));
+  assert.equal(pc1Payload.schemaVersion, SYNC_SCHEMA_VERSION);
+  assert.ok(pc1Payload.quota);
+  assert.equal(pc1Payload.quota.samples.length, 1);
+  assert.equal(pc1Payload.quota.samples[0].curve.length, 2);
+  assert.equal(pc1Payload.quota.snapshots[0].email, email);
+  assert.equal('tier' in pc1Payload.quota.snapshots[0], false);
+
+  // Idle poll on PC1 with unchanged fraction does not change contentSig or rewrite snapshot
+  const mtime1 = statSync(pc1File).mtimeMs;
+  q1.observe(g1(0.72), [], rates, now - 19 * 60_000, email);
+  const sigAfterIdle = q1.exportSyncData(now);
+  assert.deepEqual(sigAfterIdle.samples[0].curve, pc1Payload.quota.samples[0].curve);
+  sync1.mergedDashboard({ maxAgeMs: 5000, activeEmail: email });
+  await sync1.flushPendingSync();
+  assert.equal(statSync(pc1File).mtimeMs, mtime1);
+
+  // PC2 reads PC1's snapshot, merges curve + offline snapshot, and does NOT echo PC1's data back
+  const q2 = createQuotaTracker(pc2DataDir);
+  const sync2 = createUsageSyncCoordinator({
+    dataDir: pc2DataDir,
+    appDataDirGetter: () => pc2AppDir,
+    settingsGetter: () => ({ syncEnabled: true, syncDir: sharedSyncDir, syncDeviceName: 'PC-2' }),
+    quotaTracker: q2,
+    env: {},
+    home: join(root, 'pc2')
+  });
+  const res2 = await sync2.syncNow({ activeEmail: email, forceSsh: false, forceDashboard: false });
+  assert.equal(res2.ok, true);
+  assert.equal(sync2.hasSyncedPeers(), true);
+  const peerQuota = sync2.peerQuota();
+  assert.equal(peerQuota.samples.length, 1);
+  assert.equal(peerQuota.snapshots.length, 1);
+  assert.equal('tier' in peerQuota.snapshots[0], false);
+
+  const mergedSnaps = q2.snapshots(now, { peerSnapshots: peerQuota.snapshots });
+  assert.equal(mergedSnaps[email].isRemotePeer, true);
+  assert.equal(mergedSnaps[email].groups[0].buckets[0].remainingFraction, 0.72);
+  assert.equal('tier' in mergedSnaps[email], false);
+
+  // Observe local point on PC2 with slight reset jitter (20s): merged curve has all 3 points,
+  // while PC2's local exported snapshot only contains PC2's own point (zero echo loop).
+  q2.observe(
+    [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.65, resetTimeMs: weeklyReset + 20_000 }] }],
+    [],
+    rates,
+    now - 5 * 60_000,
+    email,
+    { peerSamples: peerQuota.samples }
+  );
+  const mergedHistory = q2.allBurnHistory(now, { peerSamples: peerQuota.samples });
+  assert.equal(mergedHistory[email]['gemini-weekly'].points.length, 3);
+  const pc2Export = q2.exportSyncData(now);
+  assert.equal(pc2Export.samples[0].curve.length, 1);
+  assert.equal(pc2Export.samples[0].curve[0].fraction, 0.65);
+
+  await sync2.syncNow({ activeEmail: email, forceSsh: false, forceDashboard: false });
+  const pc2File = join(sharedSyncDir, `device-${sync2.identity().deviceId}.json`);
+  const pc2Payload = JSON.parse(readFileSync(pc2File, 'utf8'));
+  assert.equal(pc2Payload.quota.samples[0].curve.length, 1);
+  await sync1.flushPendingSync();
+  await sync2.flushPendingSync();
+});
+
+test('multi-device quota sync propagates mid-cycle restore for accurate calibration', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-restore-'));
+  try {
+    const dirA = join(root, 'a');
+    const dirB = join(root, 'b');
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(dirB, { recursive: true });
+
+    const now = Date.now();
+    const reset = now + 5 * 86_400_000;
+    const rates = [{ model: 'gemini-neon', input: 2, output: 12, cache: 0.2 }];
+    const email = 'restore@example.com';
+    const makeReq = (id, ts) => ({
+      id,
+      model: 'Gemini 4 Neon',
+      timestampMs: ts,
+      durationMs: 1000,
+      inputTokens: 1_000_000,
+      cacheReadTokens: 0,
+      outputTokens: 50_000,
+      accountEmail: email
+    });
+    const groups = frac => [{
+      displayName: 'Gemini Models',
+      buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: frac, resetTimeMs: reset }]
+    }];
+
+    // Device A sees 100% -> 40% -> restore to 100% -> 90%
+    const tA = createQuotaTracker(dirA);
+    const reqs = [];
+    for (let i = 0; i < 6; i++) reqs.push(makeReq(`pre-${i}`, now - (180 - i) * 60_000));
+    tA.observe(groups(0.4), reqs, rates, now - 120 * 60_000, email);
+    tA.observe(groups(1.0), reqs, rates, now - 60 * 60_000, email);
+    const postReqs = [];
+    for (let i = 0; i < 10; i++) postReqs.push(makeReq(`post-${i}`, now - (50 - i) * 60_000));
+    tA.observe(groups(0.9), [...reqs, ...postReqs], rates, now - 30 * 60_000, email);
+
+    const exportedA = tA.exportSyncData(now);
+    const peerQuotaA = sanitizePeerQuota(exportedA, {
+      cutoff: now - 90 * 86_400_000,
+      maxTimestampMs: now + SYNC_MAX_FUTURE_SKEW_MS,
+      now,
+      deviceId: 'dev-a',
+      deviceName: 'Device-A'
+    });
+
+    // Device B sees the cycle for the first time at 70% with 30 post-restore requests (1% each)
+    const allPost = [...postReqs];
+    for (let i = 10; i < 30; i++) allPost.push(makeReq(`post-${i}`, now - (30 - i) * 60_000));
+    const tB = createQuotaTracker(dirB);
+    const estB = tB.observe(groups(0.7), [...reqs, ...allPost], rates, now, email, { peerSamples: peerQuotaA.samples }).estimates[0];
+    // Full cycle cost = 100 * $2.60 = $260 (within 2%)
+    assert.ok(estB.estimateUsd != null && Math.abs(estB.estimateUsd - 260) < 6, `expected ~$260, got ${estB.estimateUsd}`);
+    assert.equal(estB.observedRequests, 30);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('sanitizePeerQuota accepts weekly future resetTimeMs, rejects skewed observation timestamps, and omits empty quota', () => {
+  const now = Date.now();
+  const maxObs = now + SYNC_MAX_FUTURE_SKEW_MS;
+  const sevenDaysAhead = now + 7 * 86_400_000;
+  const tooFarReset = now + SYNC_MAX_QUOTA_RESET_FUTURE_MS + 60_000;
+
+  const sanitized = sanitizePeerQuota({
+    samples: [
+      {
+        email: 'User@Example.COM',
+        bucketId: 'gemini-weekly',
+        resetTimeMs: sevenDaysAhead,
+        lastAt: now - 1000,
+        curve: [
+          { atMs: now - 5000, fraction: 0.9 },
+          { atMs: maxObs + 60_000, fraction: 0.1 } // future-skewed point dropped
+        ]
+      },
+      {
+        email: 'bad-reset@example.com',
+        bucketId: 'gemini-weekly',
+        resetTimeMs: tooFarReset,
+        lastAt: now - 1000,
+        curve: [{ atMs: now - 1000, fraction: 0.5 }]
+      }
+    ],
+    snapshots: [
+      {
+        email: 'User@Example.COM',
+        observedAt: now - 2000,
+        tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra 20x' },
+        groups: [{
+          displayName: 'Gemini Models',
+          buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.85, resetTimeMs: sevenDaysAhead }]
+        }]
+      },
+      {
+        email: 'skewed@example.com',
+        observedAt: maxObs + 5000,
+        groups: [{
+          displayName: 'Gemini Models',
+          buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.5, resetTimeMs: now + 3600_000 }]
+        }]
+      }
+    ]
+  }, { cutoff: now - 90 * 86_400_000, maxTimestampMs: maxObs, now });
+
+  assert.equal(sanitized.samples.length, 1);
+  assert.equal(sanitized.samples[0].resetTimeMs, Math.floor(sevenDaysAhead));
+  assert.equal(sanitized.samples[0].curve.length, 1);
+  assert.equal(sanitized.snapshots.length, 1);
+  assert.equal(sanitized.snapshots[0].email, 'user@example.com');
+  assert.equal(sanitized.snapshots[0].groups[0].buckets[0].resetTimeMs, Math.floor(sevenDaysAhead));
+  assert.equal('tier' in sanitized.snapshots[0], false);
+
+  // Backward compatibility: omitting quota keeps snapshot clean
+  const legacy = buildPeerSnapshot({ deviceId: 'dev-legacy', deviceName: 'Legacy', requests: [], now });
+  assert.equal('quota' in legacy, false);
+});
+
+test('SSH remoteDash.remoteQuota is sanitized, written to ssh peer snapshot, and exposed via peerQuota()', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-ssh-quota-'));
+  try {
+    const dataDir = join(root, 'plugin-data');
+    const syncDir = join(root, 'shared');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(syncDir, { recursive: true });
+    const now = Date.now();
+    const resetMs = now + 4 * 86_400_000;
+    const coordinator = createUsageSyncCoordinator({
+      dataDir,
+      settingsGetter: () => ({ syncEnabled: true, syncDir, syncSshHosts: 'nas-box' }),
+      remoteBridge: {
+        async dashboard() {
+          return {
+            remoteAccount: { email: 'nas@example.com', tokenMtimeMs: now - 10_000 },
+            requests: [],
+            remoteQuota: {
+              samples: [{
+                email: 'nas@example.com',
+                bucketId: 'gemini-weekly',
+                resetTimeMs: resetMs,
+                lastAt: now - 5000,
+                curve: [{ atMs: now - 5000, fraction: 0.61 }]
+              }],
+              snapshots: [{
+                email: 'nas@example.com',
+                observedAt: now - 5000,
+                groups: [{
+                  displayName: 'Gemini Models',
+                  buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.61, resetTimeMs: resetMs }]
+                }]
+              }]
+            }
+          };
+        }
+      },
+      env: {},
+      home: root
+    });
+    const res = await coordinator.syncNow({ forceSsh: true, forceDashboard: false });
+    assert.equal(res.ok, true);
+    const pq = coordinator.peerQuota();
+    assert.equal(pq.samples.length, 1);
+    assert.equal(pq.samples[0].email, 'nas@example.com');
+    assert.equal(pq.snapshots.length, 1);
+    assert.equal(pq.snapshots[0].groups[0].buckets[0].remainingFraction, 0.61);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

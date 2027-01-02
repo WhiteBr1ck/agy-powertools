@@ -31,7 +31,7 @@ For Antigravity, Codex, and other local coding agents. Configures Agy Powertools
 
 - **Shared folder permissions**: if an SMB share is temporarily read-only on a workstation, Powertools still reads remote `device-*.json` files and reports `Sync folder is read-only (peer reading still active)`. Switch the share to Read/Write so every workstation can also publish its own snapshot.
 - **Custom CLI data path**: if `agy` CLI lives outside `$HOME/.gemini` (e.g., `/DATA/AppData/antigravity/.gemini` on a NAS), set `HOME=/DATA/AppData/antigravity` or `ANTIGRAVITY_CLI_DATA_DIR=/DATA/AppData/antigravity/.gemini/antigravity-cli`.
-- **Hosts without Node.js >= 22.13**: any cron script can write an atomic `device-<id>.json` into the shared folder using format `agy-powertools-usage-sync` v1 (last 90 days, max 20,000 requests, sorted by `timestampMs` desc):
+- **Hosts without Node.js >= 22.13**: any cron script can write an atomic `device-<id>.json` into the shared folder using format `agy-powertools-usage-sync` v1 (last 90 days, max 20,000 requests, sorted by `timestampMs` desc). The optional `quota` object (`samples` for 7-day cycle burn curves and mid-cycle restore timestamps, `snapshots` for per-account latest observed quota) is fully backward-compatible with v1 exporters that omit it:
   ```json
   {
     "format": "agy-powertools-usage-sync",

@@ -798,3 +798,90 @@ test('a restore that left the curve is found through the older checkpoints (#885
   }
   closeTo(estimate.estimateUsd, FULL_USD, 0.03, 'after passing the old level');
 });
+
+test('peerSamples merge same-cycle curves without mixing distinct cycles or mutating local samples', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-peer-merge-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tracker = createQuotaTracker(dir);
+  const reset = BASE + 5 * 86_400_000;
+  tracker.observe(
+    [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.7, resetTimeMs: reset }] }],
+    [],
+    RATES,
+    BASE + 30 * MINUTE,
+    EMAIL
+  );
+  const peerSamples = [
+    {
+      email: EMAIL,
+      bucketId: 'gemini-weekly',
+      resetTimeMs: reset + 25_000,
+      lastAt: BASE + 10 * MINUTE,
+      curve: [{ atMs: BASE + 10 * MINUTE, fraction: 0.85 }]
+    },
+    {
+      email: EMAIL,
+      bucketId: 'gemini-weekly',
+      resetTimeMs: reset - 3 * 86_400_000,
+      lastAt: BASE - 10 * MINUTE,
+      curve: [{ atMs: BASE - 10 * MINUTE, fraction: 0.2 }]
+    }
+  ];
+  const merged = tracker.allBurnHistory(BASE + 35 * MINUTE, { peerSamples });
+  assert.deepEqual(
+    merged[EMAIL]['gemini-weekly'].points.map(p => p.fraction),
+    [0.85, 0.7]
+  );
+  // Local exported sync data never echoes peer curve points
+  const exported = tracker.exportSyncData(BASE + 35 * MINUTE);
+  assert.deepEqual(exported.samples[0].curve.map(p => p.fraction), [0.7]);
+  assert.equal('tier' in exported.snapshots[0], false);
+
+  // snapshots() picks newer peer snapshot and keeps local on exact timestamp tie
+  const peerTie = {
+    email: EMAIL,
+    observedAt: BASE + 30 * MINUTE,
+    groups: [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.1, resetTimeMs: reset }] }]
+  };
+  const tieSnaps = tracker.snapshots(BASE + 35 * MINUTE, { peerSnapshots: [peerTie] });
+  assert.equal(tieSnaps[EMAIL].groups[0].buckets[0].remainingFraction, 0.7);
+
+  const peerNewer = {
+    email: EMAIL,
+    observedAt: BASE + 31 * MINUTE,
+    groups: [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.62, resetTimeMs: reset }] }]
+  };
+  const newerSnaps = tracker.snapshots(BASE + 35 * MINUTE, { peerSnapshots: [peerNewer] });
+  assert.equal(newerSnaps[EMAIL].groups[0].buckets[0].remainingFraction, 0.62);
+  assert.equal('tier' in newerSnaps[EMAIL], false);
+});
+
+test('observe clamps cycleStartMs using peer prior-cycle lastAt without persisting peer points', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-peer-cycle-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tracker = createQuotaTracker(dir);
+  const newReset = BASE + 5 * 3_600_000;
+  const oldReset = BASE + 20 * MINUTE;
+  const oldRequests = [request(BASE + 5 * MINUTE)];
+  const newRequests = [1, 2, 3].map(i => request(BASE + 21 * MINUTE + i * MINUTE));
+  const peerSamples = [{
+    email: EMAIL,
+    bucketId: 'gemini-5h',
+    resetTimeMs: oldReset,
+    lastAt: BASE + 18 * MINUTE,
+    curve: [{ atMs: BASE + 18 * MINUTE, fraction: 0.3 }]
+  }];
+  const est = tracker.observe(
+    [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.94, resetTimeMs: newReset }] }],
+    [...oldRequests, ...newRequests],
+    RATES,
+    BASE + 25 * MINUTE,
+    EMAIL,
+    { peerSamples }
+  ).estimates[0];
+  assert.equal(est.cycleStartMs, BASE + 18 * MINUTE);
+  assert.equal(est.observedRequests, 3);
+  const saved = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+  assert.equal(saved.length, 1);
+  assert.deepEqual(saved[0].curve.map(pt => pt.fraction), [0.94]);
+});
