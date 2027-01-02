@@ -566,6 +566,42 @@ test('Issue #375 UI: card view shows offline likely-reset badge, inline note edi
   assert.ok(singleUi.find(offlineSection, 'agy-offline-snapshot-offline@example.com'));
   assert.equal(singleUi.find(offlineSection, 'agy-offline-snapshot-alice@example.com'), null, 'Active account should not be duplicated in offline list');
   assert.equal(FORBIDDEN_DOTS.test(singleUi.textOf(offlineSection)), false);
+
+  // Synced quotaSnapshots update inactive account quota while keeping local tier untouched
+  const syncedUi = createQuotaPanelHarness({
+    accountsData: {
+      activeId: 'a1',
+      accounts: [
+        {
+          id: 'a1', email: 'alice@example.com', name: 'Alice', hasCredential: true,
+          tier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+          groups: accountsData.accounts[0].groups,
+          syncedAtMs: now - 30_000
+        },
+        {
+          id: 'a2', email: 'bob@example.com', name: 'Bob', hasCredential: true,
+          tier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+          groups: accountsData.accounts[1].groups,
+          syncedAtMs: now - 2 * 3600_000
+        }
+      ]
+    },
+    account: { groups: accountsData.accounts[0].groups },
+    quotaSnapshots: {
+      'bob@example.com': {
+        email: 'bob@example.com',
+        observedAt: now - 60_000,
+        tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra 20x', multiplier: 20 },
+        groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.77, resetTimeMs: now + 3 * 3600_000 }] }]
+      }
+    },
+    opts: { multiAccount: true, accountViewMode: 'card' }
+  });
+  const syncedTree = syncedUi.renderQuotas();
+  const syncedBob = syncedUi.find(syncedTree, 'agy-account-card-a2');
+  assert.match(syncedUi.textOf(syncedBob), /Pro/);
+  assert.doesNotMatch(syncedUi.textOf(syncedBob), /Ultra 20x/);
+  assert.match(syncedUi.textOf(syncedBob), /77\.0%/);
 });
 
 test('Wave 3 13-language locales cover every new string with zero forbidden middle dots', () => {
