@@ -1,3 +1,4 @@
+import { createMetricsRegistry } from '../lib/metrics-provider.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -40,6 +41,37 @@ function page(ready = false) {
   });
   return { context, document, nodes, callbacks, node };
 }
+
+test('empty provider snapshots do not trigger recovery; missing populated rings do', () => {
+  const p = page(true);
+  p.context.createMetricsRegistry = createMetricsRegistry;
+  p.context.__agyNativeAdapter.composerCascadeId = el => el.cid;
+  vm.runInContext(source, p.context);
+  const runtime = p.context.__agyPowertools;
+  const models = [{ cid: 'empty', closest: () => ({}) }];
+  const rings = [];
+  p.document.querySelectorAll = selector => {
+    if (selector === '[data-testid="model-selector-trigger"]') return models;
+    if (selector === '[data-testid="agy-context-ring-trigger"]') return rings;
+    return [];
+  };
+  let usedTokens;
+  const handle = runtime.metrics.registerProvider({ id: 'fixture', apiVersion: 1,
+    getSnapshot: ({ conversationId }) => ({ conversationId, telemetry: {},
+      contextWindow: conversationId === 'empty' && usedTokens == null ? undefined : { usedTokens: usedTokens ?? 42 } }) });
+  try {
+    assert.equal(runtime.status.renderHealthy, true, 'selected before first send');
+    models.push({ cid: 'other', closest: () => ({}) });
+    assert.equal(runtime.status.renderHealthy, false, 'missing second composer ring');
+    rings.push({});
+    assert.equal(runtime.status.renderHealthy, true, 'only populated composer needs a ring');
+    usedTokens = 0;
+    handle.invalidate('empty', { immediate: true });
+    assert.equal(runtime.status.renderHealthy, false, 'reported zero is not unknown');
+    rings.push({});
+    assert.equal(runtime.status.renderHealthy, true);
+  } finally { runtime.dispose(); }
+});
 
 test('new-document injection waits for head and body and initializes exactly once', () => {
   const p = page();
@@ -7986,7 +8018,7 @@ test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and dispos
   assert.ok(timeoutsRecorded.includes(20000));
   assert.ok(timeoutsRecorded.includes(25000));
   assert.ok(timeoutsRecorded.includes(30000));
-  assert.ok(timeoutsRecorded.includes(12000));
+  assert.ok(timeoutsRecorded.includes(32000));
 
   // Enabling betaThinkingTranslate lazily invokes beta.ensureLoaded and mounts with full contract
   await env.change({ betaThinkingTranslate: true });
@@ -16289,6 +16321,19 @@ test('ContextDetails handles post-compact cache suppression, unknown/overflow ca
     const ringTree = expand(lastRingEl);
     return { p, ringTree, findAll };
   };
+
+  // Cache presence and zero are data semantics, independent of model source.
+  for (const cacheReadTokens of [undefined, 0, 900]) {
+    for (const metricsProvider of [undefined, 'fixture']) {
+      const view = await mountWithState({ conversationId: 'conv-ctx-pr2-cache', metricsProvider,
+        contextWindow: { usedTokens: 1000, maxTokens: 2000, usedPercent: 50, inputTokens: 1000 - (cacheReadTokens ?? 0),
+          cacheReadTokens, categories: [] }, telemetry: {}, requests: [], turns: [], errors: [] });
+      const bars = view.findAll(view.ringTree, n => n.props?.['data-testid'] === 'agy-step-cache-breakdown');
+      assert.equal(bars.length, cacheReadTokens == null ? 0 : 1);
+      assert.doesNotMatch(JSON.stringify(view.ringTree), /缓存复用：暂无数据|Cache reuse: unavailable/);
+      view.p.context.__agyPowertools.dispose();
+    }
+  }
 
   // 1. compactedPending hides stale pre-compact step cache breakdown
   const compacted = await mountWithState({

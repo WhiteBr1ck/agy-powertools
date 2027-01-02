@@ -3892,6 +3892,16 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   trigger = editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]');
   assert.equal(trigger?.getAttribute('data-agy-predict-slot'), 'corner');
 
+  trigger.click();
+  await flushMicrotasks();
+  pending.shift()({ ok: false, code: 'timeout', error: 'private-error' });
+  await flushMicrotasks();
+  const feedback = editorWrap.querySelector('[data-agy-powertools-root="beta-predict-feedback"]');
+  assert.match(feedback.textContent, /超时|timed out/);
+  assert.doesNotMatch(feedback.textContent, /private-error/);
+  timers.advance(3500);
+  assert.equal(feedback.isConnected, false);
+
   // Typing draft hides refresh button completely
   editor.textContent = 'hello';
   document.dispatchEvent({ type: 'input', target: editor });
@@ -4077,4 +4087,50 @@ test('prompt enhancement sends reference tokens, applies them, and keeps the dra
   assert.equal(editor.textContent, 'Find why  crashes.');
   assert.equal(error().style.display, 'none');
   assert.equal(document.querySelector('[data-testid="agy-composer-enhance-undo"]').style.display, '');
+});
+
+test('external idle-to-idle completion waits for rendered answer, predicts once and accepts Tab', async () => {
+  const { createActivityRegistry } = await import('../lib/activity-provider.mjs');
+  const app = createHarness({ enabled: true, language: 'en', betaComposerPredict: true }, { useFakeTimers: true });
+  const { h, document, env, api, timers, requests, flushMicrotasks } = app;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const steps = h('div', {});
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, steps,
+    h('div', { 'data-testid': 'agent-input-box' }, h('div', {}, editor))));
+  const registry = createActivityRegistry(e => controller.onActivity(e));
+  env.isExternalRunning = registry.running;
+  const controller = api.mountBetaAi(env);
+  const handle = registry.api.registerProvider({ id: 'test', apiVersion: 1 });
+  app.setRequestHandler(() => ({ ok: true, suggestion: 'Run tests' }));
+  const cid = 'conv-1';
+  for (const outcome of ['canceled', 'error', 'completed']) {
+    handle.start(cid, outcome);
+    controller.sync();
+    assert.equal(handle.finish(cid, 'stale', 'completed'), false);
+    handle.finish(cid, outcome, outcome);
+    handle.finish(cid, outcome, outcome);
+    controller.sync();
+    timers.advance(90);
+    await flushMicrotasks();
+    assert.equal(requests.length, 0);
+  }
+  steps.appendChild(h('div', { 'data-testid': 'user-input-step' }, 'Build'));
+  steps.appendChild(h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Built')));
+  timers.advance(200);
+  await flushMicrotasks();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].params.source, 'external-end');
+  assert.equal(requests[0].params.turns.at(-1).assistant, 'Built');
+  document.activeElement = editor;
+  document.execCommand = (_, __, text) => { editor.textContent = text; return true; };
+  document.dispatchEvent({ type: 'keydown', key: 'Tab', target: editor });
+  assert.equal(editor.textContent, 'Run tests');
+  editor.textContent = '';
+  handle.start(cid, 'switch');
+  app.setConvId('other'); controller.sync();
+  handle.finish(cid, 'switch', 'completed');
+  handle.start('other', 'dispose'); handle.dispose();
+  timers.advance(1000); await flushMicrotasks();
+  assert.equal(requests.length, 1);
+  registry.dispose(); controller.dispose();
 });

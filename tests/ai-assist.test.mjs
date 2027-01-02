@@ -1081,7 +1081,8 @@ test('Issue #952: intent prediction gives reasoning models the higher token limi
     // Model metadata takes precedence over the model name.
     ['custom-model', { modelMeta: { reasoningEfforts: ['low', 'high'] } }, 1024],
     ['custom-model', { modelMeta: { reasoningEfforts: ['none'] } }, 256],
-    ['GLM-5.3-Flash', { modelMeta: { reasoningEfforts: [] } }, 256],
+    // Prediction reserves 1024 for Flash even when effort is unavailable.
+    ['GLM-5.3-Flash', { modelMeta: { reasoningEfforts: [] } }, 1024],
     ['GLM-5.3-Flash', { modelMeta: { contextWindow: 200_000 } }, 1024],
     // An explicit effort still raises the limit and is sent.
     ['gpt-4.1-mini', { reasoningEffort: 'low' }, 1024]
@@ -3083,7 +3084,8 @@ test('Issue #152: createIntentPredictor emits zero unhandledRejection on abort o
     };
     const beforeCacheSize = predictor.cacheSize();
     const emptyRes = await predictor.predict({ ...baseReq, turnId: 'turn-empty', fetcher: emptyThenValidFetcher });
-    assert.equal(emptyRes.ok, true);
+    assert.equal(emptyRes.ok, false);
+    assert.equal(emptyRes.code, 'filtered-output');
     assert.equal(emptyRes.suggestion, '');
     assert.equal(emptyRes.cached, false);
     assert.equal(predictor.cacheSize(), beforeCacheSize);
@@ -6967,4 +6969,50 @@ test('Gemini aliases preserve capability metadata when calibrating thinking leve
   assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-argon', 'xhigh', { reasoningEfforts: ['high'] }), null);
   assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-hydrogen', 'none'), null);
   assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-hydrogen', 'none', { reasoningEfforts: ['none'] }), { thinkingConfig: { thinkingBudget: 0 } });
+});
+
+test('Responses prediction: final-only events, incremental snapshots and no reasoning leakage', async () => {
+  const item = { type: 'message', content: [{ type: 'output_text', text: 'Run tests' }] };
+  const done = { type: 'response.output_text.done', text: 'Run tests' };
+  const itemDone = { type: 'response.output_item.done', item };
+  const completed = { type: 'response.completed', response: { output: [item] } };
+  for (const events of [[done], [itemDone], [completed], [
+    { type: 'response.output_item.done', item: { type: 'reasoning', content: item.content } },
+    { type: 'response.output_text.delta', delta: 'Run' }, done, itemDone, completed
+  ]]) {
+    const body = events.map(({ type, ...payload }) => `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`).join('');
+    const result = await completeText({ provider: 'openai-responses', model: 'test', apiKey: 'fixture', prompt: 'test',
+      fetcher: async () => makeWebStreamResponse([body.slice(0, 13), body.slice(13)]) });
+    assert.equal(result, 'Run tests');
+  }
+});
+
+test('Flash prediction retries only explicit truncation, uses one deadline and safe diagnostics', async () => {
+  const truncated = { type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' } } };
+  const success = { type: 'response.output_text.done', text: 'Run tests' };
+  for (const [events, code, effort] of [
+    [[truncated, success], undefined, 'low'], [[truncated, truncated], 'output-limit', 'high'],
+    [[{ type: 'response.failed', response: { error: { message: 'SECRET' } } }], 'provider-error'],
+    [[{ type: 'response.completed', response: { output: [] } }], 'empty-output'],
+    [['bad'], 'invalid-response'], [['timeout'], 'timeout']
+  ]) {
+    const bodies = [], logs = [];
+    const result = await createIntentPredictor({ timeoutMs: code === 'timeout' ? 10 : 30000 }).predict({
+      turns: [{ user: 'SECRET', assistant: 'private answer' }], source: 'SECRET', diagnose: event => logs.push(event),
+      aiConfig: { provider: 'openai-responses', model: 'GLM-5.3-Flash', apiKey: 'SECRET',
+        modelMeta: { reasoningEfforts: ['low', 'high'] }, reasoningEffort: effort === 'high' ? 'high' : '' },
+      fetcher: async (_, init) => {
+        bodies.push(JSON.parse(init.body));
+        const event = events[bodies.length - 1];
+        if (event === 'timeout') return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+        return makeWebStreamResponse([`data: ${event === 'bad' ? 'bad' : JSON.stringify(event)}\n\n`]);
+      }
+    });
+    assert.equal(result.code, code);
+    assert.equal(result.suggestion, code ? '' : 'Run tests');
+    assert.deepEqual(bodies.map(b => b.max_output_tokens), events.map((_, i) => 1024 * (i + 1)));
+    assert.ok(bodies.every(b => b.reasoning.effort === (effort || 'low')));
+    assert.equal(logs.length, events.length);
+    assert.doesNotMatch(JSON.stringify(logs), /SECRET|private answer|Run tests/);
+  }
 });
