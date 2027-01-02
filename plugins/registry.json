@@ -257,6 +257,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-hy-memory",
+      "name": "agy-powertools-mods-hy-memory",
+      "author": "Echo-Smith",
+      "repoUrl": "https://github.com/Echo-Smith/agy-powertools-mods-hy-memory",
+      "releasesUrl": "https://github.com/Echo-Smith/agy-powertools-mods-hy-memory/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "基于 Tencent Hy-Memory 的外挂三层长期记忆插件（个人/项目/会话）：支持跨会话渐进式披露、自动增量捕获与三层沉淀、9 个 hy_memory_* MCP 工具及极简 0 Tab 侧栏面板。",
+        "en": "External three-tier long-term memory plugin (personal/project/session) powered by Tencent Hy-Memory with cross-session progressive disclosure, automatic capture/promotion, 9 hy_memory_* MCP tools, and a minimal zero-tab sidecar panel."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册 SessionStart/PreInvocation/Stop Hook（均 fail-open）、本地 MCP（hy_memory_*）与 127.0.0.1 令牌鉴权右侧 Sidecar（零 innerHTML/eval），底层 Python 桥接同样强制 256 位随机令牌鉴权并禁用跨域（剥离 CORS 头，OPTIONS 返回 403）。写入限于 ~/.gemini/antigravity/plugin_data/agy-powertools-mods-hy-memory/（0600 权限）、会话 scratch 游标及 chromadb 本地 ONNX 模型缓存（~/.cache/chroma/onnx_models/all-MiniLM-L6-v2/onnx）；仅只读 Powertools ai-providers.json 非敏感元数据与会话 transcriptPath。仅在用户显式点击启动时按 SHA-256 锁定清单（requirements.lock，--require-hashes）从 PyPI 安装依赖并下载本地 ONNX 模型，绝不静默下载；自定义端点绝不自动发送 OPENAI_API_KEY。不修改 app.asar、Powertools 文件或访问系统钥匙串/OAuth 凭据。",
+        "en": "Community-maintained companion mod. Registers fail-open SessionStart/PreInvocation/Stop hooks, local MCP server (hy_memory_*), and token-authenticated 127.0.0.1 Sidecar UI (zero innerHTML/eval); internal Python bridge also enforces a per-launch 256-bit random bearer token and strips wildcard CORS (OPTIONS returns 403). Writes only to ~/.gemini/antigravity/plugin_data/agy-powertools-mods-hy-memory/ (0600), session scratch cursor, and chromadb ONNX cache (~/.cache/chroma/onnx_models/all-MiniLM-L6-v2/onnx); reads Powertools ai-providers.json metadata and transcriptPath read-only. Installs PyPI dependencies strictly on explicit Start click using SHA-256 hash-locked requirements.lock (--require-hashes); never auto-forwards OPENAI_API_KEY to custom endpoints. Never modifies app.asar, Powertools files, or accesses OS keyrings/OAuth tokens."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }
