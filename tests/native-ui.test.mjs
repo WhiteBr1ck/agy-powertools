@@ -1,3 +1,4 @@
+import { createMetricsRegistry } from '../lib/metrics-provider.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -40,6 +41,37 @@ function page(ready = false) {
   });
   return { context, document, nodes, callbacks, node };
 }
+
+test('empty provider snapshots do not trigger recovery; missing populated rings do', () => {
+  const p = page(true);
+  p.context.createMetricsRegistry = createMetricsRegistry;
+  p.context.__agyNativeAdapter.composerCascadeId = el => el.cid;
+  vm.runInContext(source, p.context);
+  const runtime = p.context.__agyPowertools;
+  const models = [{ cid: 'empty', closest: () => ({}) }];
+  const rings = [];
+  p.document.querySelectorAll = selector => {
+    if (selector === '[data-testid="model-selector-trigger"]') return models;
+    if (selector === '[data-testid="agy-context-ring-trigger"]') return rings;
+    return [];
+  };
+  let usedTokens;
+  const handle = runtime.metrics.registerProvider({ id: 'fixture', apiVersion: 1,
+    getSnapshot: ({ conversationId }) => ({ conversationId, telemetry: {},
+      contextWindow: conversationId === 'empty' && usedTokens == null ? undefined : { usedTokens: usedTokens ?? 42 } }) });
+  try {
+    assert.equal(runtime.status.renderHealthy, true, 'selected before first send');
+    models.push({ cid: 'other', closest: () => ({}) });
+    assert.equal(runtime.status.renderHealthy, false, 'missing second composer ring');
+    rings.push({});
+    assert.equal(runtime.status.renderHealthy, true, 'only populated composer needs a ring');
+    usedTokens = 0;
+    handle.invalidate('empty', { immediate: true });
+    assert.equal(runtime.status.renderHealthy, false, 'reported zero is not unknown');
+    rings.push({});
+    assert.equal(runtime.status.renderHealthy, true);
+  } finally { runtime.dispose(); }
+});
 
 test('new-document injection waits for head and body and initializes exactly once', () => {
   const p = page();
