@@ -63,3 +63,14 @@ test('v1: coalesce notifications, final invalidation, no stale handle after relo
   r.dispose();
   assert.ok(nativeBundleHash());
 });
+
+test('partial cache coverage uses paired samples, not total session input', () => {
+  const r = createMetricsRegistry(() => {});
+  r.api.registerProvider(provider(() => ({conversationId:'a',telemetry:{partialCoverage:true,
+    totalTokens:100000,cacheReadTokens:23424,cacheSampleInputTokens:38709}})));
+  const data = r.resolve('a');
+  assert.equal(data.hasContext,false);
+  assert.equal(data.telemetry.cacheHitPercent,60.5);
+  assert.equal(data.telemetry.inputTokens,undefined);
+  r.dispose();
+});

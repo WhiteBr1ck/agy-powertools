@@ -8018,7 +8018,7 @@ test('native-ui lazy-loads Beta AI only when a Beta toggle is enabled and dispos
   assert.ok(timeoutsRecorded.includes(20000));
   assert.ok(timeoutsRecorded.includes(25000));
   assert.ok(timeoutsRecorded.includes(30000));
-  assert.ok(timeoutsRecorded.includes(12000));
+  assert.ok(timeoutsRecorded.includes(32000));
 
   // Enabling betaThinkingTranslate lazily invokes beta.ensureLoaded and mounts with full contract
   await env.change({ betaThinkingTranslate: true });
@@ -16321,6 +16321,19 @@ test('ContextDetails handles post-compact cache suppression, unknown/overflow ca
     const ringTree = expand(lastRingEl);
     return { p, ringTree, findAll };
   };
+
+  // Cache presence and zero are data semantics, independent of model source.
+  for (const cacheReadTokens of [undefined, 0, 900]) {
+    for (const metricsProvider of [undefined, 'fixture']) {
+      const view = await mountWithState({ conversationId: 'conv-ctx-pr2-cache', metricsProvider,
+        contextWindow: { usedTokens: 1000, maxTokens: 2000, usedPercent: 50, inputTokens: 1000 - (cacheReadTokens ?? 0),
+          cacheReadTokens, categories: [] }, telemetry: {}, requests: [], turns: [], errors: [] });
+      const bars = view.findAll(view.ringTree, n => n.props?.['data-testid'] === 'agy-step-cache-breakdown');
+      assert.equal(bars.length, cacheReadTokens == null ? 0 : 1);
+      assert.doesNotMatch(JSON.stringify(view.ringTree), /缓存复用：暂无数据|Cache reuse: unavailable/);
+      view.p.context.__agyPowertools.dispose();
+    }
+  }
 
   // 1. compactedPending hides stale pre-compact step cache breakdown
   const compacted = await mountWithState({
